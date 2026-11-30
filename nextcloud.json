@@ -356,6 +356,34 @@
       "retries": 0
     },
     {
+      "id": "connect-authentik",
+      "title": "Connect to Authentik",
+      "description": "Lets you sign in to Nextcloud with your Authentik account.",
+      "kind": "connect",
+      "conditions": [
+        {
+          "role": "visibility",
+          "type": "appInstalled",
+          "app": "authentik"
+        },
+        {
+          "role": "availability",
+          "type": "appRunning",
+          "app": "authentik"
+        },
+        {
+          "role": "availability",
+          "type": "appRunning",
+          "app": "nextcloud"
+        }
+      ],
+      "rerun": "converge",
+      "script": "nextcloud/startup.ts",
+      "entrypoint": "authentik",
+      "timeout": 600,
+      "retries": 0
+    },
+    {
       "id": "anywhere-address",
       "title": "Enable Anywhere for Nextcloud",
       "description": "Enabling Anywhere for Nextcloud",
