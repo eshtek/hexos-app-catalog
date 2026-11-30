@@ -65,6 +65,35 @@ describe("drives MakeMKV has no LibreDrive data for", () => {
 });
 
 describe("Automatic Ripping Machine's script", () => {
+  test("a busy drive leaves the disc listener free to start another drive", () => {
+    const dir = mkdtempSync(join(tmpdir(), "arm-disc-events-"));
+    try {
+      writeFileSync(join(dir, "events"), "sr0\nsda\nsr1partition\nsr10\n");
+      // sr0 can only finish after sr10 has started. An unexpected device also appears in the output.
+      writeFileSync(join(dir, "worker"), [
+        "#!/bin/bash",
+        'case "$1" in',
+        '  sr0) read -r -t 5 <&4 || { echo "still waiting"; exit 1; } ;;',
+        '  sr10) echo ready >&4 ;;',
+        "esac",
+        'echo "$1"',
+      ].join("\n"), { mode: 0o700 });
+      const listener: string = script.app_values.services.ripper.command.at(-1);
+      const run = Bun.spawnSync(["bash", "-ec", [
+        "mkfifo barrier",
+        "exec 4<>barrier",
+        listener
+          .replace("/run/hexos-arm-disc-events", "events")
+          .replace("/opt/arm/scripts/docker/docker_arm_wrapper.sh", "./worker"),
+        "wait",
+      ].join("\n")], { cwd: dir });
+      expect(run.exitCode).toBe(0);
+      expect(run.stdout.toString().trim().split("\n").sort()).toEqual(["sr0", "sr10"]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   test("the ripper alone is privileged, and the script says it wants the optical drives", () => {
     expect(script.requirements.optical_drives).toBe(true);
     expect(script.app_values.services.ripper.privileged).toBe(true);
