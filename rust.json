@@ -22,8 +22,8 @@
     "sources": ["https://github.com/indifferentbroccoli/rust-server-docker"]
   },
   "script": {
-    "version": "1.0.0",
-    "changeLog": "Initial curation: a Rust server that players join on the server's own address, one folder and set of ports per copy"
+    "version": "1.0.1",
+    "changeLog": "Runs indifferentbroccoli/rust-server-docker v1.0.12."
   },
   "requirements": {
     "locations": ["ApplicationsPerformance"],
@@ -114,7 +114,7 @@
   "app_values": {
     "image": {
       "repository": "indifferentbroccoli/rust-server-docker",
-      "tag": "v1.0.11@sha256:49e8469bf49d00a7a0a75798d4524aab1febecf273095e422c5b8483cb068179",
+      "tag": "v1.0.12@sha256:02fb51405e940229a34f35f59c0e1268f6f364db22b8133c50fb6de6c9d13052",
       "pull_policy": "missing"
     },
     "restart_policy": "unless-stopped",
