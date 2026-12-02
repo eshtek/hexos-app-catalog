@@ -191,7 +191,16 @@ const mountAt = (ctx: HookContext, containerPath: string): ContextMount | undefi
 const dataMount = (ctx: HookContext): ContextMount | undefined =>
   ctx.mounts.find((m) => m.containerPath === m.hostPath && /\/pterodactyl(-wings\/data|\/wings-data)$/.test(m.hostPath));
 
-type Subnet = { subnet: string; gateway: string };
+type Subnet = { subnet: string; gateway: string; v6: { subnet: string; gateway: string } };
+
+/**
+ * The IPv6 range beside a /24: Wings always makes its network with IPv6, and both Wings default to
+ * fdba:17c8:6c94::/64, so a second panel's Wings on the same box would collide with the first.
+ */
+export const v6Beside = (third: number) => {
+  const prefix = `fdba:17c8:6d${third.toString(16).padStart(2, "0")}`;
+  return { subnet: `${prefix}::/64`, gateway: `${prefix}::1011` };
+};
 
 const ipToInt = (ip: string) => ip.split(".").reduce((n, octet) => (n << 8) + Number(octet), 0) >>> 0;
 
@@ -213,14 +222,23 @@ async function wingsSubnet(ctx: HookContext): Promise<Subnet> {
   const response = await docker("/networks");
   if (!response.ok) ctx.fail("HexOS couldn't read this server's Docker networks.");
   const networks = (await response.json()) as Array<{ Name: string; IPAM?: { Config?: Array<{ Subnet?: string; Gateway?: string }> } }>;
-  const own = networks.find((n) => n.Name === WINGS_NETWORK)?.IPAM?.Config?.find((c) => c.Subnet?.includes("."));
-  if (own?.Subnet && own.Gateway) return { subnet: own.Subnet, gateway: own.Gateway };
+  const ownConfig = networks.find((n) => n.Name === WINGS_NETWORK)?.IPAM?.Config ?? [];
+  const own = ownConfig.find((c) => c.Subnet?.includes("."));
+  const ownV6 = ownConfig.find((c) => c.Subnet?.includes(":"));
+  if (own?.Subnet && own.Gateway) {
+    const third = Number(own.Subnet.split(".")[2]);
+    const v6 = ownV6?.Subnet && ownV6.Gateway ? { subnet: ownV6.Subnet, gateway: ownV6.Gateway } : v6Beside(third);
+    return { subnet: own.Subnet, gateway: own.Gateway, v6 };
+  }
+  const takenV6 = networks.flatMap((n) => (n.IPAM?.Config ?? []).map((c) => c.Subnet).filter((s): s is string => !!s?.includes(":")));
 
   const taken = networks.flatMap((n) => (n.IPAM?.Config ?? []).map((c) => c.Subnet).filter((s): s is string => !!s?.includes(".")));
   if (ctx.host) taken.push(`${ctx.host}/32`);
   for (let third = 254; third >= 0; third--) {
     const subnet = `172.31.${third}.0/24`;
-    if (!taken.some((t) => overlaps(t, subnet))) return { subnet, gateway: `172.31.${third}.1` };
+    if (!taken.some((t) => overlaps(t, subnet)) && !takenV6.includes(v6Beside(third).subnet)) {
+      return { subnet, gateway: `172.31.${third}.1`, v6: v6Beside(third) };
+    }
   }
   ctx.fail("HexOS couldn't find a free network for Pterodactyl's game servers.");
 }
@@ -332,7 +350,7 @@ async function joinPanelIn(
   }
   if (typeof node.token !== "string" || typeof node.remote !== "string") ctx.fail("Pterodactyl Panel gave Wings incomplete settings.");
 
-  const { subnet, gateway } = await wingsSubnet(ctx);
+  const { subnet, gateway, v6 } = await wingsSubnet(ctx);
   // Every folder Wings hands to Docker sits in its data folder, at the path the host has it at.
   node.api = { ...node.api, host: "0.0.0.0", port: WINGS_API_PORT };
   node.system = {
@@ -352,7 +370,7 @@ async function joinPanelIn(
       interface: gateway,
       name: WINGS_NETWORK,
       network_mode: WINGS_NETWORK,
-      interfaces: { v4: { subnet, gateway } },
+      interfaces: { v4: { subnet, gateway }, v6 },
     },
   };
   // YAML reads JSON as it is; Wings writes the file back as YAML once it starts.

@@ -46,3 +46,13 @@ describe("Pterodactyl as one app", () => {
     expect(redis.command).toContain(panel.environment.REDIS_PASSWORD);
   });
 });
+
+describe("Pterodactyl Wings' game network", () => {
+  test("takes an IPv6 range of its own beside its /24, never the one both Wings default to", async () => {
+    const { v6Beside } = await import("../pterodactyl/setup");
+    expect(v6Beside(254)).toEqual({ subnet: "fdba:17c8:6dfe::/64", gateway: "fdba:17c8:6dfe::1011" });
+    expect(v6Beside(3).subnet).toBe("fdba:17c8:6d03::/64");
+    expect(new Set([0, 1, 254, 255].map((third) => v6Beside(third).subnet)).size).toBe(4);
+    expect([0, 254].map((third) => v6Beside(third).subnet)).not.toContain("fdba:17c8:6c94::/64");
+  });
+});
