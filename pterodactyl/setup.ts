@@ -104,12 +104,12 @@ const echo = (expression: string) => `echo '${MARKER}'.json_encode(${expression}
 const tail = (output: string) => output.trim().split("\n").slice(-3).join(" ").slice(0, 300);
 
 /** The panel's container once its database answers, or a failure naming what to do. */
-async function readyPanel(ctx: HookContext): Promise<string> {
-  if (!(await containerOf(PANEL, PANEL_SERVICE, true))) ctx.fail("Install Pterodactyl Panel first, then install Pterodactyl Wings.");
+async function readyPanel(ctx: HookContext, app = PANEL, service = PANEL_SERVICE): Promise<string> {
+  if (!(await containerOf(app, service, true))) ctx.fail("Install Pterodactyl Panel first, then install Pterodactyl Wings.");
   const deadline = Date.now() + PANEL_READY_MS;
   let container: string | null = null;
   while (Date.now() < deadline) {
-    container = await containerOf(PANEL, PANEL_SERVICE);
+    container = await containerOf(app, service);
     if (container && (await tinker<number>(container, echo("\\Pterodactyl\\Models\\User::count()"))) !== null) return container;
     await ctx.sleep(5000);
   }
@@ -143,12 +143,19 @@ async function signInFor(ctx: HookContext): Promise<{ username: string; password
   return { username, password, email: email || `${username}@hexos.local` };
 }
 
+const ADMIN_CHECKPOINTS = [
+  { id: "ready", message: "Starting Pterodactyl Panel" },
+  { id: "admin", message: "Creating your account" },
+];
+
 export async function createAdmin(ctx: HookContext) {
-  await ctx.registerCheckpoints([
-    { id: "ready", message: "Starting Pterodactyl Panel" },
-    { id: "admin", message: "Creating your account" },
-  ]);
-  const panel = await readyPanel(ctx);
+  await ctx.registerCheckpoints(ADMIN_CHECKPOINTS);
+  await createAdminIn(ctx);
+}
+
+/** Makes the owner's administrator from the panel's console. `app` and `service` name the panel's container. */
+async function createAdminIn(ctx: HookContext, app = PANEL, service = PANEL_SERVICE) {
+  const panel = await readyPanel(ctx, app, service);
   await ctx.emitCheckpoint("ready", "Pterodactyl Panel is up", 50);
 
   const { username, password, email } = await signInFor(ctx);
@@ -182,7 +189,7 @@ const mountAt = (ctx: HookContext, containerPath: string): ContextMount | undefi
 
 /** Wings' own folder, mounted at its host path because Wings hands that path to Docker for each server. */
 const dataMount = (ctx: HookContext): ContextMount | undefined =>
-  ctx.mounts.find((m) => m.containerPath === m.hostPath && /\/pterodactyl-wings\/data$/.test(m.hostPath));
+  ctx.mounts.find((m) => m.containerPath === m.hostPath && /\/pterodactyl(-wings\/data|\/wings-data)$/.test(m.hostPath));
 
 type Subnet = { subnet: string; gateway: string };
 
@@ -225,23 +232,38 @@ type NodeConfig = {
   [key: string]: unknown;
 };
 
+const NODE_CHECKPOINTS = [
+  { id: "panel", message: "Reaching Pterodactyl Panel" },
+  { id: "node", message: "Adding this server to Pterodactyl Panel" },
+  { id: "config", message: "Setting up Wings" },
+];
+
 export async function joinPanel(ctx: HookContext) {
-  await ctx.registerCheckpoints([
-    { id: "panel", message: "Reaching Pterodactyl Panel" },
-    { id: "node", message: "Adding this server to Pterodactyl Panel" },
-    { id: "config", message: "Setting up Wings" },
-  ]);
+  await ctx.registerCheckpoints(NODE_CHECKPOINTS);
+  if (!ctx.port) ctx.fail("HexOS couldn't read this server's address.");
+  // The panel learns the published file transfer port from the sftpPort hook once Wings is placed
+  await joinPanelIn(ctx, { app: PANEL, service: PANEL_SERVICE, listenPort: ctx.port, sftpPort: WINGS_SFTP_PORT });
+}
+
+/**
+ * Adds this server to the panel as a node and writes Wings' config.yml. True when it wrote one.
+ * `listenPort` and `sftpPort` are what the panel, a browser and a player reach Wings on.
+ */
+async function joinPanelIn(
+  ctx: HookContext,
+  where: { app: string; service: string; listenPort: number; sftpPort: number },
+): Promise<boolean> {
   const config = mountAt(ctx, "/etc/pterodactyl");
   const data = dataMount(ctx);
   if (!config || !data) ctx.fail("HexOS couldn't find Pterodactyl Wings' folders.");
   const configFile = `${config.localPath}/config.yml`;
   if (existsSync(configFile)) {
-    for (const id of ["panel", "node", "config"]) await ctx.skipCheckpoint(id, "Wings keeps its settings from before");
-    return;
+    for (const { id } of NODE_CHECKPOINTS) await ctx.skipCheckpoint(id, "Wings keeps its settings from before");
+    return false;
   }
-  if (!ctx.host || !ctx.port) ctx.fail("HexOS couldn't read this server's address.");
+  if (!ctx.host) ctx.fail("HexOS couldn't read this server's address.");
 
-  const panel = await readyPanel(ctx);
+  const panel = await readyPanel(ctx, where.app, where.service);
   await ctx.emitCheckpoint("panel", "Pterodactyl Panel is up", 20);
 
   // A run that stopped partway left its location or node behind: carry on with them.
@@ -280,8 +302,8 @@ export async function joinPanel(ctx: HookContext) {
       `--maxDisk=${diskMb}`,
       "--overallocateDisk=-1",
       "--uploadSize=100",
-      `--daemonListeningPort=${ctx.port}`,
-      `--daemonSFTPPort=${WINGS_SFTP_PORT}`,
+      `--daemonListeningPort=${where.listenPort}`,
+      `--daemonSFTPPort=${where.sftpPort}`,
       `--daemonBase=${volumes}`,
       "--no-interaction",
     ]);
@@ -336,6 +358,32 @@ export async function joinPanel(ctx: HookContext) {
   // YAML reads JSON as it is; Wings writes the file back as YAML once it starts.
   writeFileSync(configFile, `${JSON.stringify(node, null, 2)}\n`, { mode: 0o600 });
   await ctx.emitCheckpoint("config", "Wings is set up", 100);
+  return true;
+}
+
+/** The port the app publishes a service's container port on, from its live compose document. */
+async function publishedPort(ctx: HookContext, service: string, target: number): Promise<number | null> {
+  const values = ctx.getAppValues ? await ctx.getAppValues().catch(() => null) : null;
+  const services = (values?.services ?? {}) as Record<string, { ports?: Array<{ target?: unknown; published?: unknown }> }>;
+  const published = services[service]?.ports?.find((p) => Number(p.target) === target)?.published;
+  return Number.isInteger(Number(published)) && Number(published) > 0 ? Number(published) : null;
+}
+
+/**
+ * Pterodactyl as one app: the panel, its database and cache, and Wings, each a service of it. Makes
+ * the owner's administrator, adds this server as the panel's node with the ports the app publishes,
+ * writes Wings' config and restarts Wings, which can't start without it.
+ */
+export async function setUpPterodactyl(ctx: HookContext) {
+  await ctx.registerCheckpoints([...ADMIN_CHECKPOINTS, ...NODE_CHECKPOINTS]);
+  await createAdminIn(ctx, ctx.resourceId, "panel");
+  const listenPort = await publishedPort(ctx, "wings", WINGS_API_PORT);
+  const sftpPort = await publishedPort(ctx, "wings", WINGS_SFTP_PORT);
+  if (!listenPort || !sftpPort) ctx.fail("HexOS couldn't read the ports Wings was given.");
+  if (await joinPanelIn(ctx, { app: ctx.resourceId, service: "panel", listenPort, sftpPort })) {
+    const wings = await containerOf(ctx.resourceId, "wings", true);
+    if (wings) await docker(`/containers/${wings}/restart`, {});
+  }
 }
 
 export async function sftpPort(ctx: HookContext) {

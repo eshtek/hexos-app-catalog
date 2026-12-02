@@ -27,3 +27,22 @@ describe("Pelican as one app", () => {
     expect(script.app_values.services.wings.volumes).toContain(`${data}:${data}`);
   });
 });
+
+// Pterodactyl as one app: the panel, its database and cache, and Wings, with one database password
+// the panel and MariaDB share through $SECRET.
+const pterodactyl = JSON.parse(readFileSync(new URL("../pterodactyl.json", import.meta.url), "utf-8"));
+
+describe("Pterodactyl as one app", () => {
+  test("runs the panel, MariaDB, Valkey and Wings, and passes the compose checks", () => {
+    expect(Object.keys(pterodactyl.app_values.services)).toEqual(["panel", "mariadb", "redis", "wings"]);
+    expect(composeScriptProblems(pterodactyl, { processed: false })).toEqual([]);
+    expect(pterodactyl.requirements.docker_socket).toBe(true);
+  });
+
+  test("the panel signs in to the database and the cache with the secrets they were given", () => {
+    const { panel, mariadb, redis } = pterodactyl.app_values.services;
+    expect(panel.environment.DB_PASSWORD).toBe(mariadb.environment.MARIADB_PASSWORD);
+    expect(panel.environment.DB_PASSWORD).toMatch(/^\$SECRET\(db, \d+\)$/);
+    expect(redis.command).toContain(panel.environment.REDIS_PASSWORD);
+  });
+});
