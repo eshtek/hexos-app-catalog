@@ -32,7 +32,11 @@ const SERVICE_KEYS = new Set([
     'user',
     'healthcheck',
     'deploy',
+    'group_add',
 ]);
+
+/** The apps group TrueNAS adds to every single-container app, the only group a service may add. */
+const APPS_GROUP = 568;
 
 /** Named so the refusal says why: a fixed name collides on a second copy, the rest reach past the app. */
 const REFUSED_SERVICE_KEYS: Record<string, string> = {
@@ -349,6 +353,12 @@ export function composeDocumentProblems(
                     if (!HEALTHCHECK_KEYS.has(key)) problems.push(`${service}: healthcheck can't set ${key}`);
                 }
             }
+        }
+        if (definition.group_add !== undefined) {
+            const groups = definition.group_add;
+            const onlyApps =
+                Array.isArray(groups) && groups.length === 1 && (groups[0] === APPS_GROUP || groups[0] === String(APPS_GROUP));
+            if (!onlyApps) problems.push(`${service}: group_add may only add the apps group, ${APPS_GROUP}`);
         }
         if (definition.deploy !== undefined) serviceDeployProblems(service, definition.deploy, problems);
     }
