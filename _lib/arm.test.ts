@@ -5,7 +5,7 @@ import { join } from "node:path";
 
 import { AFTER_RIP_PY, applySettings, drivesWithoutSdf, OMDB_KEY_ENV, omdbKeyFromValues, wantedSettings, withSdfStop } from "../arm/configure";
 import { downloadsAs, libraryAs, seenAt, unshadowedDownloads, radarr } from "../arm/connect_manager";
-import { composeScriptProblems } from "./compose";
+import { composeForTrueNAS, composeScriptProblems } from "./compose";
 
 const read = (name: string) => JSON.parse(readFileSync(new URL(`../${name}`, import.meta.url), "utf-8"));
 const script = read("ripping-machine.json");
@@ -65,6 +65,43 @@ describe("drives MakeMKV has no LibreDrive data for", () => {
 });
 
 describe("Automatic Ripping Machine's script", () => {
+  test("a busy drive leaves the disc listener free to start another drive", () => {
+    const dir = mkdtempSync(join(tmpdir(), "arm-disc-events-"));
+    try {
+      writeFileSync(join(dir, "events"), "sr0\nsda\nsr1partition\nsr10\n");
+      // sr0 can only finish after sr10 has started. An unexpected device also appears in the output.
+      writeFileSync(join(dir, "worker"), [
+        "#!/bin/bash",
+        'case "$1" in',
+        '  sr0) read -r -t 5 <&4 || { echo "still waiting"; exit 1; } ;;',
+        '  sr10) echo ready >&4 ;;',
+        "esac",
+        'echo "$1"',
+      ].join("\n"), { mode: 0o700 });
+      const listener: string = script.app_values.services.ripper.command.at(-1);
+      const run = Bun.spawnSync(["bash", "-ec", [
+        "mkfifo barrier",
+        "exec 4<>barrier",
+        listener
+          .replace("/run/hexos-arm-disc-events", "events")
+          .replace("/opt/arm/scripts/docker/docker_arm_wrapper.sh", "./worker"),
+        "wait",
+      ].join("\n")], { cwd: dir });
+      expect(run.exitCode).toBe(0);
+      expect(run.stdout.toString().trim().split("\n").sort()).toEqual(["sr0", "sr10"]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("the udev rule reaches the container with udev's own $$, so the event passes the drive name", () => {
+    const rule: string = script.app_values.services.ripper.command[4];
+    // Compose halves the catalog's doubled $, and udev turns $$ into the $1 the shell reads %k from
+    expect(rule).toContain("/bin/sh -c 'echo $$1 > /run/hexos-arm-disc-events' hexos-disc-event %k");
+    const sent = composeForTrueNAS({ services: { ripper: { command: [rule] } } }) as { services: { ripper: { command: string[] } } };
+    expect(sent.services.ripper.command[0].replace(/\$\$/g, "$")).toBe(rule);
+  });
+
   test("the ripper alone is privileged, and the script says it wants the optical drives", () => {
     expect(script.requirements.optical_drives).toBe(true);
     expect(script.app_values.services.ripper.privileged).toBe(true);
