@@ -154,12 +154,14 @@ async function getExistingLibraryPaths(authToken: string, ctx: HookContext): Pro
   }
 }
 
+// Plex 1.43.6 dropped the legacy com.plexapp.agents.* agents; Plex Personal Media (tv.plex.agents.none)
+// replaces com.plexapp.agents.none and pairs only with the new "Plex Video Files" scanner
 const LIBRARIES: Array<{ name: string; type: string; location: string; agent: string; scanner: string; language: string; checkpointId: string }> = [
   { name: "Movies", type: "movie", location: "/movies", agent: "tv.plex.agents.movie", scanner: "Plex Movie", language: "en-US", checkpointId: "lib_movies" },
   { name: "TV Shows", type: "show", location: "/shows", agent: "tv.plex.agents.series", scanner: "Plex TV Series", language: "en-US", checkpointId: "lib_tv" },
   { name: "Music", type: "artist", location: "/music", agent: "tv.plex.agents.music", scanner: "Plex Music", language: "en-US", checkpointId: "lib_music" },
-  { name: "Photos", type: "photo", location: "/photos", agent: "com.plexapp.agents.none", scanner: "Plex Photo Scanner", language: "xn", checkpointId: "lib_photos" },
-  { name: "Videos", type: "movie", location: "/videos", agent: "com.plexapp.agents.none", scanner: "Plex Video Files Scanner", language: "xn", checkpointId: "lib_videos" },
+  { name: "Photos", type: "photo", location: "/photos", agent: "tv.plex.agents.none", scanner: "Plex Photo Scanner", language: "xn", checkpointId: "lib_photos" },
+  { name: "Videos", type: "movie", location: "/videos", agent: "tv.plex.agents.none", scanner: "Plex Video Files", language: "xn", checkpointId: "lib_videos" },
 ];
 
 const AUTO_RETRIES = 5;
