@@ -33,6 +33,7 @@ export async function afterInstall(ctx: HookContext) {
   await ctx.emitCheckpoint("serverClaimed");
 
   await setPreferences(authToken, ctx, claimedBefore ? undefined : serverName);
+  await setLanNetworks(authToken, ctx);
   await ctx.emitCheckpoint("prefsSet");
 
   await createLibraries(authToken, ctx);
@@ -132,6 +133,43 @@ export async function setPreferences(authToken: string, ctx: HookContext, server
       await ctx.sleep(3000);
     }
   }
+}
+
+/**
+ * Plex runs on its own Docker network, so it counts only that network as local. A TV on the owner's
+ * home network would get the remote limit and a transcode. Naming the server's own /24 fixes that,
+ * and Docker's gateway stays out, because remote streams through Anywhere arrive from it.
+ */
+export async function setLanNetworks(authToken: string, ctx: HookContext) {
+  const subnet = homeSubnet(ctx.host);
+  if (!subnet) return ctx.log("LAN networks not set: the server's address is unknown");
+  try {
+    const resp = await fetch(`${ctx.baseUrl}/:/prefs?X-Plex-Token=${encodeURIComponent(authToken)}`, {
+      headers: { Accept: "application/json" },
+      signal: AbortSignal.timeout(5000),
+    });
+    const settings = ((await resp.json()) as { MediaContainer?: { Setting?: Array<{ id: string; value: unknown }> } })
+      .MediaContainer?.Setting;
+    const current = settings?.find((setting) => setting.id === "LanNetworksBandwidth");
+    if (!current) return ctx.log("LAN networks not set: Plex didn't list the setting");
+    if (String(current.value ?? "").trim()) return ctx.log("LAN networks already set, left as they are");
+    const set = await fetch(
+      `${ctx.baseUrl}/:/prefs?X-Plex-Token=${encodeURIComponent(authToken)}&LanNetworksBandwidth=${encodeURIComponent(subnet)}`,
+      { method: "PUT", signal: AbortSignal.timeout(5000) },
+    );
+    ctx.log(set.ok ? `Set LAN networks: ${subnet}` : `LAN networks not set: Plex answered ${set.status}`);
+  } catch (error) {
+    ctx.log(`LAN networks not set: ${error}`);
+  }
+}
+
+/** The /24 holding a private IPv4 address, or nothing for any other address. */
+export function homeSubnet(host: string | undefined): string | undefined {
+  const parts = host?.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/)?.slice(1).map(Number);
+  if (!parts || parts.some((part) => part > 255)) return undefined;
+  const [a, b] = parts;
+  const isPrivate = a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168);
+  return isPrivate ? `${parts.slice(0, 3).join(".")}.0/24` : undefined;
 }
 
 async function getExistingLibraryPaths(authToken: string, ctx: HookContext): Promise<Set<string>> {
