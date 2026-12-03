@@ -5,7 +5,7 @@
     "name": "Pelican Wings",
     "description": "The part of Pelican that runs your game servers. Each server you create in Pelican Panel runs here in its own container, with its files in this app's folder.",
     "icon": "pelican/icon.svg",
-    "version": "1.0.0-rc.1",
+    "version": "1.0.0-rc.4",
     "categories": ["games"],
     "keywords": ["pelican", "wings", "game server", "dedicated server", "minecraft", "multiplayer"],
     "homepage": "https://pelican.dev/",
