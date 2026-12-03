@@ -5,7 +5,10 @@ import { join } from "node:path";
 import type { HookContext } from "./hook_context";
 import { run as connectTautulli } from "../plex/connect_tautulli";
 
-// Plex to Tautulli against fakes of the two apps, read at Tautulli 2.18.2, the version TrueNAS pins.
+// Plex to Tautulli against fakes of the two apps, read at Tautulli 2.19.1. Since 2.19 a fresh Tautulli
+// gives itself a random login and prints it to its log, its settings handlers want the CSRF token
+// from its pages (an X-Api-Key gets past that check only on /api and /auth/signin), and its setup
+// wizard's save refuses to finish without a login, with a 200 whose result is "error".
 // A fresh Tautulli is set up with this server. Run again, Tautulli moves to this server when its own
 // is gone (Plex reinstalled, or this server at an address that no longer reaches it), asks the owner
 // when its server doesn't answer, and never leaves another server that still answers.
@@ -46,6 +49,10 @@ interface Options {
   slow?: boolean;
   /** config.ini appears only after this many waits, as on Tautulli's first start. */
   iniAfterWaits?: number;
+  /** Tautulli's login: the one it made on its first start (the default), one the owner chose, or none. */
+  login?: "generated" | "owner" | "none";
+  /** Tautulli's log no longer holds the line with the login it made. */
+  logRotated?: boolean;
 }
 
 interface Call {
@@ -96,6 +103,20 @@ function apps(options: Options = {}) {
   // Tautulli writes its whole config.ini on every change (CONFIG.write)
   const writeIni = () =>
     writeFileSync(join(tautulliDir, "config.ini"), `[General]\n${Object.entries(settings).map(([k, v]) => `${k} = ${v}`).join("\n")}\n`);
+  const login = options.login ?? "generated";
+  if (login !== "none") {
+    settings.http_username = login === "owner" ? "owner" : "tautulli";
+    settings.http_password = login === "owner" ? "hash-of-owners-password" : "hash-of-made-password";
+    settings.http_generated_password = "hash-of-made-password";
+  }
+  mkdirSync(join(tautulliDir, "logs"));
+  writeFileSync(
+    join(tautulliDir, "logs/tautulli.log"),
+    options.logRotated ? "INFO :: MainThread : Tautulli WebStart :: Starting Tautulli web server\n" : "INFO :: MainThread : * Username: tautulli    Password: made-password *\n",
+  );
+  const passwords: Record<string, string> = { "hash-of-made-password": "made-password", "hash-of-owners-password": "owners-password" };
+  const csrfToken = "csrf-token-value";
+  let signedIn = false;
   let waits = 0;
   if (!options.iniAfterWaits) writeIni();
 
@@ -121,6 +142,27 @@ function apps(options: Options = {}) {
     calls.push({ host: url.host, path: url.pathname, method, cmd: url.searchParams.get("cmd") ?? undefined, form });
     if (url.host === "tautulli.test:8181") {
       if (options.slow) advance(5_000);
+      const headers = new Headers(init?.headers);
+      const cookie = headers.get("Cookie") ?? "";
+      const authOn = !!settings.http_password;
+      if (url.pathname === "/auth/signin" && method === "POST" && form) {
+        if (headers.get("X-Api-Key") !== settings.api_key) return new Response(null, { status: 403 });
+        signedIn = form.get("username") === settings.http_username && passwords[settings.http_password] === form.get("password");
+        if (!signedIn) return json({ status: "error", message: "Invalid credentials." }, 401);
+        return Response.json({ status: "success" }, { headers: { "Set-Cookie": "tautulli_token=jwt; Path=/; HttpOnly" } });
+      }
+      if (authOn && url.pathname !== "/api/v2" && !(signedIn && cookie.includes("tautulli_token=jwt"))) {
+        return new Response(null, { status: 303, headers: { Location: "/auth/logout" } });
+      }
+      if (url.pathname === "/settings" && method === "GET") {
+        return new Response(`<html><head><meta name="csrf-token" content="${csrfToken}"></head></html>`, {
+          status: 200,
+          headers: { "Set-Cookie": "tautulli_session=s1; Path=/; HttpOnly" },
+        });
+      }
+      if (method === "POST" && !(cookie.includes("tautulli_session=s1") && headers.get("X-CSRF-Token") === csrfToken)) {
+        return new Response(null, { status: 403 });
+      }
       if (url.pathname === "/api/v2") {
         if (url.searchParams.get("apikey") !== settings.api_key) return json({ response: { result: "error", message: "Invalid apikey" } });
         const cmd = url.searchParams.get("cmd");
@@ -137,6 +179,14 @@ function apps(options: Options = {}) {
         return new Response(null, { status: 200 });
       }
       if (url.pathname === "/configUpdate" && method === "POST" && form) {
+        if (form.has("first_run") && !(form.get("http_username") && form.get("http_password"))) {
+          return json({ result: "error", message: "A username and password are required." });
+        }
+        if (form.get("http_password")) {
+          settings.http_username = form.get("http_username") ?? settings.http_username;
+          settings.http_password = `rehash-of-${form.get("http_password")}`;
+          passwords[settings.http_password] = form.get("http_password")!;
+        }
         for (const key of CHECKED) settings[key] = form.has(key) ? "1" : "0";
         for (const key of ["pms_ip", "pms_port", "pms_identifier", "pms_name"]) if (form.has(key)) settings[key] = form.get(key)!;
         if (form.has("first_run")) settings.first_run_complete = "1";
@@ -332,4 +382,44 @@ test("the time the owner takes to answer doesn't count against the run's own tim
   await connectTautulli(ctx);
   expect(calls.filter((c) => c.cmd === "server_status").length).toBeGreaterThan(5);
   expect(elapsed()).toBeGreaterThan(9 * 60_000);
+});
+
+test("a fresh Tautulli finishes setup keeping the login it made, which still signs in after", async () => {
+  const { ctx, calls, settings } = apps();
+  await connectTautulli(ctx);
+  expect(calls.some((c) => c.path === "/auth/signin")).toBe(true);
+  expect(configUpdate(calls)?.get("http_username")).toBe("tautulli");
+  expect(configUpdate(calls)?.get("http_password")).toBe("made-password");
+  expect(settings).toMatchObject({ first_run_complete: "1", pms_token: "plex-token", http_username: "tautulli", http_password: "rehash-of-made-password" });
+});
+
+test("a Tautulli with no login gets this server without signing in, and its login stays empty", async () => {
+  const { ctx, calls, settings } = apps({ login: "none", settings: { first_run_complete: "1" } });
+  await connectTautulli(ctx);
+  expect(calls.some((c) => c.path === "/auth/signin")).toBe(false);
+  expect(configUpdate(calls)?.has("http_password")).toBe(false);
+  expect(settings).toMatchObject({ pms_ip: "plex.test", pms_identifier: THIS_SERVER, pms_token: "plex-token" });
+  expect(settings.http_password).toBeUndefined();
+});
+
+for (const [label, options] of [
+  ["a login the owner chose", { login: "owner" }],
+  ["the login it made, once its log no longer holds it", { logRotated: true }],
+] as const) {
+  test(`a Tautulli with ${label} is never changed, and the owner is told to add the server in Tautulli`, async () => {
+    const { ctx, calls } = apps(options);
+    await expect(connectTautulli(ctx)).rejects.toThrow("Tautulli has a sign-in set");
+    expect(changes(calls)).toEqual([]);
+  });
+}
+
+test("a setting Tautulli refuses with a 200 fails the step instead of passing for saved", async () => {
+  const { ctx, settings } = apps({ settings: { first_run_complete: "0" } });
+  const original = globalThis.fetch;
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    if (String(input).endsWith("/configUpdate")) return Response.json({ result: "error", message: "A username and password are required." });
+    return original(input, init);
+  }) as typeof fetch;
+  await expect(connectTautulli(ctx)).rejects.toThrow("Tautulli didn't accept the Plex server");
+  expect(settings.first_run_complete).toBe("0");
 });
