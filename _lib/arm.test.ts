@@ -5,7 +5,7 @@ import { join } from "node:path";
 
 import { AFTER_RIP_PY, applySettings, drivesWithoutSdf, OMDB_KEY_ENV, omdbKeyFromValues, wantedSettings, withSdfStop } from "../arm/configure";
 import { downloadsAs, libraryAs, seenAt, unshadowedDownloads, radarr } from "../arm/connect_manager";
-import { composeScriptProblems } from "./compose";
+import { composeForTrueNAS, composeScriptProblems } from "./compose";
 
 const read = (name: string) => JSON.parse(readFileSync(new URL(`../${name}`, import.meta.url), "utf-8"));
 const script = read("ripping-machine.json");
@@ -92,6 +92,14 @@ describe("Automatic Ripping Machine's script", () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  test("the udev rule reaches the container with udev's own $$, so the event passes the drive name", () => {
+    const rule: string = script.app_values.services.ripper.command[4];
+    // Compose halves the catalog's doubled $, and udev turns $$ into the $1 the shell reads %k from
+    expect(rule).toContain("/bin/sh -c 'echo $$1 > /run/hexos-arm-disc-events' hexos-disc-event %k");
+    const sent = composeForTrueNAS({ services: { ripper: { command: [rule] } } }) as { services: { ripper: { command: string[] } } };
+    expect(sent.services.ripper.command[0].replace(/\$\$/g, "$")).toBe(rule);
   });
 
   test("the ripper alone is privileged, and the script says it wants the optical drives", () => {
