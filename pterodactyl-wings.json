@@ -5,7 +5,7 @@
     "name": "Pterodactyl Wings",
     "description": "The part of Pterodactyl that runs your game servers. Each server you create in Pterodactyl Panel runs here in its own container, with its files in this app's folder.",
     "icon": "pterodactyl/icon.svg",
-    "version": "1.13.4",
+    "version": "1.13.6",
     "categories": ["games"],
     "keywords": ["pterodactyl", "wings", "game server", "dedicated server", "minecraft", "multiplayer"],
     "homepage": "https://pterodactyl.io/",

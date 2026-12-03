@@ -1,4 +1,5 @@
 // Type imports only: each script is compiled standalone, so runtime imports of sibling files wouldn't resolve.
+import { isIP } from "node:net";
 import { chownSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 
 import type { ContextMount, HookContext } from "../_lib/hook_context";
@@ -31,6 +32,8 @@ export interface AnywhereState {
   officeUrl?: string;
   /** The office address before it. */
   previousOfficeUrl?: string;
+  /** Exact callback address written by HexOS on the owner's click. */
+  editorCallback?: string;
 }
 
 export interface Current {
@@ -43,6 +46,7 @@ export interface Current {
 export interface Plan {
   appUrl?: string;
   officeUrl?: string;
+  editorCallback?: string;
   state: AnywhereState | null;
   /** What the owner reads when the step ends. */
   message: string;
@@ -229,7 +233,7 @@ const OFFICES: Record<string, { appId: string; name: string }> = {
   onlyoffice: { appId: "onlyoffice-document-server", name: "ONLYOFFICE" },
 };
 
-type OpenCloudValues = { app_url?: unknown; collaboration?: { enabled?: unknown; type?: unknown; url?: unknown } };
+type OpenCloudValues = { app_url?: unknown; collaboration?: { enabled?: unknown; type?: unknown; url?: unknown; wopi_src?: unknown } };
 
 const dataMount = (ctx: HookContext): ContextMount | undefined =>
   ctx.mounts.find((m) => m.containerPath === "/var/lib/opencloud") ??
@@ -242,6 +246,7 @@ export function parseState(text: string | undefined): AnywhereState | null {
     if (typeof state.url !== "string" || typeof state.previousUrl !== "string") return null;
     return {
       url: state.url,
+      ...(typeof state.editorCallback === "string" ? { editorCallback: state.editorCallback } : {}),
       previousUrl: state.previousUrl,
       ...(typeof state.officeUrl === "string" ? { officeUrl: state.officeUrl } : {}),
       ...(typeof state.previousOfficeUrl === "string" ? { previousOfficeUrl: state.previousOfficeUrl } : {}),
@@ -291,7 +296,42 @@ type Planner = (
   officeName: string,
 ) => Plan | { skip: string };
 
-async function run(ctx: HookContext, plan: Planner): Promise<void> {
+/** Upgrade only on the owner's click. Follow an existing managed callback until either end is unlinked. */
+export function withEditorCallback(
+  plan: Plan | { skip: string }, state: AnywhereState | null, configured: unknown,
+  linked: boolean | undefined, local: string | undefined, enable: boolean,
+): Plan | { skip: string } {
+  if (typeof configured !== "string") return plan;
+  const owned = !!state?.editorCallback && same(configured, state.editorCallback);
+  if ("skip" in plan && !state?.editorCallback) return plan;
+  const next = "skip" in plan ? state : plan.state;
+  const wanted = linked && next?.officeUrl && local ? local : undefined;
+  const result: Plan = "skip" in plan
+    ? { state: next && { ...next }, message: plan.skip }
+    : { ...plan, state: next && { ...next } };
+  if (result.state) delete result.state.editorCallback;
+  // A skipped move claims nothing new: its message says HexOS left OpenCloud as it was
+  if (wanted && (owned || (enable && !("skip" in plan) && configured === ""))) {
+    if (result.state) result.state.editorCallback = wanted;
+    if (!same(wanted, configured)) result.editorCallback = wanted;
+  } else if (owned && (linked === false || !next?.officeUrl)) {
+    result.editorCallback = "";
+  } else if (owned && result.state) {
+    result.state.editorCallback = configured;
+  }
+  const ownershipChanged = result.state?.editorCallback !== state?.editorCallback;
+  return "skip" in plan && result.editorCallback === undefined && !ownershipChanged ? plan : result;
+}
+
+/** Whether OpenCloud's settings already hold every change the plan makes. */
+async function landed(ctx: HookContext, plan: Plan): Promise<boolean> {
+  const values = ((await ctx.getAppValues!())?.opencloud ?? {}) as OpenCloudValues;
+  const has = (want: string | undefined, got: unknown) => want === undefined || (typeof got === "string" && same(want, got));
+  return has(plan.appUrl, values.app_url) && has(plan.officeUrl, values.collaboration?.url) &&
+    has(plan.editorCallback, values.collaboration?.wopi_src);
+}
+
+async function run(ctx: HookContext, plan: Planner, enableCallback = false): Promise<void> {
   await ctx.registerCheckpoints([
     { id: "read", message: "Reading OpenCloud's address and its Anywhere address" },
     { id: "update", message: "Updating OpenCloud's address" },
@@ -321,7 +361,14 @@ async function run(ctx: HookContext, plan: Planner): Promise<void> {
   const state = readState(statePath);
   await ctx.emitCheckpoint("read");
 
-  const result = plan(current, names, officeNames, state, home, officeHomeUrl, office?.name ?? "your office app");
+  const addressPlan = plan(current, names, officeNames, state, home, officeHomeUrl, office?.name ?? "your office app");
+  const selectedOffice = "skip" in addressPlan ? current.officeUrl : addressPlan.officeUrl ?? current.officeUrl;
+  const matchesEditor = office?.appId === "onlyoffice-document-server" && isOneOf(selectedOffice, officeNames);
+  // An unavailable app lookup is inconclusive. Keep an existing callback until we know its link changed.
+  const localEditor = matchesEditor && !officeLan ? undefined : matchesEditor;
+  const ipVersion = ctx.host && isIP(ctx.host);
+  const callback = ipVersion && ctx.port ? `https://${ipVersion === 6 ? `[${ctx.host}]` : ctx.host}:${ctx.port}` : undefined;
+  const result = withEditorCallback(addressPlan, state, collaboration?.wopi_src, localEditor, callback, enableCallback);
   if ("skip" in result) {
     await ctx.skipCheckpoint("update", result.skip);
     await ctx.skipCheckpoint("confirm");
@@ -337,16 +384,26 @@ async function run(ctx: HookContext, plan: Planner): Promise<void> {
     ]);
   }
   let changed = false;
-  if (result.appUrl !== undefined || result.officeUrl !== undefined) {
+  if (result.appUrl !== undefined || result.officeUrl !== undefined || result.editorCallback !== undefined) {
     try {
       changed = await ctx.updateAppValues!((next) => {
         const opencloud = (next.opencloud ??= {}) as OpenCloudValues & Record<string, unknown>;
+        if (result.editorCallback !== undefined) {
+          if (!opencloud.collaboration || opencloud.collaboration.wopi_src !== collaboration?.wopi_src ||
+              opencloud.collaboration.enabled !== collaboration?.enabled || opencloud.collaboration.type !== collaboration?.type ||
+              opencloud.collaboration.url !== collaboration?.url || opencloud.app_url !== values.app_url) {
+            throw new Error("The editor settings changed. Run this action again.");
+          }
+          opencloud.collaboration.wopi_src = result.editorCallback;
+        }
         if (result.appUrl !== undefined) opencloud.app_url = result.appUrl;
         if (result.officeUrl !== undefined) opencloud.collaboration = { ...(opencloud.collaboration ?? {}), url: result.officeUrl };
       });
     } catch (error) {
       try {
-        writeState(folder, statePath, state);
+        // Take back only our own note, and keep it when another run already set what it says
+        const ours = JSON.stringify(readState(statePath)) === JSON.stringify(result.state && parseState(JSON.stringify(result.state)));
+        if (ours && !(await landed(ctx, result).catch(() => false))) writeState(folder, statePath, state);
       } catch {
         // The update's own error is the one the owner needs
       }
@@ -371,7 +428,7 @@ async function run(ctx: HookContext, plan: Planner): Promise<void> {
 
 export const useAnywhere = (ctx: HookContext) =>
   run(ctx, (current, names, officeNames, state, home, _officeHome, officeName) =>
-    planUseAnywhere(current, names, officeNames, state, home, officeName),
+    planUseAnywhere(current, names, officeNames, state, home, officeName), true,
   );
 export const follow = (ctx: HookContext) => run(ctx, planFollow);
 export const useHome = (ctx: HookContext) => run(ctx, planUseHome);

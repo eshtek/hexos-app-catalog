@@ -1,8 +1,8 @@
 {
   "version": 6,
   "script": {
-    "version": "1.0.3",
-    "changeLog": "OpenCloud can connect to Collabora too, which serves https once OpenCloud is on the server"
+    "version": "1.0.4",
+    "changeLog": "Keep document reads and saves on this server when enabling Anywhere with a compatible OpenCloud and ONLYOFFICE"
   },
   "sign_in": {
     "username": true,

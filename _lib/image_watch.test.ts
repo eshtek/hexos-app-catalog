@@ -99,7 +99,13 @@ describe("followVersion", () => {
   test("one that says something else is left for a person", () => {
     expect(followVersion("21.2", "21.25-1", "21.26-1")).toBeNull();
     expect(followVersion("2026.1", "1.4.1", "1.5.0")).toBeNull();
-    expect(followVersion("1.4.1", "v1.4.1", "v1.5.0")).toBeNull();
+  });
+
+  test("a tag's leading v is set aside", () => {
+    expect(followVersion("1.2.0", "v1.2.0", "v1.3.0")).toBe("1.3.0");
+    expect(followVersion("1.0.0-rc.1", "v1.0.0-rc.1", "v1.0.0-rc.4")).toBe("1.0.0-rc.4");
+    expect(followVersion("v1.4.1", "v1.4.1", "v1.5.0")).toBe("v1.5.0");
+    expect(followVersion("1.4.1", "v1.4.1", "1.5.0")).toBeNull();
   });
 });
 
