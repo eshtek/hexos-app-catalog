@@ -302,7 +302,7 @@ export function withEditorCallback(
   linked: boolean | undefined, local: string | undefined, enable: boolean,
 ): Plan | { skip: string } {
   if (typeof configured !== "string") return plan;
-  const owned = !!state?.editorCallback && configured === state.editorCallback;
+  const owned = !!state?.editorCallback && same(configured, state.editorCallback);
   if ("skip" in plan && !state?.editorCallback) return plan;
   const next = "skip" in plan ? state : plan.state;
   const wanted = linked && next?.officeUrl && local ? local : undefined;
@@ -310,9 +310,10 @@ export function withEditorCallback(
     ? { state: next && { ...next }, message: plan.skip }
     : { ...plan, state: next && { ...next } };
   if (result.state) delete result.state.editorCallback;
-  if (wanted && (owned || (enable && configured === ""))) {
+  // A skipped move claims nothing new: its message says HexOS left OpenCloud as it was
+  if (wanted && (owned || (enable && !("skip" in plan) && configured === ""))) {
     if (result.state) result.state.editorCallback = wanted;
-    if (wanted !== configured) result.editorCallback = wanted;
+    if (!same(wanted, configured)) result.editorCallback = wanted;
   } else if (owned && (linked === false || !next?.officeUrl)) {
     result.editorCallback = "";
   } else if (owned && result.state) {
@@ -320,6 +321,14 @@ export function withEditorCallback(
   }
   const ownershipChanged = result.state?.editorCallback !== state?.editorCallback;
   return "skip" in plan && result.editorCallback === undefined && !ownershipChanged ? plan : result;
+}
+
+/** Whether OpenCloud's settings already hold every change the plan makes. */
+async function landed(ctx: HookContext, plan: Plan): Promise<boolean> {
+  const values = ((await ctx.getAppValues!())?.opencloud ?? {}) as OpenCloudValues;
+  const has = (want: string | undefined, got: unknown) => want === undefined || (typeof got === "string" && same(want, got));
+  return has(plan.appUrl, values.app_url) && has(plan.officeUrl, values.collaboration?.url) &&
+    has(plan.editorCallback, values.collaboration?.wopi_src);
 }
 
 async function run(ctx: HookContext, plan: Planner, enableCallback = false): Promise<void> {
@@ -392,7 +401,9 @@ async function run(ctx: HookContext, plan: Planner, enableCallback = false): Pro
       });
     } catch (error) {
       try {
-        writeState(folder, statePath, state);
+        // Take back only our own note, and keep it when another run already set what it says
+        const ours = JSON.stringify(readState(statePath)) === JSON.stringify(result.state && parseState(JSON.stringify(result.state)));
+        if (ours && !(await landed(ctx, result).catch(() => false))) writeState(folder, statePath, state);
       } catch {
         // The update's own error is the one the owner needs
       }
