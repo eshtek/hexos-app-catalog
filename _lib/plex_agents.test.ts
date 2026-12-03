@@ -23,12 +23,18 @@ const PAIRS: Record<string, { agents: string[]; scanners: string[] }> = {
 };
 
 /** A claimed Plex 1.43.6 with no libraries yet, which answers a library request the way that release does. */
-function plex143(made: string[], refused: string[]) {
+function plex143(made: string[], refused: string[], prefs: string[] = []) {
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(input instanceof Request ? input.url : String(input));
     const method = init?.method ?? "GET";
     if (url.pathname === "/myplex/account") return Response.json({ MyPlex: { username: "owner" } });
-    if (url.pathname === "/:/prefs") return new Response(null, { status: 200 });
+    if (url.pathname === "/:/prefs" && method === "GET") {
+      return Response.json({ MediaContainer: { Setting: [{ id: "LanNetworksBandwidth", value: "" }] } });
+    }
+    if (url.pathname === "/:/prefs") {
+      prefs.push(...url.searchParams.keys());
+      return new Response(null, { status: 200 });
+    }
     if (url.pathname === "/library/sections" && method === "GET") {
       return Response.json({ MediaContainer: { Directory: [] } });
     }
@@ -55,12 +61,14 @@ test("Pre-configure Plex makes all five libraries on Plex 1.43.6", async () => {
   const made: string[] = [];
   const refused: string[] = [];
   const parked: string[] = [];
-  plex143(made, refused);
+  const prefs: string[] = [];
+  plex143(made, refused, prefs);
 
   await setUpPlex({
     resourceId: "plex",
     catalogAppId: "plex",
     baseUrl: "http://plex.test",
+    host: "192.168.1.10",
     event: "onAfterInstall",
     mounts: [],
     getInput: () => ({ authToken: "plex-token" }),
@@ -83,4 +91,5 @@ test("Pre-configure Plex makes all five libraries on Plex 1.43.6", async () => {
   expect(refused).toEqual([]);
   expect(parked).toEqual([]);
   expect(made).toEqual(["/movies", "/shows", "/music", "/photos", "/videos"]);
+  expect(prefs).toContain("LanNetworksBandwidth");
 });
