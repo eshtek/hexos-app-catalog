@@ -1,5 +1,5 @@
 // Type imports only: each script is compiled standalone, so runtime imports of sibling files wouldn't resolve.
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 
 import type { ContextMount, HookContext } from "../_lib/hook_context";
 
@@ -74,6 +74,86 @@ async function tautulliView(base: string, apiKey: string): Promise<{ machineId?:
     machineId: server?.machine_identifier || undefined,
     connected: (status as { connected?: boolean } | undefined)?.connected === true,
   };
+}
+
+/**
+ * The login Tautulli made for itself, while it is still the one in use. Since 2.19 Tautulli gives
+ * itself a random password on its first start (and on an upgrade from no password), keeps only its
+ * hash, and prints it once to its log for the owner to sign in with.
+ */
+function generatedLogin(tautulli: ContextMount, ini: Map<string, string>): { username: string; password: string } | undefined {
+  const hash = ini.get("http_password");
+  if (!hash || ini.get("http_generated_password") !== hash) return undefined;
+  const logs = `${tautulli.localPath}/logs`;
+  let files: string[];
+  try {
+    files = readdirSync(logs).filter((f) => /^tautulli\.log(\.\d+)?$/.test(f));
+  } catch {
+    return undefined;
+  }
+  // tautulli.log is the newest, then tautulli.log.1 and on, oldest last
+  files.sort((a, b) => Number(a.split(".")[2] ?? 0) - Number(b.split(".")[2] ?? 0));
+  for (const file of files) {
+    let text: string;
+    try {
+      text = readFileSync(`${logs}/${file}`, "utf-8");
+    } catch {
+      continue;
+    }
+    const found = [...text.matchAll(/Username: (\S+) +Password: (\S+)/g)].at(-1);
+    if (found) return { username: found[1], password: found[2] };
+  }
+  return undefined;
+}
+
+/** Every cookie a response sets, as name=value, over the ones held already. */
+function keepCookies(jar: Map<string, string>, response: Response) {
+  for (const cookie of response.headers.getSetCookie()) {
+    const pair = cookie.split(";")[0];
+    const at = pair.indexOf("=");
+    if (at > 0) jar.set(pair.slice(0, at).trim(), pair.slice(at + 1).trim());
+  }
+}
+
+/**
+ * The headers that let HexOS change Tautulli's settings the way its own settings page does. Since
+ * 2.19 Tautulli lets an X-Api-Key past its CSRF check only on /api and /auth/signin, so HexOS signs in
+ * when Tautulli has a login, opens the settings page for its session and the CSRF token in it, and
+ * sends both. An older Tautulli without the token still takes the X-Api-Key.
+ */
+async function settingsHeaders(
+  ctx: HookContext,
+  base: string,
+  apiKey: string,
+  login: { username: string; password: string } | undefined,
+): Promise<Record<string, string>> {
+  const signInMessage = "Tautulli asked HexOS to sign in. Add this Plex server in Tautulli's own settings.";
+  const jar = new Map<string, string>();
+  if (login) {
+    const signedIn = await fetch(`${base}/auth/signin`, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded", "X-Api-Key": apiKey },
+      body: new URLSearchParams({ username: login.username, password: login.password, remember_me: "0", admin_login: "1" }),
+      redirect: "manual",
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (!signedIn.ok) ctx.fail(signInMessage, [{ label: "Status", value: String(signedIn.status) }]);
+    keepCookies(jar, signedIn);
+  }
+  const cookie = () => [...jar].map(([name, value]) => `${name}=${value}`).join("; ");
+  const page = await fetch(`${base}/settings`, {
+    headers: jar.size ? { Cookie: cookie() } : {},
+    redirect: "manual",
+    signal: AbortSignal.timeout(10_000),
+  });
+  if (page.status >= 300 && page.status < 400) ctx.fail(signInMessage);
+  if (!page.ok) ctx.fail("HexOS couldn't open Tautulli's settings", [{ label: "Status", value: String(page.status) }]);
+  keepCookies(jar, page);
+  const csrf = (await page.text()).match(/<meta name="csrf-token" content="([^"]*)"/)?.[1];
+  const headers: Record<string, string> = { "Content-Type": "application/x-www-form-urlencoded", "X-Api-Key": apiKey };
+  if (jar.size) headers.Cookie = cookie();
+  if (csrf) headers["X-CSRF-Token"] = csrf;
+  return headers;
 }
 
 /**
@@ -155,7 +235,9 @@ export async function run(ctx: HookContext) {
   const ini = await waitForTautulliIni(ctx, tautulli);
   const apiKey = ini?.get("api_key");
   if (!ini || !apiKey) ctx.fail("HexOS couldn't read Tautulli's settings yet. Try again once it has started.");
-  if (ini.get("http_password") || ini.get("http_username")) {
+  // A login the owner chose is theirs to give, so HexOS only signs in with the one Tautulli made
+  const login = generatedLogin(tautulli, ini);
+  if (ini.get("http_password") && (!login || ini.get("http_basic_auth") === "1")) {
     ctx.fail("Tautulli has a sign-in set, so HexOS can't change its settings. Add this Plex server in Tautulli's own settings.");
   }
   await ctx.emitCheckpoint("credentials");
@@ -205,10 +287,9 @@ export async function run(ctx: HookContext) {
     }
   }
 
-  // The settings page is guarded by a CSRF token, which a caller holding the API key skips by
-  // sending it as X-Api-Key. The settings form leaves the token alone, so it goes first, the way
-  // Tautulli's setup wizard sends it after a Plex sign-in.
-  const headers = { "Content-Type": "application/x-www-form-urlencoded", "X-Api-Key": apiKey };
+  // The settings form leaves the Plex token alone, so it goes first, the way Tautulli's setup
+  // wizard sends it after a Plex sign-in
+  const headers = await settingsHeaders(ctx, base, apiKey, login);
   const saved = await fetch(`${base}/save_pms_token`, {
     method: "POST",
     headers,
@@ -238,7 +319,13 @@ export async function run(ctx: HookContext) {
   if (plex.name) form.set("pms_name", plex.name);
   // A fresh Tautulli takes the setup wizard's path, which finishes setup and starts monitoring.
   // One that was set up before only needs to hear that its server changed.
-  form.set(ini.get("first_run_complete") === "1" ? "server_changed" : "first_run", "1");
+  const firstRun = ini.get("first_run_complete") !== "1";
+  form.set(firstRun ? "first_run" : "server_changed", "1");
+  // Since 2.19 the wizard's path refuses to finish without a login, so Tautulli keeps the one it made
+  if (firstRun && login) {
+    form.set("http_username", login.username);
+    form.set("http_password", login.password);
+  }
 
   // The wizard's path restarts Tautulli's web server, which can drop the reply. Whether the
   // settings took is what the check below finds out.
@@ -255,10 +342,13 @@ export async function run(ctx: HookContext) {
   if (response && response.status >= 300 && response.status < 400) {
     ctx.fail("Tautulli asked HexOS to sign in. Add this Plex server in Tautulli's own settings.");
   }
-  if (response && !response.ok) {
+  // Tautulli refuses a setting with a 200 whose result is "error"
+  const reply = response && (await response.text().catch(() => ""));
+  const refused = reply && /"result":\s*"error"/.test(reply);
+  if (response && (!response.ok || refused)) {
     ctx.fail("Tautulli didn't accept the Plex server", [
       { label: "Status", value: String(response.status) },
-      { label: "Response", value: (await response.text()).slice(0, 300) },
+      { label: "Response", value: (reply ?? "").slice(0, 300) },
     ]);
   }
   // A Tautulli that was already watching a server keeps the websockets it opened, and a reconnect
