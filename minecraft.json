@@ -1,8 +1,8 @@
 {
   "version": 6,
   "script": {
-    "version": "1.0.2",
-    "changeLog": "New servers show the HexOS logo beside their name in Minecraft's server list"
+    "version": "1.0.3",
+    "changeLog": "A new server starts with its whitelist on, so only the players you add can join"
   },
   "requirements": {
     "locations": [
@@ -88,6 +88,15 @@
       "events": ["onBeforeInstall"],
       "script": "minecraft/server_icon.ts",
       "entrypoint": "seedIcon",
+      "timeout": 60
+    },
+    {
+      "id": "whitelist-on",
+      "title": "Turn on the whitelist",
+      "description": "Turns on the server's whitelist before its first start, so only the players you add can join",
+      "events": ["onBeforeInstall"],
+      "script": "minecraft/whitelist_on.ts",
+      "entrypoint": "whitelistOn",
       "timeout": 60
     }
   ],
