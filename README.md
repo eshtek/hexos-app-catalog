@@ -82,6 +82,7 @@ Install scripts are JSON configurations that automate app deployment on HexOS â€
 | [Pterodactyl Wings](pterodactyl-wings.json) | Runs Pterodactyl's game servers, on ports 27100 to 27119 |
 | [qBittorrent](qbittorrent.json) | BitTorrent client |
 | [qui](qui.json) | A qBittorrent web UI |
+| [Return to Moria](return-to-moria.json) | Dwarven survival crafting game server |
 | [Rackula](rackula.json) | A drag and drop rack visualizer |
 | [Radarr](radarr.json) | Movie collection manager |
 | [Ratelog](ratelog.json) | App for rating movies and TV shows |
