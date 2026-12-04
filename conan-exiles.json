@@ -3,10 +3,17 @@
   "custom": true,
   "metadata": {
     "name": "Conan Exiles",
-    "description": "Survive, build and conquer the Exiled Lands with friends on your own Conan Exiles Enhanced server. The first start downloads the game, about 25 GB, so players can join only once that finishes. Players join with the address HexOS copies, in the game's Direct Connect.",
+    "description": "An open-world survival game in the brutal lands of Conan the Barbarian, rebuilt on Unreal Engine 5. Survive, build and conquer, alone or with friends.",
     "icon": "conan-exiles/icon.png",
     "version": "1.0.3",
     "categories": ["games"],
+    "screenshots": [
+      "conan-exiles/screenshot-1.jpg",
+      "conan-exiles/screenshot-2.jpg",
+      "conan-exiles/screenshot-3.jpg",
+      "conan-exiles/screenshot-4.jpg",
+      "conan-exiles/screenshot-5.jpg"
+    ],
     "keywords": ["conan exiles", "conan", "enhanced", "survival", "game server", "dedicated server", "multiplayer", "steam"],
     "homepage": "https://www.conanexiles.com/",
     "sources": ["https://github.com/indifferentbroccoli/conan-exiles-enhanced-server-docker"]

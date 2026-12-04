@@ -3,10 +3,17 @@
   "custom": true,
   "metadata": {
     "name": "V Rising",
-    "description": "Wake as a vampire, build a castle and hunt for blood with friends on your own V Rising server. The first start downloads the game, about 5 GB, so players can join only once that finishes. Players join with the address HexOS copies, in the game's Direct Connect.",
+    "description": "Wake as a weakened vampire and hunt for blood to get your strength back. Stay out of the sun, raise a castle, and take the land of the living with friends in an open world that keeps changing.",
     "icon": "v-rising/icon.png",
     "version": "1.0.2",
     "categories": ["games"],
+    "screenshots": [
+      "v-rising/screenshot-1.jpg",
+      "v-rising/screenshot-2.jpg",
+      "v-rising/screenshot-3.jpg",
+      "v-rising/screenshot-4.jpg",
+      "v-rising/screenshot-5.jpg"
+    ],
     "keywords": ["v rising", "vrising", "vampire", "survival", "game server", "dedicated server", "multiplayer", "steam"],
     "homepage": "https://playvrising.com/",
     "sources": ["https://github.com/indifferentbroccoli/vrising-server-docker"]
@@ -56,9 +63,13 @@
     "tty": true,
     "run_as_custom_user": true,
     "run_as": {
-      "user": 568,
-      "group": 568
+      "user": 0,
+      "group": 0
     },
+    "entrypoint": ["bash", "-c"],
+    "command": [
+      "usermod -o -u 568 steam && groupmod -o -g 568 steam && chown -R steam:steam /home/steam && exec setpriv --reuid=steam --regid=steam --init-groups env HOME=/home/steam /home/steam/server/init.sh"
+    ],
     "envs": [
       { "name": "SERVER_NAME", "value": "$QUESTION(server_name)" },
       { "name": "SAVE_NAME", "value": "world1" },

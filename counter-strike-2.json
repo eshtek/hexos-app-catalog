@@ -3,10 +3,17 @@
   "custom": true,
   "metadata": {
     "name": "Counter-Strike 2",
-    "description": "Play Counter-Strike 2 with friends on your own server. The first start downloads the game, about 60 GB, so players can join only once that finishes. Players join with the address HexOS copies: in the game's console, they type connect and the address. Players outside your network can only join once the server has a game server token from Steam.",
+    "description": "The next chapter of Counter-Strike, the competitive team shooter played around the world for more than twenty years.",
     "icon": "counter-strike-2/icon.png",
     "version": "5.0.1",
     "categories": ["games"],
+    "screenshots": [
+      "counter-strike-2/screenshot-1.jpg",
+      "counter-strike-2/screenshot-2.jpg",
+      "counter-strike-2/screenshot-3.jpg",
+      "counter-strike-2/screenshot-4.jpg",
+      "counter-strike-2/screenshot-5.jpg"
+    ],
     "keywords": ["counter-strike", "counter strike", "cs2", "csgo", "shooter", "source", "game server", "dedicated server", "multiplayer", "steam"],
     "homepage": "https://www.counter-strike.net/",
     "sources": ["https://github.com/joedwards32/CS2"]
@@ -89,7 +96,7 @@
     },
     "entrypoint": ["bash", "-c"],
     "command": [
-      "usermod -o -u 568 steam && groupmod -o -g 568 steam && find /home/steam -xdev ! -user steam -exec chown -h steam:steam {} + && exec su steam -c 'bash /home/steam/entry.sh'"
+      "usermod -o -u 568 steam && groupmod -o -g 568 steam && find /home/steam -xdev ! -user steam -exec chown -h steam:steam {} + && exec setpriv --reuid=steam --regid=steam --init-groups env HOME=/home/steam bash /home/steam/entry.sh"
     ],
     "envs": [
       { "name": "CS2_SERVERNAME", "value": "$QUESTION(server_name)" },

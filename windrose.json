@@ -3,10 +3,17 @@
   "custom": true,
   "metadata": {
     "name": "Windrose",
-    "description": "Sail, build and fight through the age of piracy with friends on your own Windrose server. The first start downloads the game, about 35 GB, so players can join only once that finishes. Players join with the invite code, in the game's Play menu under Connect to Server.",
+    "description": "A PvE survival adventure in the Age of Piracy. Fight on land and at sea, build, craft and explore a vast open world, and take on its bosses alone or with friends.",
     "icon": "windrose/icon.png",
     "version": "1.0.9",
     "categories": ["games"],
+    "screenshots": [
+      "windrose/screenshot-1.jpg",
+      "windrose/screenshot-2.jpg",
+      "windrose/screenshot-3.jpg",
+      "windrose/screenshot-4.jpg",
+      "windrose/screenshot-5.jpg"
+    ],
     "keywords": ["windrose", "pirates", "survival", "game server", "dedicated server", "multiplayer", "steam"],
     "homepage": "https://playwindrose.com/",
     "sources": ["https://github.com/indifferentbroccoli/windrose-server-docker"]

@@ -1,0 +1,97 @@
+{
+  "version": 6,
+  "custom": true,
+  "metadata": {
+    "name": "Sons of the Forest",
+    "description": "Sent to a remote island to find a missing billionaire, you land among cannibals. Craft, build and fight to survive, alone or with friends, in an open-world survival horror game.",
+    "icon": "sons-of-the-forest/icon.png",
+    "version": "1.0.0",
+    "categories": ["games"],
+    "screenshots": [
+      "sons-of-the-forest/screenshot-1.jpg",
+      "sons-of-the-forest/screenshot-2.jpg",
+      "sons-of-the-forest/screenshot-3.jpg",
+      "sons-of-the-forest/screenshot-4.jpg",
+      "sons-of-the-forest/screenshot-5.jpg"
+    ],
+    "keywords": ["sons of the forest", "the forest", "survival", "horror", "game server", "dedicated server", "multiplayer", "steam"],
+    "homepage": "https://endnightgames.com/games/sons-of-the-forest",
+    "sources": ["https://github.com/jammsen/docker-sons-of-the-forest-dedicated-server"]
+  },
+  "script": {
+    "version": "1.0.0",
+    "changeLog": "Initial curation: a Sons of the Forest server that players find by name in the game's server list, one folder and set of ports per copy"
+  },
+  "requirements": {
+    "locations": ["ApplicationsPerformance"],
+    "specifications": ["2CORE", "8GBRAM", "15GB"],
+    "permissions": ["READ_WRITE_LOCATIONS"],
+    "ports": [8766, 27016, 9700],
+    "game_port": 8766,
+    "instances": "many"
+  },
+  "ensure_directories_exists": [
+    {
+      "path": "$LOCATION(ApplicationsPerformance)"
+    },
+    {
+      "path": "$LOCATION(ApplicationsPerformance)/$INSTANCE(sons-of-the-forest)/data",
+      "owner": {
+        "user": "apps"
+      },
+      "snapshot": {
+        "id": "data"
+      }
+    },
+    {
+      "path": "$LOCATION(ApplicationsPerformance)/$INSTANCE(sons-of-the-forest)/server",
+      "owner": {
+        "user": "apps"
+      }
+    }
+  ],
+  "app_values": {
+    "image": {
+      "repository": "jammsen/sons-of-the-forest-dedicated-server",
+      "tag": "latest@sha256:b90796016c632565d5f2c103c9eb407cb3f749c391bee6830db0e23c1fe90ad4",
+      "pull_policy": "missing"
+    },
+    "restart_policy": "unless-stopped",
+    "envs": [
+      { "name": "ALWAYS_UPDATE_ON_START", "value": "true" },
+      { "name": "SKIP_NETWORK_ACCESSIBILITY_TEST", "value": "true" },
+      { "name": "FILTER_SHADER_AND_MESH_AND_WINE_DEBUG", "value": "true" },
+      { "name": "PUID", "value": "568" },
+      { "name": "PGID", "value": "568" }
+    ],
+    "host_network": false,
+    "ports": [
+      { "bind_mode": "published", "port_number": "$PORT(8766)", "container_port": 8766, "protocol": "udp", "host_ips": [] },
+      { "bind_mode": "published", "port_number": "$PORT(27016)", "container_port": 27016, "protocol": "udp", "host_ips": [] },
+      { "bind_mode": "published", "port_number": "$PORT(9700)", "container_port": 9700, "protocol": "udp", "host_ips": [] }
+    ],
+    "storage": [
+      {
+        "type": "host_path",
+        "mount_path": "/sonsoftheforest",
+        "host_path_config": {
+          "path": "$LOCATION(ApplicationsPerformance)/$INSTANCE(sons-of-the-forest)/server"
+        }
+      },
+      {
+        "type": "host_path",
+        "mount_path": "/sonsoftheforest/userdata",
+        "host_path_config": {
+          "path": "$LOCATION(ApplicationsPerformance)/$INSTANCE(sons-of-the-forest)/data"
+        }
+      }
+    ],
+    "resources": {
+      "enable_resource_limits": true,
+      "limits": {
+        "cpus": "$CPUS(50%, 2)",
+        "memory": "$MEMORY(50%, 8192)"
+      }
+    }
+  }
+}
