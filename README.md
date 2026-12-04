@@ -21,6 +21,8 @@ Install scripts are JSON configurations that automate app deployment on HexOS â€
 | [Chaptarr](chaptarr.json) | Book and audiobook collection manager |
 | [Code Server](code-server.json) | VS Code in the browser |
 | [Collabora](collabora.json) | Documents you edit together in Nextcloud or OpenCloud |
+| [Conan Exiles](conan-exiles.json) | Survival game server, the Enhanced edition |
+| [Counter-Strike 2](counter-strike-2.json) | Tactical shooter game server |
 | [Crafty 4](crafty-4.json) | Minecraft server manager |
 | [Deluge](deluge.json) | BitTorrent client, lightweight |
 | [Donetick](donetick.json) | Smart task manager |
@@ -38,6 +40,7 @@ Install scripts are JSON configurations that automate app deployment on HexOS â€
 | [FreshRSS](freshrss.json) | RSS feed reader |
 | [Handbrake](handbrake.json) | Video transcoder |
 | [Home Assistant](home-assistant.json) | Home automation platform |
+| [Hytale](hytale.json) | Sandbox adventure game server |
 | [Immich](immich.json) | Self-hosted photo & video management |
 | [Jellyfin](jellyfin.json) | Free media server |
 | [Jellystat](jellystat.json) | Statistics App for Jellyfin |
@@ -108,9 +111,11 @@ Install scripts are JSON configurations that automate app deployment on HexOS â€
 | [tModLoader](tmodloader.json) | Modded Terraria server with a dashboard for Workshop mods |
 | [Uptime Kuma](uptime-kuma.json) | Self-hosted uptime monitoring |
 | [Valheim](valheim.json) | Viking survival game server, joined with a crossplay join code |
+| [V Rising](v-rising.json) | Vampire survival game server |
 | [Vaultwarden](vaultwarden.json) | Bitwarden-compatible password manager |
 | [Warracker](warracker.json) | warranty tracker |
 | [Wiki.js](wiki-js.json) | Open source Wiki software |
+| [Windrose](windrose.json) | Pirate survival game server, joined with an invite code |
 
 For schema documentation, macros reference, and contribution guidelines, see [docs.hexos.com](https://docs.hexos.com).
 
