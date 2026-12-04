@@ -70,16 +70,14 @@ Install scripts are JSON configurations that automate app deployment on HexOS â€
 | [Peanut](peanut.json) | UPS monitoring dashboard |
 | [Pi-hole](pihole.json) | Ad and tracker blocking DNS for the whole network |
 | [Planka](planka.json) | A Kanban tool for those who want their work visible and organized |
-| [Pelican Panel](pelican-panel.json) | Game server panel; its game servers run in Pelican Wings |
-| [Pelican Wings](pelican-wings.json) | Runs Pelican's game servers, on ports 27200 to 27219 |
+| [Pelican](pelican.json) | Game server panel with Pelican Wings; its game servers use ports 27200 to 27219 |
 | [PhotoStructure](photostructure.json) | Photo and video library organizer |
 | [Plex](plex.json) | Media server with Plex Pass support |
 | [Portracker](portracker.json) | Docker port tracking dashboard |
 | [Profilarr](profilarr.json) | Quality profiles for Radarr & Sonarr |
 | [Project Zomboid](project-zomboid.json) | Zombie survival game server |
 | [Prowlarr](prowlarr.json) | Indexer manager for Sonarr & Radarr |
-| [Pterodactyl Panel](pterodactyl-panel.json) | Game server panel; its game servers run in Pterodactyl Wings |
-| [Pterodactyl Wings](pterodactyl-wings.json) | Runs Pterodactyl's game servers, on ports 27100 to 27119 |
+| [Pterodactyl](pterodactyl.json) | Game server panel with Pterodactyl Wings; its game servers use ports 27100 to 27119 |
 | [qBittorrent](qbittorrent.json) | BitTorrent client |
 | [qui](qui.json) | A qBittorrent web UI |
 | [Return to Moria](return-to-moria.json) | Dwarven survival crafting game server |
