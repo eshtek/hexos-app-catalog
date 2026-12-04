@@ -20,7 +20,8 @@
     "locations": ["ApplicationsPerformance"],
     "specifications": ["2CORE", "4GBRAM", "5GB"],
     "permissions": ["READ_WRITE_LOCATIONS"],
-    "ports": [5800, 24642, 27015]
+    "ports": [5800, 24642, 27015],
+    "instances": "many"
   },
   "installation_questions": [
     {
@@ -43,25 +44,25 @@
       "path": "$LOCATION(ApplicationsPerformance)"
     },
     {
-      "path": "$LOCATION(ApplicationsPerformance)/stardew-valley/saves",
+      "path": "$LOCATION(ApplicationsPerformance)/$INSTANCE(stardew-valley)/saves",
       "owner": { "user": "apps" },
       "snapshot": { "id": "saves" }
     },
     {
-      "path": "$LOCATION(ApplicationsPerformance)/stardew-valley/config",
+      "path": "$LOCATION(ApplicationsPerformance)/$INSTANCE(stardew-valley)/config",
       "owner": { "user": "apps" }
     },
     {
-      "path": "$LOCATION(ApplicationsPerformance)/stardew-valley/settings",
+      "path": "$LOCATION(ApplicationsPerformance)/$INSTANCE(stardew-valley)/settings",
       "owner": { "user": "apps" },
       "snapshot": { "id": "settings" }
     },
     {
-      "path": "$LOCATION(ApplicationsPerformance)/stardew-valley/game",
+      "path": "$LOCATION(ApplicationsPerformance)/$INSTANCE(stardew-valley)/game",
       "owner": { "user": "apps" }
     },
     {
-      "path": "$LOCATION(ApplicationsPerformance)/stardew-valley/steam-session",
+      "path": "$LOCATION(ApplicationsPerformance)/$INSTANCE(stardew-valley)/steam-session",
       "owner": { "user": "apps" }
     }
   ],
@@ -82,10 +83,10 @@
           "API_KEY": "$RANDOM_STRING(32)"
         },
         "volumes": [
-          "$LOCATION(ApplicationsPerformance)/stardew-valley/config:/config",
-          "$LOCATION(ApplicationsPerformance)/stardew-valley/saves:/config/xdg/config/StardewValley",
-          "$LOCATION(ApplicationsPerformance)/stardew-valley/settings:/data/settings",
-          "$LOCATION(ApplicationsPerformance)/stardew-valley/game:/data/game"
+          "$LOCATION(ApplicationsPerformance)/$INSTANCE(stardew-valley)/config:/config",
+          "$LOCATION(ApplicationsPerformance)/$INSTANCE(stardew-valley)/saves:/config/xdg/config/StardewValley",
+          "$LOCATION(ApplicationsPerformance)/$INSTANCE(stardew-valley)/settings:/data/settings",
+          "$LOCATION(ApplicationsPerformance)/$INSTANCE(stardew-valley)/game:/data/game"
         ],
         "ports": [
           { "target": 5800, "published": "$PORT(5800)" },
@@ -120,8 +121,8 @@
           "STEAM_USERNAME": "$QUESTION(steam_username)"
         },
         "volumes": [
-          "$LOCATION(ApplicationsPerformance)/stardew-valley/steam-session:/data/steam-session",
-          "$LOCATION(ApplicationsPerformance)/stardew-valley/game:/data/game"
+          "$LOCATION(ApplicationsPerformance)/$INSTANCE(stardew-valley)/steam-session:/data/steam-session",
+          "$LOCATION(ApplicationsPerformance)/$INSTANCE(stardew-valley)/game:/data/game"
         ],
         "healthcheck": {
           "disable": true
