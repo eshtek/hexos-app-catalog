@@ -44,12 +44,12 @@
       "path": "$LOCATION(ApplicationsPerformance)"
     },
     {
-      "path": "$LOCATION(ApplicationsPerformance)/$INSTANCE(left-4-dead-2)/addons",
+      "path": "$LOCATION(ApplicationsPerformance)/$INSTANCE(left-4-dead-2)/data",
       "owner": {
         "user": "apps"
       },
       "snapshot": {
-        "id": "addons"
+        "id": "data"
       }
     }
   ],
@@ -67,7 +67,7 @@
     },
     "entrypoint": ["bash", "-c"],
     "command": [
-      "chown -R louis:louis /addons && exec setpriv --reuid=louis --regid=louis --init-groups env HOME=/home/louis ./entrypoint.sh"
+      "mkdir -p /server/addons /server/cfg && cp -an /cfg/. /server/cfg/ && cp -an /addons/. /server/addons/ && chown -R louis:louis /server && ln -sfn /server/addons /home/louis/l4d2/left4dead2/addons && ln -sfn /server/cfg /home/louis/l4d2/left4dead2/cfg && exec setpriv --reuid=louis --regid=louis --init-groups env HOME=/home/louis ./entrypoint.sh"
     ],
     "envs": [
       { "name": "HOSTNAME", "value": "$QUESTION(server_name)" },
@@ -86,9 +86,9 @@
     "storage": [
       {
         "type": "host_path",
-        "mount_path": "/addons",
+        "mount_path": "/server",
         "host_path_config": {
-          "path": "$LOCATION(ApplicationsPerformance)/$INSTANCE(left-4-dead-2)/addons"
+          "path": "$LOCATION(ApplicationsPerformance)/$INSTANCE(left-4-dead-2)/data"
         }
       }
     ],
