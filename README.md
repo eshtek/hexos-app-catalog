@@ -47,6 +47,7 @@ Install scripts are JSON configurations that automate app deployment on HexOS â€
 | [Kavita](kavita.json) | Reader for ebooks, comics and manga |
 | [Kodi](kodi.json) | Media player on the TV plugged into the server |
 | [LanguageTool](languagetool.json) | Spelling and grammar checks |
+| [Left 4 Dead 2](left-4-dead-2.json) | Co-op zombie shooter game server |
 | [Lidarr](lidarr.json) | Music collection manager |
 | [Linkwarden](linkwarden.json) | Webpage archiving utility |
 | [LubeLogger](lubelogger.json) | Vehicle maintenance tracker |
