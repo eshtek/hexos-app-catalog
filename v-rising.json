@@ -1,0 +1,106 @@
+{
+  "version": 6,
+  "custom": true,
+  "metadata": {
+    "name": "V Rising",
+    "description": "Wake as a weakened vampire and hunt for blood to get your strength back. Stay out of the sun, raise a castle, and take the land of the living with friends in an open world that keeps changing.",
+    "icon": "v-rising/icon.png",
+    "version": "1.0.2",
+    "categories": ["games"],
+    "screenshots": [
+      "v-rising/screenshot-1.jpg",
+      "v-rising/screenshot-2.jpg",
+      "v-rising/screenshot-3.jpg",
+      "v-rising/screenshot-4.jpg",
+      "v-rising/screenshot-5.jpg"
+    ],
+    "keywords": ["v rising", "vrising", "vampire", "survival", "game server", "dedicated server", "multiplayer", "steam"],
+    "homepage": "https://playvrising.com/",
+    "sources": ["https://github.com/indifferentbroccoli/vrising-server-docker"]
+  },
+  "script": {
+    "version": "1.0.0",
+    "changeLog": "Initial curation: a V Rising server that players join on the server's own address, one folder and set of ports per copy"
+  },
+  "requirements": {
+    "locations": ["ApplicationsPerformance"],
+    "specifications": ["2CORE", "8GBRAM", "10GB"],
+    "permissions": ["READ_WRITE_LOCATIONS"],
+    "ports": [9876, 9877],
+    "game_port": 9876,
+    "instances": "many"
+  },
+  "installation_questions": [
+    {
+      "question": "Server name",
+      "type": "text",
+      "key": "server_name",
+      "required": true,
+      "default": "HexOS V Rising"
+    }
+  ],
+  "ensure_directories_exists": [
+    {
+      "path": "$LOCATION(ApplicationsPerformance)"
+    },
+    {
+      "path": "$LOCATION(ApplicationsPerformance)/$INSTANCE(v-rising)/data",
+      "owner": {
+        "user": "apps"
+      },
+      "snapshot": {
+        "id": "data"
+      }
+    }
+  ],
+  "app_values": {
+    "image": {
+      "repository": "indifferentbroccoli/vrising-server-docker",
+      "tag": "v1.0.2@sha256:d76f74a0f2aebcc69cfa5e51487fe808e234ea7bbde445584d9a564862eed237",
+      "pull_policy": "missing"
+    },
+    "restart_policy": "unless-stopped",
+    "tty": true,
+    "run_as_custom_user": true,
+    "run_as": {
+      "user": 0,
+      "group": 0
+    },
+    "entrypoint": ["bash", "-c"],
+    "command": [
+      "usermod -o -u 568 steam && groupmod -o -g 568 steam && chown -R steam:steam /home/steam && exec setpriv --reuid=steam --regid=steam --init-groups env HOME=/home/steam /home/steam/server/init.sh"
+    ],
+    "envs": [
+      { "name": "SERVER_NAME", "value": "$QUESTION(server_name)" },
+      { "name": "SAVE_NAME", "value": "world1" },
+      { "name": "GAME_PORT", "value": "$PORT(9876)" },
+      { "name": "QUERY_PORT", "value": "$PORT(9877)" },
+      { "name": "MAX_PLAYERS", "value": "40" },
+      { "name": "RCON_PASSWORD", "value": "$RANDOM_STRING(24)" },
+      { "name": "RCON_PORT", "value": "25575" },
+      { "name": "ENABLE_MODS", "value": "false" },
+      { "name": "UPDATE_ON_START", "value": "true" }
+    ],
+    "host_network": false,
+    "ports": [
+      { "bind_mode": "published", "port_number": "$PORT(9876)", "container_port": "$PORT(9876)", "protocol": "udp", "host_ips": [] },
+      { "bind_mode": "published", "port_number": "$PORT(9877)", "container_port": "$PORT(9877)", "protocol": "udp", "host_ips": [] }
+    ],
+    "storage": [
+      {
+        "type": "host_path",
+        "mount_path": "/data/server-files",
+        "host_path_config": {
+          "path": "$LOCATION(ApplicationsPerformance)/$INSTANCE(v-rising)/data"
+        }
+      }
+    ],
+    "resources": {
+      "enable_resource_limits": true,
+      "limits": {
+        "cpus": "$CPUS(50%, 2)",
+        "memory": "$MEMORY(50%, 8192)"
+      }
+    }
+  }
+}

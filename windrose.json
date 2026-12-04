@@ -1,0 +1,121 @@
+{
+  "version": 6,
+  "custom": true,
+  "metadata": {
+    "name": "Windrose",
+    "description": "A PvE survival adventure in the Age of Piracy. Fight on land and at sea, build, craft and explore a vast open world, and take on its bosses alone or with friends.",
+    "icon": "windrose/icon.png",
+    "version": "1.0.9",
+    "categories": ["games"],
+    "screenshots": [
+      "windrose/screenshot-1.jpg",
+      "windrose/screenshot-2.jpg",
+      "windrose/screenshot-3.jpg",
+      "windrose/screenshot-4.jpg",
+      "windrose/screenshot-5.jpg"
+    ],
+    "keywords": ["windrose", "pirates", "survival", "game server", "dedicated server", "multiplayer", "steam"],
+    "homepage": "https://playwindrose.com/",
+    "sources": ["https://github.com/indifferentbroccoli/windrose-server-docker"]
+  },
+  "script": {
+    "version": "1.0.0",
+    "changeLog": "Initial curation: a Windrose server that players join with an invite code"
+  },
+  "requirements": {
+    "locations": ["ApplicationsPerformance"],
+    "specifications": ["2CORE", "12GBRAM", "40GB"],
+    "permissions": ["READ_WRITE_LOCATIONS"],
+    "ports": [7790]
+  },
+  "installation_questions": [
+    {
+      "question": "Server name",
+      "type": "text",
+      "key": "server_name",
+      "required": true,
+      "default": "HexOS Windrose"
+    },
+    {
+      "question": "Invite code",
+      "description": "Players type it to join. At least 6 letters and numbers, and capitals matter.",
+      "type": "text",
+      "key": "invite_code",
+      "required": true,
+      "default": "$RANDOM_STRING(8)"
+    },
+    {
+      "question": "Password",
+      "description": "Players type it after the invite code.",
+      "type": "password",
+      "key": "server_password",
+      "required": false,
+      "default": "",
+      "placeholder": "Leave blank for no password"
+    }
+  ],
+  "ensure_directories_exists": [
+    {
+      "path": "$LOCATION(ApplicationsPerformance)"
+    },
+    {
+      "path": "$LOCATION(ApplicationsPerformance)/windrose/data",
+      "owner": {
+        "user": "apps"
+      },
+      "snapshot": {
+        "id": "data"
+      }
+    },
+    {
+      "path": "$LOCATION(ApplicationsPerformance)/windrose/server",
+      "owner": {
+        "user": "apps"
+      }
+    }
+  ],
+  "app_values": {
+    "image": {
+      "repository": "indifferentbroccoli/windrose-server-docker",
+      "tag": "v1.0.9@sha256:25c57134d03539b510f8cc6c29f5f82ee03c19c5c0843b214ecc55847949a152",
+      "pull_policy": "missing"
+    },
+    "restart_policy": "unless-stopped",
+    "envs": [
+      { "name": "SERVER_NAME", "value": "$QUESTION(server_name)" },
+      { "name": "INVITE_CODE", "value": "$QUESTION(invite_code)" },
+      { "name": "SERVER_PASSWORD", "value": "$QUESTION(server_password)" },
+      { "name": "MAX_PLAYERS", "value": "10" },
+      { "name": "USE_DIRECT_CONNECTION", "value": "false" },
+      { "name": "SERVER_PORT", "value": "7790" },
+      { "name": "P2P_PROXY_ADDRESS", "value": "$SERVER_LAN_IP" },
+      { "name": "UPDATE_ON_START", "value": "true" },
+      { "name": "PUID", "value": "568" },
+      { "name": "PGID", "value": "568" }
+    ],
+    "host_network": true,
+    "storage": [
+      {
+        "type": "host_path",
+        "mount_path": "/home/steam/server-files",
+        "host_path_config": {
+          "path": "$LOCATION(ApplicationsPerformance)/windrose/server"
+        }
+      },
+      {
+        "type": "host_path",
+        "mount_path": "/home/steam/server-files/R5/Saved",
+        "host_path_config": {
+          "path": "$LOCATION(ApplicationsPerformance)/windrose/data"
+        }
+      }
+    ],
+    "resources": {
+      "enable_resource_limits": true,
+      "limits": {
+        "cpus": "$CPUS(50%, 2)",
+        "memory": "$MEMORY(50%, 12288)"
+      }
+    }
+  }
+}

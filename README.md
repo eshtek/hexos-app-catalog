@@ -21,6 +21,8 @@ Install scripts are JSON configurations that automate app deployment on HexOS â€
 | [Chaptarr](chaptarr.json) | Book and audiobook collection manager |
 | [Code Server](code-server.json) | VS Code in the browser |
 | [Collabora](collabora.json) | Documents you edit together in Nextcloud or OpenCloud |
+| [Conan Exiles Enhanced](conan-exiles.json) | Survival game server, the Unreal Engine 5 edition |
+| [Counter-Strike 2](counter-strike-2.json) | Tactical shooter game server |
 | [Crafty 4](crafty-4.json) | Minecraft server manager |
 | [Deluge](deluge.json) | BitTorrent client, lightweight |
 | [Donetick](donetick.json) | Smart task manager |
@@ -38,12 +40,14 @@ Install scripts are JSON configurations that automate app deployment on HexOS â€
 | [FreshRSS](freshrss.json) | RSS feed reader |
 | [Handbrake](handbrake.json) | Video transcoder |
 | [Home Assistant](home-assistant.json) | Home automation platform |
+| [Hytale](hytale.json) | Sandbox adventure game server |
 | [Immich](immich.json) | Self-hosted photo & video management |
 | [Jellyfin](jellyfin.json) | Free media server |
 | [Jellystat](jellystat.json) | Statistics App for Jellyfin |
 | [Kavita](kavita.json) | Reader for ebooks, comics and manga |
 | [Kodi](kodi.json) | Media player on the TV plugged into the server |
 | [LanguageTool](languagetool.json) | Spelling and grammar checks |
+| [Left 4 Dead 2](left-4-dead-2.json) | Co-op zombie shooter game server |
 | [Lidarr](lidarr.json) | Music collection manager |
 | [Linkwarden](linkwarden.json) | Webpage archiving utility |
 | [LubeLogger](lubelogger.json) | Vehicle maintenance tracker |
@@ -78,6 +82,7 @@ Install scripts are JSON configurations that automate app deployment on HexOS â€
 | [Pterodactyl Wings](pterodactyl-wings.json) | Runs Pterodactyl's game servers, on ports 27100 to 27119 |
 | [qBittorrent](qbittorrent.json) | BitTorrent client |
 | [qui](qui.json) | A qBittorrent web UI |
+| [Return to Moria](return-to-moria.json) | Dwarven survival crafting game server |
 | [Rackula](rackula.json) | A drag and drop rack visualizer |
 | [Radarr](radarr.json) | Movie collection manager |
 | [Ratelog](ratelog.json) | App for rating movies and TV shows |
@@ -92,6 +97,7 @@ Install scripts are JSON configurations that automate app deployment on HexOS â€
 | [Seerr](seerr.json) | Request management and media discovery tool |
 | [SnapOtter](snapotter.json) | File editing toolkit |
 | [Sonarr](sonarr.json) | TV series collection manager |
+| [Sons of the Forest](sons-of-the-forest.json) | Survival horror game server |
 | [SparkyFitness](sparkyfitness.json) | Food, exercise and weight tracker |
 | [Sportarr](sportarr.json) | Sports collection manager |
 | [Sure](sure.json) | Financial planning software |
@@ -108,9 +114,11 @@ Install scripts are JSON configurations that automate app deployment on HexOS â€
 | [tModLoader](tmodloader.json) | Modded Terraria server with a dashboard for Workshop mods |
 | [Uptime Kuma](uptime-kuma.json) | Self-hosted uptime monitoring |
 | [Valheim](valheim.json) | Viking survival game server, joined with a crossplay join code |
+| [V Rising](v-rising.json) | Vampire survival game server |
 | [Vaultwarden](vaultwarden.json) | Bitwarden-compatible password manager |
 | [Warracker](warracker.json) | warranty tracker |
 | [Wiki.js](wiki-js.json) | Open source Wiki software |
+| [Windrose](windrose.json) | Pirate survival game server, joined with an invite code |
 
 For schema documentation, macros reference, and contribution guidelines, see [docs.hexos.com](https://docs.hexos.com).
 
@@ -383,7 +391,7 @@ Run the mocked API and password-hash compatibility tests with `bun test _lib/`, 
 
 A custom app is one TrueNAS's catalog doesn't carry: its script says `"custom": true` and gives its own `metadata` (name, description, icon, version), and HexOS installs it on TrueNAS's generic `ix-app` chart with the image in `app_values.image`. Kodi is one.
 
-- **Pin a version.** `tag` names a version (`1.4.1`, `21.2-1`), never `latest`, so every server runs the same image. It may carry the image's digest too, `1.4.1@sha256:<64 hex digits>`, so a tag pushed again upstream can't change what new installs get. `bun _lib/validate.ts` refuses a tag with no version in it, except on an `internal` app, which never reaches a customer's server.
+- **Pin a version.** `tag` names a version (`1.4.1`, `21.2-1`), never `latest`, so every server runs the same image. It may carry the image's digest too, `1.4.1@sha256:<64 hex digits>`, so a tag pushed again upstream can't change what new installs get. `bun _lib/validate.ts` refuses a tag with no version in it, except on an `internal` app, which never reaches a customer's server. An image whose maintainer only publishes `latest` is pinned by its digest instead, `latest@sha256:<64 hex digits>`: every server then runs the same image, and the image watcher leaves it alone, so it moves when a person pins a newer digest. `metadata.version` is then a number of our own (`1.0.0`), since the image has none (Sons of the Forest).
 - **Raise `script.version` with every change the app runs.** A server that already has the app sees a change only when the catalog's `script.version` is higher than the one it installed, compared as semver, so it must be `x.y.z`. Anything outside `metadata`, the `script` block and `internal` counts. On a pull request, Validate runs `bun _lib/script_bumps.ts origin/<base>` and refuses a change that leaves the version where it was, along with the two changes an update can't carry (below).
 - **The image watcher.** Every morning the Image watch workflow asks each custom app's registry for its tags (`bun _lib/image_watch.ts check`). A newer tag is one shaped like the pinned one, with the same text between higher numbers: `1.4.1` is followed by `1.5.0`, and never by `sha-0ab6cdc`, `latest` or `1.5.0-rc1`; `21.2-1` by `21.2-2` or `21.3-1`. A number inside a name counts too, so `-java21` would follow to `-java25`. It offers two tags per app, each in its own pull request: the newest with the pin's first number, on `image-watch/<app>`, and the newest with a higher first number (the next major version), as a draft on `image-watch/<app>-major`, so a major version waiting on a person never holds back fixes to the one servers run. Each carries the new tag (and its digest when the pin has one), a raised `script.version`, `metadata.version` where it reads as the tag or its leading numbers (Kodi's `21.2` of `21.2-1`), and a change log. Its description compares what the two images declare for linux/amd64 (variables, ports, folders, start command and user), quotes the GitHub release notes between them when the script's `sources` name the repository, names a `metadata.version` it couldn't follow, and the run reports a pinned digest its tag no longer names. A newer tag replaces the one an open pull request carries, until a person commits to its branch: from then on the watcher leaves the branch alone and only comments when a newer tag is out. Closing a pull request without merging declines that tag, and the next newer one opens a new pull request. Run it by hand from Actions with Run workflow.
 - **A new major version** often needs more than its tag: a renamed option, a moved folder, a new question. Push the script's changes to the draft's branch. An update applies the new script to every server that has the app with the answers it already has, read from where the old script put them, and keeps no way back to the old script, so:
