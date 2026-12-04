@@ -3,7 +3,7 @@
   "custom": true,
   "metadata": {
     "name": "Hytale",
-    "description": "A block-building sandbox adventure. Explore, build and fight through its worlds with friends. The first start asks you to sign in with your Hytale account: open the server's console in HexOS and follow the link it shows, twice.",
+    "description": "Set out on an adventure built for both creation and play. Hytale blends the freedom of a sandbox with the momentum of an RPG: explore a procedurally generated world full of dungeons, secrets, and a variety of creatures, then shape it block by block. The first start asks you to sign in with your Hytale account: open the server's console in HexOS and follow the link it shows, twice.",
     "icon": "hytale/icon.png",
     "version": "1.0.6",
     "categories": ["games"],
