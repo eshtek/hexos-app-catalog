@@ -21,7 +21,7 @@ Install scripts are JSON configurations that automate app deployment on HexOS â€
 | [Chaptarr](chaptarr.json) | Book and audiobook collection manager |
 | [Code Server](code-server.json) | VS Code in the browser |
 | [Collabora](collabora.json) | Documents you edit together in Nextcloud or OpenCloud |
-| [Conan Exiles](conan-exiles.json) | Survival game server, the Enhanced edition |
+| [Conan Exiles Enhanced](conan-exiles.json) | Survival game server, the Unreal Engine 5 edition |
 | [Counter-Strike 2](counter-strike-2.json) | Tactical shooter game server |
 | [Crafty 4](crafty-4.json) | Minecraft server manager |
 | [Deluge](deluge.json) | BitTorrent client, lightweight |
