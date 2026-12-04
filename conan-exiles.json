@@ -24,7 +24,7 @@
   },
   "requirements": {
     "locations": ["ApplicationsPerformance"],
-    "specifications": ["4CORE", "8GBRAM", "30GB"],
+    "specifications": ["4CORE", "16GBRAM", "30GB"],
     "permissions": ["READ_WRITE_LOCATIONS"],
     "ports": [7777, 7778, 27015],
     "game_port": 7777,
@@ -123,7 +123,7 @@
       "enable_resource_limits": true,
       "limits": {
         "cpus": "$CPUS(50%, 2)",
-        "memory": "$MEMORY(50%, 8192)"
+        "memory": "$MEMORY(50%, 12288)"
       }
     }
   }
