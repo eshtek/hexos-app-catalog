@@ -1,0 +1,69 @@
+{
+  "version": 6,
+  "script": {
+    "version": "1.0.0",
+    "changeLog": "Initial release, built against TrueNAS's own Community-train Homepage chart (v1.3.30)"
+  },
+  "requirements": {
+    "locations": ["ApplicationsPerformance"],
+    "specifications": ["2CORE", "1GB"],
+    "permissions": ["READ_WRITE_LOCATIONS"],
+    "ports": [30054]
+  },
+  "installation_questions": [
+    {
+      "question": "Allowed hosts",
+      "description": "The address you'll open Homepage at, host and port (e.g. 192.168.1.50:30054) — comma separated if you'll also reach it some other way, such as a reverse-proxy domain. Homepage refuses to load from a host that isn't on this list.",
+      "type": "text",
+      "key": "allowed_hosts",
+      "required": true,
+      "default": "$SERVER_LAN_IP:$PORT(30054)"
+    },
+    {
+      "question": "Mount Docker socket",
+      "description": "Gives Homepage the Docker socket (read only) so its Docker widgets can show container status. On by default for those widgets to work — this is effectively root-level access to everything else running on this server, so turn it off if you don't need them.",
+      "type": "boolean",
+      "key": "mount_docker_socket",
+      "required": false,
+      "default": true
+    }
+  ],
+  "ensure_directories_exists": [
+    { "path": "$LOCATION(ApplicationsPerformance)" },
+    { "path": "$LOCATION(ApplicationsPerformance)/homepage/config", "owner": { "user": "apps" }, "snapshot": { "id": "config" } }
+  ],
+  "app_values": {
+    "homepage": {
+      "mount_docker_socket": "$QUESTION(mount_docker_socket)",
+      "allowed_hosts": ["$QUESTION(allowed_hosts)"],
+      "additional_envs": []
+    },
+    "network": {
+      "web_port": {
+        "bind_mode": "published",
+        "port_number": "$PORT(30054)"
+      }
+    },
+    "storage": {
+      "config": "$HOST_PATH($LOCATION(ApplicationsPerformance)/homepage/config)"
+    },
+    "resources": {
+      "limits": {
+        "cpus": 2,
+        "memory": 1024
+      }
+    }
+  },
+  "hooks": [
+    {
+      "id": "detect-apps",
+      "title": "Detect installed apps",
+      "description": "Scans for other apps installed on this server and adds each one it finds as a tile on the dashboard. Safe to re-run any time - it only touches its own marked block in services.yaml.",
+      "kind": "custom",
+      "surfaces": ["card"],
+      "rerun": "converge",
+      "script": "homepage/detect_apps.ts",
+      "entrypoint": "run"
+    }
+  ]
+}
