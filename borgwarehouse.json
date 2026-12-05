@@ -1,0 +1,166 @@
+{
+  "version": 6,
+  "script": {
+    "version": "1.0.0",
+    "changeLog": "Initial curation"
+  },
+  "requirements": {
+    "locations": ["ApplicationsPerformance", "ApplicationsCapacity"],
+    "specifications": ["2CORE", "1GB"],
+    "permissions": ["READ_WRITE_LOCATIONS"],
+    "ports": [30406, 30407]
+  },
+  "installation_questions": [
+    {
+      "question": "Address your backup clients use",
+      "description": "The host name or IP address your computers use to reach this server. BorgWarehouse puts it in the backup commands it shows you. Leave it as is unless you use a domain name.",
+      "type": "text",
+      "key": "fqdn",
+      "required": true,
+      "default": "$SERVER_LAN_IP"
+    },
+    {
+      "question": "Web address of BorgWarehouse",
+      "description": "The full address you open BorgWarehouse at, including http:// or https:// and no trailing slash. Leave it as is unless BorgWarehouse is behind a domain name or reverse proxy.",
+      "type": "text",
+      "key": "web_url",
+      "required": true,
+      "default": "http://$SERVER_LAN_IP:$PORT(30406)"
+    },
+    {
+      "question": "Public SSH port (optional)",
+      "description": "Only fill this in if backup clients reach BorgWarehouse from outside your home through a port your router forwards. Enter the outside port. Leave it blank to use the server's own SSH port.",
+      "type": "text",
+      "key": "public_ssh_port",
+      "required": false,
+      "default": ""
+    },
+    {
+      "question": "Address on your home network (optional)",
+      "description": "If the address above is a public one, enter this server's home network address here, e.g. 192.168.1.10. Repositories marked for LAN use show commands with it. Leave it blank to use the address above.",
+      "type": "text",
+      "key": "fqdn_lan",
+      "required": false,
+      "default": ""
+    },
+    {
+      "question": "Email server (optional)",
+      "description": "The SMTP server BorgWarehouse sends alerts through, e.g. smtp.gmail.com. Leave it blank to skip email alerts. You can fill it in later.",
+      "type": "text",
+      "key": "smtp_host",
+      "required": false,
+      "default": ""
+    },
+    {
+      "question": "Email server port",
+      "description": "Usually 587. Only used when an email server is set.",
+      "type": "text",
+      "key": "smtp_port",
+      "required": false,
+      "default": "587"
+    },
+    {
+      "question": "Email username",
+      "description": "The username for your email server, often your email address.",
+      "type": "text",
+      "key": "smtp_login",
+      "required": false,
+      "default": ""
+    },
+    {
+      "question": "Email password",
+      "description": "The password for your email server. Many providers need an app password here.",
+      "type": "password",
+      "key": "smtp_password",
+      "required": false,
+      "default": ""
+    },
+    {
+      "question": "Send alerts from",
+      "description": "The address alert emails come from, e.g. borgwarehouse@yourdomain.tld.",
+      "type": "text",
+      "key": "smtp_from",
+      "required": false,
+      "default": ""
+    },
+    {
+      "question": "Accept a self-signed certificate on the email server",
+      "description": "Only turn this on if your own email server uses a certificate you made yourself.",
+      "type": "select",
+      "key": "smtp_allow_selfsigned",
+      "required": true,
+      "options": [
+        { "text": "No", "value": "true" },
+        { "text": "Yes", "value": "false" }
+      ],
+      "default": "true"
+    }
+  ],
+  "ensure_directories_exists": [
+    { "path": "$LOCATION(ApplicationsPerformance)" },
+    { "path": "$LOCATION(ApplicationsCapacity)" },
+    { "path": "$LOCATION(ApplicationsPerformance)/borgwarehouse/config", "owner": { "user": "apps" } },
+    { "path": "$LOCATION(ApplicationsPerformance)/borgwarehouse/logs", "owner": { "user": "apps" } },
+    { "path": "$LOCATION(ApplicationsPerformance)/borgwarehouse/tmp", "owner": { "user": "apps" } },
+    { "path": "$LOCATION(ApplicationsCapacity)/borgwarehouse/repos", "owner": { "user": "apps" } }
+  ],
+  "app_values": {
+    "TZ": "Etc/UTC",
+    "borg": {
+      "additional_envs": [
+        { "name": "FQDN", "value": "$QUESTION(fqdn)" },
+        { "name": "SSH_SERVER_PORT", "value": "$IF($QUESTION(public_ssh_port), $QUESTION(public_ssh_port), $PORT(30407))" },
+        { "name": "FQDN_LAN", "value": "$QUESTION(fqdn_lan)" },
+        { "name": "SSH_SERVER_PORT_LAN", "value": "$PORT(30407)" },
+        { "name": "BETTER_AUTH_URL", "value": "$QUESTION(web_url)" },
+        { "name": "BETTER_AUTH_SECRET", "value": "$RANDOM_STRING(32)" },
+        { "name": "MAIL_SMTP_HOST", "value": "$QUESTION(smtp_host)" },
+        { "name": "MAIL_SMTP_PORT", "value": "$QUESTION(smtp_port)" },
+        { "name": "MAIL_SMTP_LOGIN", "value": "$QUESTION(smtp_login)" },
+        { "name": "MAIL_SMTP_PWD", "value": "$QUESTION(smtp_password)" },
+        { "name": "MAIL_SMTP_FROM", "value": "$QUESTION(smtp_from)" },
+        { "name": "MAIL_REJECT_SELFSIGNED_TLS", "value": "$QUESTION(smtp_allow_selfsigned)" }
+      ]
+    },
+    "run_as": {
+      "user": 568,
+      "group": 568
+    },
+    "network": {
+      "web_port": {
+        "bind_mode": "published",
+        "port_number": "$PORT(30406)"
+      },
+      "ssh_port": {
+        "bind_mode": "published",
+        "port_number": "$PORT(30407)"
+      }
+    },
+    "storage": {
+      "config": "$HOST_PATH($LOCATION(ApplicationsPerformance)/borgwarehouse/config)",
+      "ssh": {
+        "type": "ix_volume",
+        "ix_volume_config": {
+          "acl_enable": false,
+          "dataset_name": "ssh"
+        }
+      },
+      "ssh_host": {
+        "type": "ix_volume",
+        "ix_volume_config": {
+          "acl_enable": false,
+          "dataset_name": "ssh_host"
+        }
+      },
+      "logs": "$HOST_PATH($LOCATION(ApplicationsPerformance)/borgwarehouse/logs)",
+      "tmp": "$HOST_PATH($LOCATION(ApplicationsPerformance)/borgwarehouse/tmp)",
+      "borg_repository": "$HOST_PATH($LOCATION(ApplicationsCapacity)/borgwarehouse/repos)"
+    },
+    "resources": {
+      "limits": {
+        "cpus": 2,
+        "memory": "$MEMORY(10%, 2048)"
+      }
+    }
+  }
+}
