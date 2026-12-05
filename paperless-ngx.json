@@ -101,6 +101,22 @@
             "entrypoint": "paperless",
             "timeout": 600,
             "retries": 0
+        },
+        {
+            "id": "connect-authentik",
+            "title": "Connect to Authentik",
+            "description": "Lets you sign in to Paperless-ngx with your Authentik account.",
+            "kind": "connect",
+            "conditions": [
+                { "role": "visibility", "type": "appInstalled", "app": "authentik" },
+                { "role": "availability", "type": "appRunning", "app": "authentik" },
+                { "role": "availability", "type": "appRunning", "app": "paperless-ngx" }
+            ],
+            "rerun": "converge",
+            "script": "paperless-ngx/connect_authentik.ts",
+            "entrypoint": "run",
+            "timeout": 300,
+            "retries": 0
         }
     ]
 }

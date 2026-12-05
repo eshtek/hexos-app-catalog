@@ -1,8 +1,8 @@
 {
-  "version": 4,
+  "version": 6,
   "script": {
-    "version": "1.1.0",
-    "changeLog": "Upgraded to V4 install script format"
+    "version": "1.2.0",
+    "changeLog": "Creates an admin account and an automation API key after install, and adds a Connect to Authentik action for one-click sign-in."
   },
   "requirements": {
     "locations": ["ApplicationsPerformance", "Photos"],
@@ -53,5 +53,56 @@
       },
       "gpus": "$GPU_CONFIG()"
     }
-  }
+  },
+  "hooks": [
+    {
+      "id": "bootstrap-admin",
+      "title": "Create Immich's admin account",
+      "description": "Creates the first admin account and a long-lived API key HexOS uses for later automation, such as connecting sign-in.",
+      "events": ["onAfterInstall"],
+      "optional": true,
+      "inputs": [
+        {
+          "type": "question",
+          "id": "admin_email",
+          "question": { "question": "Admin email", "description": "Email for Immich's first admin account.", "type": "text", "key": "admin_email", "required": true }
+        },
+        {
+          "type": "question",
+          "id": "admin_name",
+          "question": { "question": "Admin name", "type": "text", "key": "admin_name", "required": false, "default": "Admin" }
+        },
+        {
+          "type": "question",
+          "id": "admin_password",
+          "question": {
+            "question": "Admin password",
+            "description": "Leave the generated value or set your own - note it down, there is no post-install screen that shows it.",
+            "type": "password",
+            "key": "admin_password",
+            "required": true,
+            "default": "$RANDOM_STRING(24)"
+          }
+        }
+      ],
+      "script": "immich/hooks.ts",
+      "entrypoint": "bootstrap",
+      "timeout": 600
+    },
+    {
+      "id": "connect-authentik",
+      "title": "Connect to Authentik",
+      "description": "Lets you sign in to Immich with your Authentik account.",
+      "kind": "connect",
+      "conditions": [
+        { "role": "visibility", "type": "appInstalled", "app": "authentik" },
+        { "role": "availability", "type": "appRunning", "app": "authentik" },
+        { "role": "availability", "type": "appRunning", "app": "immich" }
+      ],
+      "rerun": "converge",
+      "script": "immich/hooks.ts",
+      "entrypoint": "connectAuthentik",
+      "timeout": 120
+    }
+  ]
 }

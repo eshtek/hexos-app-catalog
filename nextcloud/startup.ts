@@ -1,5 +1,5 @@
 // Type imports only: each script is compiled standalone, so runtime imports of sibling files wouldn't resolve.
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { chmodSync, chownSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 
 import type { ContextMount, HookContext } from "../_lib/hook_context";
@@ -109,6 +109,27 @@ apply_ollama() {
     occ_try config:app:set integration_openai url --value="$url"
 }
 
+# Authentik's secret waits beside the wanted file only until it's applied, same as an office's.
+# --clientsecret-env keeps it out of this script's own argument list. allow_local_remote_servers
+# and overwriteprotocol go first: without them, Nextcloud can refuse to even reach Authentik's
+# discovery URL when it's on a local address, and generates the wrong redirect URI behind HexOS's
+# own Anywhere proxy.
+apply_authentik() {
+  clientid=$(value_of "$1" clientid)
+  discoveryuri=$(value_of "$1" discoveryuri)
+  secret_file="\${1%.wanted}.secret"
+  [ -n "$clientid" ] && [ -n "$discoveryuri" ] && [ -s "$secret_file" ] || return 1
+  app_on user_oidc &&
+    occ_try config:system:set allow_local_remote_servers --value=true --type=boolean &&
+    occ_try config:system:set overwriteprotocol --value=https || return 1
+  export NC_OIDC_CLIENT_SECRET="$(cat "$secret_file")"
+  occ_try user_oidc:provider authentik --clientid="$clientid" --clientsecret-env=NC_OIDC_CLIENT_SECRET --discoveryuri="$discoveryuri"
+  status=$?
+  unset NC_OIDC_CLIENT_SECRET
+  [ "$status" -eq 0 ] && rm -f "$secret_file"
+  return "$status"
+}
+
 # One of Nextcloud's list settings, a value a line, and nothing when it isn't set.
 list_of() { occ_try config:system:get "$1" 2>/dev/null; }
 
@@ -198,6 +219,7 @@ apply_anywhere() (
       drawio) apply_drawio "$file" ;;
       paperless) apply_paperless "$file" ;;
       ollama) apply_ollama "$file" ;;
+      authentik) apply_authentik "$file" ;;
       anywhere) apply_anywhere "$file" ;;
       *) false ;;
     esac
@@ -355,6 +377,119 @@ export async function collaboraAddress(known: string): Promise<string> {
   const response = await fetch(`${https}/hosting/discovery`, { signal: AbortSignal.timeout(15_000), ...insecure }).catch(() => undefined);
   await response?.body?.cancel();
   return response?.ok ? https : known;
+}
+
+// --- Authentik single sign-on -------------------------------------------------
+
+/** The name/slug this link's own OAuth2 provider and application are kept under in Authentik. */
+const AUTHENTIK_SLUG = "hexos-nextcloud";
+
+/**
+ * Authentik's non-expiring bootstrap token, read the same way its own dashboard widget does
+ * (authentik/widget_status.ts): a hook can only see another app's mounts, never its secrets, so
+ * this reaches for the file Authentik's own post-install hook already wrote there.
+ */
+async function authentikToken(ctx: HookContext): Promise<string | undefined> {
+  const mounts = await ctx.getInstalledAppMounts("authentik");
+  const certs = mounts.find((m) => m.containerPath === "/certs") ?? mounts.find((m) => m.hostPath.endsWith("/authentik/certs"));
+  if (!certs?.localPath) return undefined;
+  try {
+    const token = readFileSync(`${certs.localPath}/hexos_widget_token`, "utf-8").trim();
+    return token.length > 0 ? token : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+async function authentikApi<T>(base: string, token: string, path: string, init?: RequestInit): Promise<T | undefined> {
+  const response = await fetch(`${base}${path}`, {
+    ...init,
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}`, ...init?.headers },
+    signal: AbortSignal.timeout(10_000),
+  }).catch(() => undefined);
+  if (!response?.ok) {
+    await response?.body?.cancel();
+    return undefined;
+  }
+  return (await response.json()) as T;
+}
+
+/** Every fresh Authentik ships these flows under stable slugs; only their per-install pk varies. */
+async function authentikFlowPk(base: string, token: string, slug: string): Promise<string | number | undefined> {
+  const body = await authentikApi<{ results?: Array<{ pk: string | number }> }>(base, token, `/api/v3/flows/instances/?slug=${encodeURIComponent(slug)}`);
+  return body?.results?.[0]?.pk;
+}
+
+/**
+ * Creates (or updates, if this link already set one up) an OAuth2 provider and application in
+ * Authentik for Nextcloud's own user_oidc app to use, generating the client id and secret itself
+ * rather than trusting Authentik to echo a usable one back - its create response may mask the
+ * secret, and this way there's nothing to re-read. Nextcloud's own side is finished the same way
+ * every other link here finishes: write what's wanted, restart, and wait for occ to apply it.
+ */
+export async function authentik(ctx: HookContext) {
+  await ctx.registerCheckpoints([
+    { id: "locate", message: "Finding Authentik" },
+    { id: "provider", message: "Setting up sign-in in Authentik" },
+    { id: "restart", message: "Restarting Nextcloud to connect it" },
+    { id: "confirm", message: "Checking Nextcloud connected to Authentik" },
+  ]);
+
+  const mount = startMount(ctx.mounts);
+  if (!mount) ctx.fail("This Nextcloud can't connect to Authentik yet. Update its setup from the app's page, then try again.");
+  const authentikUrl = await ctx.getInstalledAppUrl("authentik");
+  if (!authentikUrl) ctx.fail("Authentik isn't installed, or HexOS can't find its port");
+  const token = await authentikToken(ctx);
+  if (!token) ctx.fail("HexOS couldn't read Authentik's bootstrap token. Reinstall or re-run Authentik's own setup, then try again.");
+  const base = authentikUrl!.replace(/\/+$/, "");
+  await ctx.emitCheckpoint("locate");
+
+  const [authorizationFlow, invalidationFlow] = await Promise.all([
+    authentikFlowPk(base, token!, "default-provider-authorization-implicit-consent"),
+    authentikFlowPk(base, token!, "default-provider-invalidation-flow"),
+  ]);
+  if (!authorizationFlow || !invalidationFlow) ctx.fail("Authentik is missing its default sign-in flows. Check its own setup, then try again.");
+
+  const redirectUri = `${ctx.baseUrl.replace(/\/+$/, "")}/index.php/apps/user_oidc/code`;
+  const clientId = `nextcloud-${createHash("sha256").update(ctx.baseUrl).digest("hex").slice(0, 12)}`;
+  const clientSecret = randomBytes(32).toString("hex");
+
+  const existingProviders = await authentikApi<{ results?: Array<{ pk: string | number }> }>(
+    base,
+    token!,
+    `/api/v3/providers/oauth2/?name=${encodeURIComponent(AUTHENTIK_SLUG)}`,
+  );
+  const providerPk = existingProviders?.results?.[0]?.pk;
+  const provider = await authentikApi<{ pk: string | number }>(base, token!, providerPk ? `/api/v3/providers/oauth2/${providerPk}/` : "/api/v3/providers/oauth2/", {
+    method: providerPk ? "PATCH" : "POST",
+    body: JSON.stringify({
+      name: AUTHENTIK_SLUG,
+      client_type: "confidential",
+      client_id: clientId,
+      client_secret: clientSecret,
+      redirect_uris: [{ matching_mode: "strict", url: redirectUri }],
+      authorization_flow: authorizationFlow,
+      invalidation_flow: invalidationFlow,
+    }),
+  });
+  if (!provider) ctx.fail("Authentik didn't accept the sign-in provider. Try again, or check its own setup.");
+
+  const applicationExists = await authentikApi(base, token!, `/api/v3/core/applications/${AUTHENTIK_SLUG}/`);
+  const application = await authentikApi(base, token!, applicationExists ? `/api/v3/core/applications/${AUTHENTIK_SLUG}/` : "/api/v3/core/applications/", {
+    method: applicationExists ? "PATCH" : "POST",
+    body: JSON.stringify({ name: "Nextcloud", slug: AUTHENTIK_SLUG, provider: provider.pk }),
+  });
+  if (!application) ctx.fail("Authentik didn't accept the application. Try again, or check its own setup.");
+  await ctx.emitCheckpoint("provider");
+
+  const discoveryUri = `${base}/application/o/${AUTHENTIK_SLUG}/.well-known/openid-configuration`;
+  await apply(ctx, mount, {
+    file: "authentik",
+    wanted: `clientid=${clientId}\ndiscoveryuri=${discoveryUri}\n`,
+    secret: clientSecret,
+    already: "Nextcloud already uses this sign-in",
+    unfinished: "Nextcloud didn't finish connecting to Authentik. It tries again each time it starts.",
+  });
 }
 
 async function connect(ctx: HookContext, link: Link) {
