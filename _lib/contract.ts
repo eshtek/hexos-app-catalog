@@ -52,6 +52,9 @@ export const CALL_MACROS = [
   "MEMORY",
   "CPUS",
   "RANDOM_STRING",
+  // A generated secret shared by name: every "$SECRET(db, 32)" in a script is the same value, so a
+  // database container and the app that signs in to it hold one password.
+  "SECRET",
   "HOST_PATH",
   "MOUNTED_HOST_PATH",
   "LOCATION",

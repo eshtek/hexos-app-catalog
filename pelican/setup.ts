@@ -70,11 +70,13 @@ const docker = (path: string, body?: unknown, timeoutMs = EXEC_TIMEOUT_MS) =>
     ...(body ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : {}),
   });
 
-/** The container of a custom app, by compose project (ix-<app>); running only, unless `any`. */
-async function containerOf(app: string, any = false): Promise<string | null> {
-  const filters = encodeURIComponent(
-    JSON.stringify({ label: [`com.docker.compose.project=ix-${app}`], ...(any ? {} : { status: ["running"] }) }),
-  );
+/**
+ * The container of a custom app, by compose project (ix-<app>), or one service of it in the app
+ * that runs Panel and Wings together; running only, unless `any`.
+ */
+async function containerOf(app: string, any = false, service?: string): Promise<string | null> {
+  const label = [`com.docker.compose.project=ix-${app}`, ...(service ? [`com.docker.compose.service=${service}`] : [])];
+  const filters = encodeURIComponent(JSON.stringify({ label, ...(any ? {} : { status: ["running"] }) }));
   try {
     const response = await docker(`/containers/json?all=${any}&filters=${filters}`);
     if (!response.ok) return null;
@@ -124,12 +126,12 @@ async function tinker<T>(container: string, code: string): Promise<T | null> {
 const tail = (output: string) => output.trim().split("\n").slice(-3).join(" ").slice(0, 300);
 
 /** The panel's container once its console answers (`ready`), or once it can read its database (`installed`). */
-async function readyPanel(ctx: HookContext, app: string, until: "ready" | "installed"): Promise<string> {
-  if (!(await containerOf(app, true))) ctx.fail("Install Pelican Panel first, then install Pelican Wings.");
+async function readyPanel(ctx: HookContext, app: string, until: "ready" | "installed", service?: string): Promise<string> {
+  if (!(await containerOf(app, true, service))) ctx.fail("Install Pelican Panel first, then install Pelican Wings.");
   const deadline = Date.now() + PANEL_READY_MS;
   let container: string | null = null;
   while (Date.now() < deadline) {
-    container = await containerOf(app);
+    container = await containerOf(app, false, service);
     if (container) {
       const answered =
         until === "ready"
@@ -210,23 +212,38 @@ async function keyWritten(ctx: HookContext, panel: string, envFile: string): Pro
 /** Whether the panel's .env already says the installer has run. */
 export const installedIn = (env: string): boolean => /^APP_INSTALLED=true\s*$/m.test(env);
 
+const PANEL_CHECKPOINTS = [
+  { id: "ready", message: "Starting Pelican Panel" },
+  { id: "database", message: "Setting up its database" },
+  { id: "admin", message: "Creating your account" },
+  { id: "games", message: "Adding games" },
+];
+
 export async function setUpPanel(ctx: HookContext) {
-  await ctx.registerCheckpoints([
-    { id: "ready", message: "Starting Pelican Panel" },
-    { id: "database", message: "Setting up its database" },
-    { id: "admin", message: "Creating your account" },
-    { id: "games", message: "Adding games" },
-  ]);
+  await ctx.registerCheckpoints(PANEL_CHECKPOINTS);
+  await setUpPanelIn(ctx);
+}
+
+/**
+ * The installer's work in the panel. `service` names the panel's container in the app that runs
+ * Panel and Wings together, where only the panel restarts, so Wings keeps waiting for its config.
+ */
+async function setUpPanelIn(ctx: HookContext, service?: string) {
   const data = ctx.mounts.find((m) => m.containerPath === "/pelican-data") ?? dataMountOf(ctx, /\/pelican-panel\/data$/);
   const envFile = data ? `${data.localPath}/.env` : null;
   if (envFile && existsSync(envFile) && installedIn(readFileSync(envFile, "utf8"))) {
-    for (const id of ["ready", "database", "admin", "games"]) await ctx.skipCheckpoint(id, "Pelican Panel keeps its setup from before");
+    for (const { id } of PANEL_CHECKPOINTS) await ctx.skipCheckpoint(id, "Pelican Panel keeps its setup from before");
     return;
   }
 
+  const restart = async () => {
+    const container = service ? await containerOf(ctx.resourceId, true, service) : null;
+    if (container) await docker(`/containers/${container}/restart`, {});
+    else await restartPanel(ctx);
+  };
   // The first start ran without its folder, so the panel starts again to write its key and settings
-  if (data && giveToApps(data.localPath)) await restartPanel(ctx);
-  const panel = await readyPanel(ctx, ctx.resourceId, "ready");
+  if (data && giveToApps(data.localPath)) await restart();
+  const panel = await readyPanel(ctx, ctx.resourceId, "ready", service);
   if (envFile && !(await keyWritten(ctx, panel, envFile))) {
     ctx.fail("Pelican Panel couldn't save its settings in its folder. Uninstall it, then install it again.");
   }
@@ -277,7 +294,7 @@ export async function setUpPanel(ctx: HookContext) {
   const marked = await exec(panel, ["sh", "-c", "sed -i 's/^APP_INSTALLED=.*/APP_INSTALLED=true/' /pelican-data/.env && grep -q '^APP_INSTALLED=true' /pelican-data/.env"]);
   if (!marked.ok) ctx.fail(`Pelican Panel couldn't finish its setup: ${tail(marked.output)}`);
   // The entrypoint reads APP_INSTALLED only as the container starts
-  if (ctx.restartApp) await ctx.restartApp();
+  if (!service && ctx.restartApp) await ctx.restartApp();
   else await docker(`/containers/${panel}/restart`, {});
 }
 
@@ -286,27 +303,42 @@ const mountAt = (ctx: HookContext, containerPath: string): ContextMount | undefi
 
 /** Wings' own folder, mounted at its host path because Wings hands that path to Docker for each server. */
 const wingsData = (ctx: HookContext): ContextMount | undefined =>
-  ctx.mounts.find((m) => m.containerPath === m.hostPath && /\/pelican-wings\/data$/.test(m.hostPath));
+  ctx.mounts.find((m) => m.containerPath === m.hostPath && /\/pelican(-wings\/data|\/wings-data)$/.test(m.hostPath));
 
 type NodeConfig = { [key: string]: unknown; api?: Record<string, unknown>; system?: Record<string, unknown>; docker?: Record<string, unknown> };
 
+const NODE_CHECKPOINTS = [
+  { id: "panel", message: "Reaching Pelican Panel" },
+  { id: "node", message: "Adding this server to Pelican Panel" },
+  { id: "config", message: "Setting up Wings" },
+];
+
 export async function joinPanel(ctx: HookContext) {
-  await ctx.registerCheckpoints([
-    { id: "panel", message: "Reaching Pelican Panel" },
-    { id: "node", message: "Adding this server to Pelican Panel" },
-    { id: "config", message: "Setting up Wings" },
-  ]);
+  await ctx.registerCheckpoints(NODE_CHECKPOINTS);
+  if (!ctx.port) ctx.fail("HexOS couldn't read this server's address.");
+  // The panel learns the published file transfer port from the sftpPort hook once Wings is placed
+  await joinPanelIn(ctx, { app: PANEL, connectPort: ctx.port, sftpPort: WINGS_SFTP_PORT });
+}
+
+/**
+ * Adds this server to the panel as a node and writes Wings' config.yml. True when it wrote one.
+ * `connectPort` and `sftpPort` are what a browser and a player reach Wings on.
+ */
+async function joinPanelIn(
+  ctx: HookContext,
+  where: { app: string; service?: string; connectPort: number; sftpPort: number },
+): Promise<boolean> {
   const config = mountAt(ctx, "/etc/pelican");
   const data = wingsData(ctx);
   if (!config || !data) ctx.fail("HexOS couldn't find Pelican Wings' folders.");
   const configFile = `${config.localPath}/config.yml`;
   if (existsSync(configFile)) {
-    for (const id of ["panel", "node", "config"]) await ctx.skipCheckpoint(id, "Wings keeps its settings from before");
-    return;
+    for (const { id } of NODE_CHECKPOINTS) await ctx.skipCheckpoint(id, "Wings keeps its settings from before");
+    return false;
   }
-  if (!ctx.host || !ctx.port) ctx.fail("HexOS couldn't read this server's address.");
+  if (!ctx.host) ctx.fail("HexOS couldn't read this server's address.");
 
-  const panel = await readyPanel(ctx, PANEL, "installed");
+  const panel = await readyPanel(ctx, where.app, "installed", where.service);
   await ctx.emitCheckpoint("panel", "Pelican Panel is up", 20);
 
   const volumes = `${data.hostPath}/volumes`;
@@ -340,8 +372,8 @@ export async function joinPanel(ctx: HookContext) {
       "--overallocateCpu=-1",
       "--uploadSize=256",
       `--daemonListeningPort=${WINGS_API_PORT}`,
-      `--daemonConnectingPort=${ctx.port}`,
-      `--daemonSFTPPort=${WINGS_SFTP_PORT}`,
+      `--daemonConnectingPort=${where.connectPort}`,
+      `--daemonSFTPPort=${where.sftpPort}`,
       "--daemonSFTPAlias=",
       `--daemonBase=${volumes}`,
       "--no-interaction",
@@ -389,6 +421,32 @@ export async function joinPanel(ctx: HookContext) {
   // YAML reads JSON as it is; Wings writes the file back as YAML once it starts
   writeFileSync(configFile, `${JSON.stringify(node, null, 2)}\n`, { mode: 0o600 });
   await ctx.emitCheckpoint("config", "Wings is set up", 100);
+  return true;
+}
+
+/** The port the app publishes a service's container port on, from its live compose document. */
+async function publishedPort(ctx: HookContext, service: string, target: number): Promise<number | null> {
+  const values = ctx.getAppValues ? await ctx.getAppValues().catch(() => null) : null;
+  const services = (values?.services ?? {}) as Record<string, { ports?: Array<{ target?: unknown; published?: unknown }> }>;
+  const published = services[service]?.ports?.find((p) => Number(p.target) === target)?.published;
+  return Number.isInteger(Number(published)) && Number(published) > 0 ? Number(published) : null;
+}
+
+/**
+ * Pelican as one app: the panel and Wings, each a service of it. Sets the panel up as setUpPanel
+ * does, adds this server as its node with the ports the app publishes, writes Wings' config and
+ * restarts Wings, which can't start without it.
+ */
+export async function setUpPelican(ctx: HookContext) {
+  await ctx.registerCheckpoints([...PANEL_CHECKPOINTS, ...NODE_CHECKPOINTS]);
+  await setUpPanelIn(ctx, "panel");
+  const connectPort = await publishedPort(ctx, "wings", WINGS_API_PORT);
+  const sftpPort = await publishedPort(ctx, "wings", WINGS_SFTP_PORT);
+  if (!connectPort || !sftpPort) ctx.fail("HexOS couldn't read the ports Wings was given.");
+  if (await joinPanelIn(ctx, { app: ctx.resourceId, service: "panel", connectPort, sftpPort })) {
+    const wings = await containerOf(ctx.resourceId, true, "wings");
+    if (wings) await docker(`/containers/${wings}/restart`, {});
+  }
 }
 
 export async function sftpPort(ctx: HookContext) {

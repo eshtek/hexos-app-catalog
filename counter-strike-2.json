@@ -1,0 +1,134 @@
+{
+  "version": 6,
+  "custom": true,
+  "metadata": {
+    "name": "Counter-Strike 2",
+    "description": "The next chapter of Counter-Strike, the competitive team shooter played around the world for more than twenty years.",
+    "icon": "counter-strike-2/icon.png",
+    "version": "5.0.1",
+    "categories": ["games"],
+    "screenshots": [
+      "counter-strike-2/screenshot-1.jpg",
+      "counter-strike-2/screenshot-2.jpg",
+      "counter-strike-2/screenshot-3.jpg",
+      "counter-strike-2/screenshot-4.jpg",
+      "counter-strike-2/screenshot-5.jpg"
+    ],
+    "keywords": ["counter-strike", "counter strike", "cs2", "csgo", "shooter", "source", "game server", "dedicated server", "multiplayer", "steam"],
+    "homepage": "https://www.counter-strike.net/",
+    "sources": ["https://github.com/joedwards32/CS2"]
+  },
+  "script": {
+    "version": "1.0.0",
+    "changeLog": "Initial curation: a Counter-Strike 2 server that players join on the server's own address, one folder and port per copy"
+  },
+  "requirements": {
+    "locations": ["ApplicationsPerformance"],
+    "specifications": ["2CORE", "4GBRAM", "60GB"],
+    "permissions": ["READ_WRITE_LOCATIONS"],
+    "ports": [27015],
+    "game_port": 27015,
+    "instances": "many"
+  },
+  "installation_questions": [
+    {
+      "question": "Server name",
+      "type": "text",
+      "key": "server_name",
+      "required": true,
+      "default": "HexOS Counter-Strike 2"
+    },
+    {
+      "question": "Password",
+      "description": "Players type it when they join.",
+      "type": "password",
+      "key": "server_password",
+      "required": false,
+      "default": "",
+      "placeholder": "Leave blank for no password"
+    },
+    {
+      "question": "Game mode",
+      "type": "select",
+      "key": "game_mode",
+      "required": true,
+      "default": "casual",
+      "options": [
+        { "text": "Casual", "value": "casual" },
+        { "text": "Competitive", "value": "competitive" },
+        { "text": "Wingman", "value": "wingman" },
+        { "text": "Deathmatch", "value": "deathmatch" },
+        { "text": "Arms Race", "value": "armsrace" }
+      ]
+    },
+    {
+      "question": "Game server token",
+      "description": "Players outside your network can't join without one. Make it at steamcommunity.com/dev/managegameservers with the app ID 730.",
+      "type": "password",
+      "key": "srcds_token",
+      "required": false,
+      "default": "",
+      "placeholder": "Leave blank to play on your own network"
+    }
+  ],
+  "ensure_directories_exists": [
+    {
+      "path": "$LOCATION(ApplicationsPerformance)"
+    },
+    {
+      "path": "$LOCATION(ApplicationsPerformance)/$INSTANCE(counter-strike-2)/data",
+      "owner": {
+        "user": "apps"
+      }
+    }
+  ],
+  "app_values": {
+    "image": {
+      "repository": "joedwards32/cs2",
+      "tag": "5.0.1@sha256:ae10b1aa8734498bb6f88d1cc803a88a9dbbb7d19fd37450747432ccc3a41653",
+      "pull_policy": "missing"
+    },
+    "restart_policy": "unless-stopped",
+    "run_as_custom_user": true,
+    "run_as": {
+      "user": 0,
+      "group": 0
+    },
+    "entrypoint": ["bash", "-c"],
+    "command": [
+      "usermod -o -u 568 steam && groupmod -o -g 568 steam && find /home/steam -xdev ! -user steam -exec chown -h steam:steam {} + && exec setpriv --reuid=steam --regid=steam --init-groups env HOME=/home/steam bash /home/steam/entry.sh"
+    ],
+    "envs": [
+      { "name": "CS2_SERVERNAME", "value": "$QUESTION(server_name)" },
+      { "name": "CS2_PW", "value": "$QUESTION(server_password)" },
+      { "name": "CS2_GAMEALIAS", "value": "$QUESTION(game_mode)" },
+      { "name": "SRCDS_TOKEN", "value": "$QUESTION(srcds_token)" },
+      { "name": "CS2_RCONPW", "value": "$RANDOM_STRING(24)" },
+      { "name": "CS2_PORT", "value": "$PORT(27015)" },
+      { "name": "CS2_MAXPLAYERS", "value": "10" },
+      { "name": "CS2_STARTMAP", "value": "de_inferno" },
+      { "name": "CS2_LAN", "value": "0" }
+    ],
+    "host_network": false,
+    "ports": [
+      { "bind_mode": "published", "port_number": "$PORT(27015)", "container_port": "$PORT(27015)", "protocol": "udp", "host_ips": [] },
+      { "bind_mode": "published", "port_number": "$PORT(27015)", "container_port": "$PORT(27015)", "protocol": "tcp", "host_ips": [] }
+    ],
+    "storage": [
+      {
+        "type": "host_path",
+        "mount_path": "/home/steam/cs2-dedicated",
+        "host_path_config": {
+          "path": "$LOCATION(ApplicationsPerformance)/$INSTANCE(counter-strike-2)/data"
+        }
+      }
+    ],
+    "resources": {
+      "enable_resource_limits": true,
+      "limits": {
+        "cpus": "$CPUS(50%, 2)",
+        "memory": "$MEMORY(25%, 4096)"
+      }
+    }
+  }
+}

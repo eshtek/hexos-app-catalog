@@ -1,0 +1,117 @@
+{
+  "version": 7,
+  "custom": true,
+  "metadata": {
+    "name": "Pelican",
+    "description": "A website for running game servers: start Minecraft, Valheim, Palworld and hundreds more from ready-made templates, then manage their files, consoles and backups. Each game server runs in its own container on this server.",
+    "icon": "pelican/icon.svg",
+    "version": "1.0.0-rc.2",
+    "categories": ["games"],
+    "keywords": ["pelican", "pterodactyl", "wings", "game server", "game panel", "minecraft", "valheim", "palworld"],
+    "homepage": "https://pelican.dev/",
+    "sources": ["https://github.com/pelican-dev/panel", "https://github.com/pelican-dev/wings"]
+  },
+  "script": {
+    "version": "1.0.0",
+    "changeLog": "Pelican Panel and Pelican Wings in one app"
+  },
+  "sign_in": {
+    "username": true,
+    "email": true
+  },
+  "requirements": {
+    "locations": ["ApplicationsPerformance"],
+    "specifications": ["2CORE", "6GBRAM", "25GB"],
+    "permissions": ["READ_WRITE_LOCATIONS"],
+    "ports": [30180, 30181, 30182],
+    "reserved_ports": [{ "start": 27200, "end": 27219 }],
+    "docker_socket": true
+  },
+  "ensure_directories_exists": [
+    {
+      "path": "$LOCATION(ApplicationsPerformance)"
+    },
+    {
+      "path": "$LOCATION(ApplicationsPerformance)/pelican/panel",
+      "owner": { "user": "apps" },
+      "snapshot": { "id": "panel" }
+    },
+    {
+      "path": "$LOCATION(ApplicationsPerformance)/pelican/wings-config",
+      "owner": { "user": "apps" },
+      "snapshot": { "id": "wings-config" }
+    },
+    {
+      "path": "$LOCATION(ApplicationsPerformance)/pelican/wings-data",
+      "owner": { "user": "apps" },
+      "snapshot": { "id": "servers" }
+    }
+  ],
+  "app_values": {
+    "services": {
+      "panel": {
+        "image": "ghcr.io/pelican/panel:1.0.0-rc.2@sha256:ac6e4262421a9ab0a7df4436e76a900e2c9cb5d1409c5153eb9e1c8acde184c3",
+        "restart": "unless-stopped",
+        "group_add": [568],
+        "environment": {
+          "APP_URL": "http://$SERVER_LAN_IP:$PORT(30180)",
+          "XDG_DATA_HOME": "/pelican-data",
+          "BEHIND_PROXY": "true",
+          "DB_CONNECTION": "sqlite"
+        },
+        "volumes": ["$LOCATION(ApplicationsPerformance)/pelican/panel:/pelican-data"],
+        "ports": [{ "target": 80, "published": "$PORT(30180)" }],
+        "deploy": {
+          "resources": {
+            "limits": {
+              "cpus": "$CPUS(50%, 2)",
+              "memory": "$MEMORY(10%, 2048)"
+            }
+          }
+        }
+      },
+      "wings": {
+        "image": "ghcr.io/pelican/wings:v1.0.0-rc.3@sha256:046c61f8df5c1363decc89f7777cb78f9b7b5230770b19d4588ab143a85589b4",
+        "restart": "unless-stopped",
+        "tty": true,
+        "environment": {
+          "WINGS_UID": 568,
+          "WINGS_GID": 568,
+          "WINGS_USERNAME": "apps"
+        },
+        "volumes": [
+          "/var/run/docker.sock:/var/run/docker.sock",
+          "$LOCATION(ApplicationsPerformance)/pelican/wings-config:/etc/pelican",
+          "$LOCATION(ApplicationsPerformance)/pelican/wings-data:$LOCATION(ApplicationsPerformance)/pelican/wings-data"
+        ],
+        "ports": [
+          { "target": 8080, "published": "$PORT(30181)" },
+          { "target": 2022, "published": "$PORT(30182)" }
+        ],
+        "depends_on": {
+          "panel": { "condition": "service_started" }
+        }
+      }
+    },
+    "x-portals": [
+      {
+        "name": "Web UI",
+        "scheme": "http",
+        "host": "0.0.0.0",
+        "port": "$PORT(30180)",
+        "path": "/"
+      }
+    ]
+  },
+  "hooks": [
+    {
+      "id": "set-up",
+      "title": "Set up Pelican",
+      "description": "Creating your account, adding games and connecting Wings",
+      "events": ["onAfterInstall"],
+      "script": "pelican/setup.ts",
+      "entrypoint": "setUpPelican",
+      "timeout": 900
+    }
+  ]
+}

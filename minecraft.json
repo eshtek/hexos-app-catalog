@@ -1,8 +1,8 @@
 {
   "version": 6,
   "script": {
-    "version": "1.0.1",
-    "changeLog": "Turns off Java's fast Base64 decoder, which CVE-2026-114938 (Java4Shell) abuses to run code on the server"
+    "version": "1.0.2",
+    "changeLog": "New servers show the HexOS logo beside their name in Minecraft's server list"
   },
   "requirements": {
     "locations": [
@@ -80,6 +80,17 @@
       }
     }
   },
+  "hooks": [
+    {
+      "id": "seed-icon",
+      "title": "Give the server the HexOS icon",
+      "description": "Puts the HexOS logo beside the server's name in Minecraft's server list, before its first start",
+      "events": ["onBeforeInstall"],
+      "script": "minecraft/server_icon.ts",
+      "entrypoint": "seedIcon",
+      "timeout": 60
+    }
+  ],
   "widgets": [
     {
       "id": "server",

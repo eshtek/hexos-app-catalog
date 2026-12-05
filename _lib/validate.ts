@@ -467,7 +467,10 @@ function validate(file: string, script: Record<string, unknown>) {
   // and a server that already has the app sees another only through a raised script.version, which
   // the platform reads with semver (one it can't read never offers its update). A tag that moves
   // (latest) gives new installs a different image from the servers that have it, and the image
-  // watcher has no version in it to follow. An internal app never reaches a customer's server.
+  // watcher has no version in it to follow. An image whose maintainer only publishes latest is
+  // pinned by its digest instead (latest@sha256:...): every server then runs the same image, and
+  // the watcher leaves it alone, so it moves when a person pins a newer digest. An internal app
+  // never reaches a customer's server.
   if (script.custom === true && version === 7) {
     // Each container names its own image, as repository:tag, pinned as a chart's is
     const services = isObject(script.app_values) && isObject(script.app_values.services) ? script.app_values.services : {};
@@ -475,8 +478,8 @@ function validate(file: string, script: Record<string, unknown>) {
       const ref = isObject(service) && typeof service.image === "string" ? service.image : "";
       const [named, digest] = ref.split("@");
       const tag = named.includes(":") ? named.slice(named.lastIndexOf(":") + 1) : "";
-      if (script.internal !== true && !/\d/.test(tag)) {
-        err(file, `app_values.services.${name}.image "${ref}" names no version; pin one so every server runs the same image`);
+      if (script.internal !== true && !/\d/.test(tag) && digest === undefined) {
+        err(file, `app_values.services.${name}.image "${ref}" names no version; pin one, or its digest (latest@sha256:...), so every server runs the same image`);
       }
       if (digest !== undefined && !/^sha256:[0-9a-f]{64}$/.test(digest)) {
         err(file, `app_values.services.${name}.image "${ref}": a pinned digest is the tag, "@", then sha256: and 64 hex digits`);
@@ -489,8 +492,8 @@ function validate(file: string, script: Record<string, unknown>) {
     } else if (script.internal !== true) {
       const tag = typeof image.tag === "string" ? image.tag : "";
       const [version, digest] = tag.split("@");
-      if (!/\d/.test(version)) {
-        err(file, `app_values.image.tag "${tag}" names no version; pin one (1.4.1) so every server runs the same image`);
+      if (!/\d/.test(version) && digest === undefined) {
+        err(file, `app_values.image.tag "${tag}" names no version; pin one (1.4.1), or its digest (latest@sha256:...), so every server runs the same image`);
       }
       if (digest !== undefined && !/^sha256:[0-9a-f]{64}$/.test(digest)) {
         err(file, `app_values.image.tag "${tag}": a pinned digest is the tag, "@", then sha256: and 64 hex digits`);

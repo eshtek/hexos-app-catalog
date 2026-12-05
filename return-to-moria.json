@@ -1,0 +1,94 @@
+{
+  "version": 6,
+  "custom": true,
+  "metadata": {
+    "name": "Return to Moria",
+    "description": "A survival crafting adventure in the Fourth Age of Middle-earth. Lead the Dwarves back into Moria to mine, build and fight through its depths, alone or with up to 8 players. After its first start finishes, restart the server once: the game writes its settings on the first start and hosts from the second.",
+    "icon": "return-to-moria/icon.png",
+    "version": "1.4.4",
+    "categories": ["games"],
+    "screenshots": [
+      "return-to-moria/screenshot-1.jpg",
+      "return-to-moria/screenshot-2.jpg",
+      "return-to-moria/screenshot-3.jpg",
+      "return-to-moria/screenshot-4.jpg",
+      "return-to-moria/screenshot-5.jpg"
+    ],
+    "keywords": ["return to moria", "moria", "lord of the rings", "lotr", "dwarves", "survival", "game server", "dedicated server", "multiplayer", "steam"],
+    "homepage": "https://www.returntomoria.com/",
+    "sources": ["https://github.com/AndrewSav/moria-docker"]
+  },
+  "script": {
+    "version": "1.0.0",
+    "changeLog": "Initial curation: a Return to Moria server that players join on the server's own address, one folder and port per copy"
+  },
+  "requirements": {
+    "locations": ["ApplicationsPerformance"],
+    "specifications": ["4CORE", "8GBRAM", "15GB"],
+    "permissions": ["READ_WRITE_LOCATIONS"],
+    "ports": [7777],
+    "game_port": 7777,
+    "instances": "many"
+  },
+  "ensure_directories_exists": [
+    {
+      "path": "$LOCATION(ApplicationsPerformance)"
+    },
+    {
+      "path": "$LOCATION(ApplicationsPerformance)/$INSTANCE(return-to-moria)/data",
+      "owner": {
+        "user": "apps"
+      },
+      "snapshot": {
+        "id": "data"
+      }
+    },
+    {
+      "path": "$LOCATION(ApplicationsPerformance)/$INSTANCE(return-to-moria)/wine",
+      "owner": {
+        "user": "apps"
+      }
+    }
+  ],
+  "app_values": {
+    "image": {
+      "repository": "andrewsav/moria",
+      "tag": "1.4.4@sha256:b9882ab8bd5f0dcc88d35067e749d936561390d5f4dd4ab1c8606dff9f9e1bfe",
+      "pull_policy": "missing"
+    },
+    "restart_policy": "unless-stopped",
+    "tty": true,
+    "stdin": true,
+    "envs": [
+      { "name": "PUID", "value": "568" },
+      { "name": "PGID", "value": "568" }
+    ],
+    "host_network": false,
+    "ports": [
+      { "bind_mode": "published", "port_number": "$PORT(7777)", "container_port": 7777, "protocol": "udp", "host_ips": [] }
+    ],
+    "storage": [
+      {
+        "type": "host_path",
+        "mount_path": "/server",
+        "host_path_config": {
+          "path": "$LOCATION(ApplicationsPerformance)/$INSTANCE(return-to-moria)/data"
+        }
+      },
+      {
+        "type": "host_path",
+        "mount_path": "/wineprefix-volume",
+        "host_path_config": {
+          "path": "$LOCATION(ApplicationsPerformance)/$INSTANCE(return-to-moria)/wine"
+        }
+      }
+    ],
+    "resources": {
+      "enable_resource_limits": true,
+      "limits": {
+        "cpus": "$CPUS(50%, 2)",
+        "memory": "$MEMORY(50%, 8192)"
+      }
+    }
+  }
+}
