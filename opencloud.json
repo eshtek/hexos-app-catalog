@@ -1,8 +1,8 @@
 {
   "version": 6,
   "script": {
-    "version": "1.0.4",
-    "changeLog": "Keep document reads and saves on this server when enabling Anywhere with a compatible OpenCloud and ONLYOFFICE"
+    "version": "1.0.5",
+    "changeLog": "Set OpenCloud's first admin password so its setup can finish"
   },
   "sign_in": {
     "username": true,
@@ -256,6 +256,7 @@
   "app_values": {
     "opencloud": {
       "app_url": "$QUESTION(address)",
+      "admin_password": "$RANDOM_STRING(40)",
       "insecure": true,
       "jwt_secret": "$RANDOM_STRING(32)",
       "full_text_search": {

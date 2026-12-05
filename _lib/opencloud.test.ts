@@ -67,6 +67,10 @@ describe("the New menu", () => {
     expect(value("HEXOS_NEW_MICROSOFT")).toBe("$IF($QUESTION(new_formats) != open, T, F)");
     expect(value("HEXOS_NEW_OPENDOCUMENT")).toBe("$IF($QUESTION(new_formats) != microsoft, T, F)");
   });
+  test("a fresh install gets a private admin password for OpenCloud's first start", () => {
+    const script = JSON.parse(readFileSync(join(import.meta.dir, "..", "opencloud.json"), "utf8"));
+    expect(script.app_values.opencloud.admin_password).toBe("$RANDOM_STRING(40)");
+  });
   test("the Text Editor takes its entries from the variable a link sets", () => {
     expect(webYaml()).not.toMatch(/apps: \[[^\]]*"text-editor"/);
     expect(webYaml()).toContain('primaryExtensions: "${HEXOS_TEXT_EDITOR_NEW_FILES}"');
@@ -111,7 +115,12 @@ afterEach(() => {
 });
 
 /** An OpenCloud answering over a mocked fetch: passwords by account, and what was asked of its Graph API. */
-function fakeOpenCloud(accounts: Record<string, string>, signIn?: { username: string; password: string }, answers?: Record<string, string>) {
+function fakeOpenCloud(
+  accounts: Record<string, string>,
+  signIn?: { username: string; password: string },
+  answers?: Record<string, string>,
+  adminPassword?: string,
+) {
   const calls: string[] = [];
   const events: string[] = [];
   const asked: string[] = [];
@@ -152,6 +161,7 @@ function fakeOpenCloud(accounts: Record<string, string>, signIn?: { username: st
     host: "box",
     port: 30134,
     signIn,
+    getAppValues: async () => ({ opencloud: adminPassword ? { admin_password: adminPassword } : {} }),
     registerCheckpoints: async () => {},
     emitCheckpoint: async (id: string) => void events.push(`done:${id}`),
     skipCheckpoint: async (id: string) => void events.push(`skip:${id}`),
@@ -174,7 +184,7 @@ function fakeOpenCloud(accounts: Record<string, string>, signIn?: { username: st
 describe("the sign-in", () => {
   const owner = { username: "Anna", password: "a-long-password" };
   test("a fresh install: the owner's account replaces the built-in admin", async () => {
-    const box = fakeOpenCloud({ admin: "admin" }, owner);
+    const box = fakeOpenCloud({ admin: "generated-chart-password" }, owner, undefined, "generated-chart-password");
     await configure(box.ctx);
     expect(box.accounts).toEqual({ anna: "a-long-password" });
     expect(box.events).toEqual(["done:up", "done:admin"]);
@@ -184,6 +194,11 @@ describe("the sign-in", () => {
     const box = fakeOpenCloud({ admin: "admin" }, { username: "admin", password: "a-long-password" });
     await configure(box.ctx);
     expect(box.calls).toEqual(["POST /v1.0/me/changePassword"]);
+  });
+  test("an older install without a chart password still uses its admin/admin default", async () => {
+    const box = fakeOpenCloud({ admin: "admin" }, owner);
+    await configure(box.ctx);
+    expect(box.accounts).toEqual({ anna: "a-long-password" });
   });
   test("no sign-in on a fresh install: it asks, and says so when nobody answers", async () => {
     const box = fakeOpenCloud({ admin: "admin" });

@@ -2,9 +2,9 @@
 import type { HookContext, HookInputDeclaration } from "../_lib/hook_context";
 
 /**
- * Makes the owner's sign-in OpenCloud's administrator. The TrueNAS chart hard-codes admin/admin and
- * refuses another value for it, and OpenCloud reads it only when it first creates its accounts. So
- * this signs in as admin/admin once through OpenCloud's own login, makes the owner's account, then
+ * Makes the owner's sign-in OpenCloud's administrator. OpenCloud reads the chart's admin password
+ * only when it first creates its accounts. So this signs in with that saved password once through
+ * OpenCloud's own login, makes the owner's account, then
  * deletes the built-in admin, so OpenCloud has one administrator with the owner's sign-in. If that's
  * refused, the built-in admin gets a long random password nobody keeps instead. Family accounts are
  * made in OpenCloud itself. A later install with another sign-in adds it as an administrator. Read
@@ -203,7 +203,15 @@ export async function configure(ctx: HookContext): Promise<void> {
   const url = up.issuer;
   const done = `Sign in at ${url} with the sign-in you chose.`;
 
-  const builtin = await whenReady(ctx, () => login(url, "admin", "admin"));
+  // TrueNAS persists the chart value alongside the app. Older installs have no value here and
+  // created OpenCloud with its old admin/admin default, so retain that path for them.
+  const appValues = await ctx.getAppValues?.().catch(() => undefined);
+  const configuredPassword = (appValues?.opencloud as { admin_password?: unknown } | undefined)?.admin_password;
+  const initialPassword = typeof configuredPassword === "string" && configuredPassword ? configuredPassword : "admin";
+  const builtin = await whenReady(ctx, async () => {
+    const configured = await login(url, "admin", initialPassword);
+    return configured ?? (initialPassword === "admin" ? null : login(url, "admin", "admin"));
+  });
   if (builtin) {
     const signIn =
       ctx.signIn ??
