@@ -25,7 +25,7 @@ beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), "servarr-sign-in-"));
 });
 
-function fakeChaptarr(version: "0.9.965" | "0.9.1000", options: { fileGoneAfterSave?: boolean; restartIgnored?: boolean; restartKeepsHosts?: boolean } = {}) {
+function fakeChaptarr(version: "0.9.965" | "0.9.1000", options: { fileGoneAfterSave?: boolean; restartIgnored?: boolean; restartKeepsHosts?: boolean; refuseSave?: boolean } = {}) {
   const keepsList = version !== "0.9.965";
   const config = join(root, "chaptarr", "config");
   mkdirSync(config, { recursive: true });
@@ -38,6 +38,7 @@ function fakeChaptarr(version: "0.9.965" | "0.9.1000", options: { fileGoneAfterS
   const host = { authenticationMethod: "forms", authenticationRequired: "disabledForLocalAddresses", allowedHosts: "", username: "", password: "" };
   let starts = 1;
   let restarts = 0;
+  let appRestarts = 0;
   const puts: Array<Record<string, unknown>> = [];
   const checkpoints: Array<{ id: string; message?: string; skipped?: boolean }> = [];
 
@@ -61,6 +62,7 @@ function fakeChaptarr(version: "0.9.965" | "0.9.1000", options: { fileGoneAfterS
     if (path === "/config/host" && method === "PUT") {
       const body = JSON.parse(String(init?.body)) as Record<string, string>;
       puts.push(body);
+      if (options.refuseSave) return Response.json([{ propertyName: "Password", errorMessage: "Password is too weak" }], { status: 400 });
       if (keepsList && body.authenticationRequired === "disabledForLocalAddresses" && !body.allowedHosts?.trim()) {
         return Response.json([{ propertyName: "AllowedHosts", errorMessage: REFUSED }], { status: 400 });
       }
@@ -105,6 +107,11 @@ function fakeChaptarr(version: "0.9.965" | "0.9.1000", options: { fileGoneAfterS
     skipCheckpoint: async (id: string, message?: string) => {
       checkpoints.push({ id, message, skipped: true });
     },
+    restartApp: async () => {
+      starts++;
+      appRestarts++;
+      host.allowedHosts = fromFile();
+    },
     sleep: async () => {},
     log: () => {},
     fail: (message: string, context?: Array<{ label: string; value: string }>) => {
@@ -118,6 +125,7 @@ function fakeChaptarr(version: "0.9.965" | "0.9.1000", options: { fileGoneAfterS
     puts,
     options,
     restarts: () => restarts,
+    appRestarts: () => appRestarts,
     file: () => readFileSync(configPath, "utf-8"),
     setFile: (xml: string) => writeFileSync(configPath, xml),
     standInNote,
@@ -215,4 +223,28 @@ test("a rerun whose restart leaves the box's address in Allowed Hosts fails and 
   await expect(configure(run.ctx)).rejects.toThrow("HexOS couldn't take your server's address back out of Chaptarr's Allowed Hosts. Run this again.");
   expect(run.restarts()).toBe(1);
   expect(run.noted()).toBe(true);
+});
+
+test("a rerun on a new server address frees the old one from Allowed Hosts before it reaches the app", async () => {
+  const OLD = "10.0.0.9";
+  const run = fakeChaptarr("0.9.1000");
+  await configure(run.ctx);
+  run.setFile(run.file().replace("<AllowedHosts></AllowedHosts>", `<AllowedHosts>${OLD}</AllowedHosts>`));
+  run.host.allowedHosts = OLD;
+  writeFileSync(run.standInNote, JSON.stringify({ standIn: OLD }));
+  const restartsBefore = run.restarts();
+
+  await configure(run.ctx);
+  expect(run.appRestarts()).toBe(1);
+  expect(run.restarts()).toBe(restartsBefore);
+  expect(run.file()).toContain("<AllowedHosts></AllowedHosts>");
+  expect(run.host.allowedHosts).toBe("");
+  expect(run.noted()).toBe(false);
+});
+
+test("a save the app turns down leaves no note behind", async () => {
+  const run = fakeChaptarr("0.9.1000", { refuseSave: true });
+  await expect(configure(run.ctx)).rejects.toThrow("Chaptarr didn't take its sign-in | Reason: Password is too weak");
+  expect(run.host.allowedHosts).toBe("");
+  expect(run.noted()).toBe(false);
 });

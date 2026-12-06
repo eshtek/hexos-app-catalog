@@ -367,6 +367,21 @@ function putBackHosts(ctx: HookContext, app: (typeof APPS)[string], config: Cont
   }
 }
 
+/**
+ * With the server on a new address since the stopped run, the old one left in Allowed Hosts can keep
+ * HexOS from reaching the app at all, so the file gets the empty list back and the app restarts first.
+ */
+async function freeBeforeReach(ctx: HookContext, config: ContextMount) {
+  const standIn = pendingStandIn(config);
+  if (!standIn || standIn === new URL(ctx.baseUrl).hostname) return;
+  const configPath = `${config.localPath}/config.xml`;
+  const xml = readText(configPath);
+  const named = `<AllowedHosts>${standIn}</AllowedHosts>`;
+  if (xml === undefined || !(xml.includes(named) || /<AllowedHosts\s*(\/>|><\/AllowedHosts>)/.test(xml))) return;
+  if (xml.includes(named)) writeFileSync(configPath, xml.replace(named, "<AllowedHosts></AllowedHosts>"));
+  if (typeof ctx.restartApp === "function") await ctx.restartApp();
+}
+
 async function restart(ctx: HookContext, app: (typeof APPS)[string], api: Api) {
   const before = await startedAt(api);
   await call(api, "/system/restart", { method: "POST" }).catch(() => undefined);
@@ -441,6 +456,11 @@ async function setSignIn(
       }),
     });
   } catch (error) {
+    // A save the app turned down leaves nothing to take back out; one that timed out may have landed
+    if (standIn) {
+      const after = await call<HostConfig>(api, "/config/host").catch(() => undefined);
+      if (after && (after.allowedHosts ?? "").trim() !== standIn) forgetStandIn(config);
+    }
     ctx.fail(`${app.name} didn't take its sign-in`, [{ label: "Reason", value: reason(error) }]);
   }
 
@@ -692,6 +712,7 @@ export async function configure(ctx: HookContext) {
   ]);
   // Noted before anything else, so a run that stops early still leaves it
   if (ctx.keptApps?.includes(ctx.resourceId)) leaveNote(config, "kept");
+  await freeBeforeReach(ctx, config);
   const api = await reach(ctx, app, config);
   await ctx.emitCheckpoint("start");
   await ensureSignIn(ctx, app, config, api);
