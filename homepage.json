@@ -58,12 +58,26 @@
     {
       "id": "detect-apps",
       "title": "Detect installed apps",
-      "description": "Scans for other apps installed on this server and adds each one it finds as a tile on the dashboard. Safe to re-run any time - it only touches its own marked block in services.yaml.",
+      "description": "Scans for other apps installed on this server and adds each one it finds as a tile on the dashboard, laid out as rows of category panels. Safe to re-run any time - it only touches its own marked blocks in services.yaml and settings.yaml.",
       "kind": "custom",
       "surfaces": ["card"],
       "rerun": "converge",
       "script": "homepage/detect_apps.ts",
-      "entrypoint": "run"
+      "entrypoint": "run",
+      "inputs": [
+        {
+          "type": "question",
+          "id": "max_columns",
+          "question": {
+            "question": "Max tiles per row",
+            "description": "How many app tiles sit side by side in each category row before wrapping to a new line, at most. A category with too few tiles to fill a row evenly uses fewer columns instead of leaving one tile alone on its own line.",
+            "type": "number",
+            "key": "max_columns",
+            "required": false,
+            "default": 4
+          }
+        }
+      ]
     }
   ]
 }

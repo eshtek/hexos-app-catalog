@@ -441,9 +441,47 @@ const WIDGETS: Record<string, WidgetSpec> = {
   watchtower: { type: "watchtower", lines: ["key: your-metrics-token"] },
 };
 
-const GROUP_NAME_PREFIX = "Detected by HexOS";
+/** Used when the "max_columns" input is missing or not a usable number. */
+const DEFAULT_MAX_COLUMNS = 4;
+
 const START_MARKER = '# --- Added by HexOS\'s "Detect installed apps" action - edits between here and the end marker are overwritten each run ---';
 const END_MARKER = "# --- end HexOS detected apps ---";
+
+/** Replaces everything between the markers if present, or appends a new marked block if not. */
+function spliceBlock(existing: string, block: string): string {
+  const startIdx = existing.indexOf(START_MARKER);
+  const endIdx = existing.indexOf(END_MARKER);
+  if (startIdx !== -1 && endIdx !== -1) {
+    const before = existing.slice(0, startIdx);
+    const after = existing.slice(endIdx + END_MARKER.length).replace(/^\n/, "");
+    return `${before}${block}${after}`;
+  }
+  const prefix = existing.length > 0 && !existing.endsWith("\n") ? `${existing}\n` : existing;
+  return `${prefix}${block}`;
+}
+
+/**
+ * A fixed-column CSS grid (which is all Homepage's "columns" setting controls) just wraps
+ * sequentially - 5 items at a max of 4 become a row of 4 then a lonely row of 1. Dropping to the
+ * largest column count that still fits the category into the same number of rows avoids that: 5
+ * at a max of 4 becomes 3 columns (3 + 2) instead. Can't always avoid a lonely last row (a
+ * category of 13 has no divisor of itself at or under most maxes), but it covers the common case.
+ */
+function balancedColumns(itemCount: number, max: number): number {
+  if (itemCount <= max) return itemCount;
+  const rows = Math.ceil(itemCount / max);
+  return Math.ceil(itemCount / rows);
+}
+
+/** The same content with our own marked block (if any) taken back out, leaving only the owner's own. */
+function withoutMarkedBlock(existing: string): string {
+  const startIdx = existing.indexOf(START_MARKER);
+  const endIdx = existing.indexOf(END_MARKER);
+  if (startIdx === -1 || endIdx === -1) return existing;
+  const before = existing.slice(0, startIdx);
+  const after = existing.slice(endIdx + END_MARKER.length).replace(/^\n/, "");
+  return `${before}${after}`;
+}
 
 function configMount(mounts: ContextMount[]): ContextMount | undefined {
   return mounts.find((m) => m.containerPath === "/app/config") ?? mounts.find((m) => m.hostPath.endsWith("/homepage/config"));
@@ -519,11 +557,12 @@ export async function run(ctx: HookContext) {
     list.push(app);
     byCategory.set(category, list);
   }
+  const categories = [...byCategory.keys()].sort((a, b) => a.localeCompare(b));
 
-  const groups = [...byCategory.entries()]
-    .sort(([a], [b]) => a.localeCompare(b))
-    .map(([category, apps]) => {
-      const services = apps
+  const groups = categories
+    .map((category) => {
+      const services = byCategory
+        .get(category)!
         .map((app) => {
           const monitor = NON_HTTP.has(app.id) ? "" : `\n        siteMonitor: ${quote(app.url)}`;
           const widget = widgetLines(app, authToken);
@@ -531,7 +570,7 @@ export async function run(ctx: HookContext) {
           return `    - ${quote(app.name)}:\n        href: ${quote(app.url)}\n        icon: ${quote(iconFor(app.id))}\n        description: ${description}${monitor}${widget}\n`;
         })
         .join("");
-      return `- ${quote(`${GROUP_NAME_PREFIX} - ${category}`)}:\n${services}`;
+      return `- ${quote(category)}:\n${services}`;
     })
     .join("");
 
@@ -539,21 +578,33 @@ export async function run(ctx: HookContext) {
 
   const path = `${config.localPath}/services.yaml`;
   const existing = existsSync(path) ? readFileSync(path, "utf-8") : "";
-  const startIdx = existing.indexOf(START_MARKER);
-  const endIdx = existing.indexOf(END_MARKER);
-
-  let updated: string;
-  if (startIdx !== -1 && endIdx !== -1) {
-    const before = existing.slice(0, startIdx);
-    const after = existing.slice(endIdx + END_MARKER.length).replace(/^\n/, "");
-    updated = `${before}${block}${after}`;
-  } else {
-    const prefix = existing.length > 0 && !existing.endsWith("\n") ? `${existing}\n` : existing;
-    updated = `${prefix}${block}`;
-  }
+  const updated = spliceBlock(existing, block);
 
   mkdirSync(config.localPath, { recursive: true });
   writeFileSync(path, updated, { mode: 0o640 });
+
+  // Lays each category out as a row of cards rather than Homepage's default square panel, with
+  // "columns" (from the max_columns input) capping how many sit side by side before wrapping - the
+  // exact pairing gethomepage.dev's own docs show (layout: <group>: style: row, columns: N). This
+  // needs its own top-level "layout" key, so if the owner already has one of their own (for other
+  // groups, tabs, icons...) this backs off entirely rather than risk a second "layout" key, which
+  // YAML doesn't allow two of in one mapping.
+  const rawColumns = ctx.getInput<number | string | undefined>("max_columns");
+  const parsedColumns = typeof rawColumns === "string" ? Number(rawColumns) : rawColumns;
+  const maxColumns = typeof parsedColumns === "number" && Number.isFinite(parsedColumns) && parsedColumns >= 1 ? Math.floor(parsedColumns) : DEFAULT_MAX_COLUMNS;
+
+  const settingsPath = `${config.localPath}/settings.yaml`;
+  const existingSettings = existsSync(settingsPath) ? readFileSync(settingsPath, "utf-8") : "";
+  const ownSettings = withoutMarkedBlock(existingSettings);
+  const updatedSettings = /^layout:/m.test(ownSettings)
+    ? ownSettings
+    : spliceBlock(
+        existingSettings,
+        `${START_MARKER}\nlayout:\n${categories
+          .map((c) => `  ${quote(c)}:\n    style: row\n    columns: ${balancedColumns(byCategory.get(c)!.length, maxColumns)}`)
+          .join("\n")}\n${END_MARKER}\n`,
+      );
+  if (updatedSettings !== existingSettings) writeFileSync(settingsPath, updatedSettings, { mode: 0o640 });
 
   const names = found.map((a) => a.name).join(", ");
   ctx.log(`Added ${found.length} detected app(s) to Homepage: ${names}`);

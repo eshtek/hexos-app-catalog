@@ -21,7 +21,7 @@ function tempDir(prefix: string) {
   return dir;
 }
 
-function ctxWith(dir: string, urls: Record<string, string>, authentikToken?: string) {
+function ctxWith(dir: string, urls: Record<string, string>, authentikToken?: string, inputs: Record<string, unknown> = {}) {
   const certsMount: ContextMount | undefined = authentikToken
     ? (() => {
         const certsDir = tempDir("authentik-certs-");
@@ -33,6 +33,7 @@ function ctxWith(dir: string, urls: Record<string, string>, authentikToken?: str
     mounts: [{ hostPath: "/mnt/tank/Applications/homepage/config", containerPath: "/app/config", localPath: dir }],
     getInstalledAppUrl: async (id: string) => urls[id] ?? null,
     getInstalledAppMounts: async () => (certsMount ? [certsMount] : []),
+    getInput: (id: string) => inputs[id],
     registerCheckpoints: async () => {},
     emitCheckpoint: async () => {},
     skipCheckpoint: async () => {},
@@ -47,13 +48,14 @@ const START = '# --- Added by HexOS\'s "Detect installed apps" action';
 const END = "# --- end HexOS detected apps ---";
 
 describe("Homepage's Detect installed apps action", () => {
-  test("apps are grouped by category", async () => {
+  test("apps are grouped by category, named plainly rather than marked as HexOS's own", async () => {
     const dir = tempDir("homepage-config-");
     await run(ctxWith(dir, { plex: "http://10.0.0.5:32400", sonarr: "http://10.0.0.5:8989", pihole: "http://10.0.0.5:8081" }));
     const content = readFileSync(`${dir}/services.yaml`, "utf-8");
-    expect(content).toContain("Detected by HexOS - Media");
-    expect(content).toContain("Detected by HexOS - Networking");
-    expect(content.indexOf('"Plex"')).toBeLessThan(content.indexOf("Detected by HexOS - Networking"));
+    expect(content).toContain('- "Media":');
+    expect(content).toContain('- "Networking":');
+    expect(content).not.toContain("Detected by HexOS -");
+    expect(content.indexOf('"Plex"')).toBeLessThan(content.indexOf('- "Networking":'));
   });
 
   test("each tile gets a real description of what the app does, not a generic placeholder", async () => {
@@ -122,5 +124,111 @@ describe("Homepage's Detect installed apps action", () => {
     await run(ctxWith(dir, {}));
     const { existsSync } = await import("node:fs");
     expect(existsSync(`${dir}/services.yaml`)).toBe(false);
+    expect(existsSync(`${dir}/settings.yaml`)).toBe(false);
+  });
+
+  test("lays a category that fills the default max of 4 evenly out as a row of 4", async () => {
+    const dir = tempDir("homepage-config-");
+    // Networking has exactly 4 candidates, so it fills the default max with no rebalancing needed.
+    await run(
+      ctxWith(dir, {
+        "adguard-home": "http://10.0.0.5:3000",
+        "nginx-proxy-manager": "http://10.0.0.5:81",
+        pihole: "http://10.0.0.5:8081",
+        "unifi-protect-backup": "http://10.0.0.5:8082",
+      }),
+    );
+    const settings = readFileSync(`${dir}/settings.yaml`, "utf-8");
+    expect(settings).toContain("layout:");
+    expect(settings).toContain('"Networking":');
+    expect(settings).toContain("style: row");
+    expect(settings).toContain("columns: 4");
+
+    // re-running keeps exactly one of our own lines, not a second copy
+    await run(ctxWith(dir, { pihole: "http://10.0.0.5:8081" }));
+    const again = readFileSync(`${dir}/settings.yaml`, "utf-8");
+    expect(again.split("layout:").length - 1).toBe(1);
+  });
+
+  test("drops below the max rather than leave one tile alone on its own row", async () => {
+    const dir = tempDir("homepage-config-");
+    // 5 Media apps at the default max of 4 would otherwise wrap to a lonely row of 1.
+    await run(
+      ctxWith(dir, {
+        plex: "http://10.0.0.5:32400",
+        sonarr: "http://10.0.0.5:8989",
+        radarr: "http://10.0.0.5:7878",
+        bazarr: "http://10.0.0.5:6767",
+        lidarr: "http://10.0.0.5:8686",
+      }),
+    );
+    const settings = readFileSync(`${dir}/settings.yaml`, "utf-8");
+    const mediaBlock = settings.slice(settings.indexOf('"Media":'));
+    expect(mediaBlock).toContain("columns: 3");
+  });
+
+  test("uses the max_columns input as the ceiling that balancing works within", async () => {
+    const dir = tempDir("homepage-config-");
+    // Networking's 4 candidates would fill a max of 4, but a max of 3 rebalances them to 2 + 2
+    // rather than a lonely 3 + 1.
+    await run(
+      ctxWith(
+        dir,
+        {
+          "adguard-home": "http://10.0.0.5:3000",
+          "nginx-proxy-manager": "http://10.0.0.5:81",
+          pihole: "http://10.0.0.5:8081",
+          "unifi-protect-backup": "http://10.0.0.5:8082",
+        },
+        undefined,
+        { max_columns: 3 },
+      ),
+    );
+    const settings = readFileSync(`${dir}/settings.yaml`, "utf-8");
+    expect(settings).toContain("columns: 2");
+    expect(settings).not.toContain("columns: 3");
+  });
+
+  test("falls back to the default max when max_columns isn't a usable number", async () => {
+    const dir = tempDir("homepage-config-");
+    await run(
+      ctxWith(
+        dir,
+        {
+          plex: "http://10.0.0.5:32400",
+          sonarr: "http://10.0.0.5:8989",
+          radarr: "http://10.0.0.5:7878",
+          bazarr: "http://10.0.0.5:6767",
+          lidarr: "http://10.0.0.5:8686",
+        },
+        undefined,
+        { max_columns: "not-a-number" },
+      ),
+    );
+    const settings = readFileSync(`${dir}/settings.yaml`, "utf-8");
+    // Same 5-app Media category as the balancing test above: falls back to a max of 4, then
+    // balances down to 3 - so seeing 3 here confirms the fallback landed on 4, not some other value.
+    const mediaBlock = settings.slice(settings.indexOf('"Media":'));
+    expect(mediaBlock).toContain("columns: 3");
+  });
+
+  test("leaves the owner's own layout key alone, and doesn't add a second one", async () => {
+    const dir = tempDir("homepage-config-");
+    writeFileSync(`${dir}/settings.yaml`, "theme: dark\nlayout:\n  Custom:\n    style: row\n");
+
+    await run(ctxWith(dir, { plex: "http://10.0.0.5:32400" }));
+    const settings = readFileSync(`${dir}/settings.yaml`, "utf-8");
+    expect(settings).toBe("theme: dark\nlayout:\n  Custom:\n    style: row\n");
+  });
+
+  test("cleans up its own stale layout block once the owner adds their own", async () => {
+    const dir = tempDir("homepage-config-");
+    await run(ctxWith(dir, { plex: "http://10.0.0.5:32400" }));
+    const existing = readFileSync(`${dir}/settings.yaml`, "utf-8");
+    writeFileSync(`${dir}/settings.yaml`, `theme: dark\n${existing}layout:\n  Custom:\n    style: row\n`);
+
+    await run(ctxWith(dir, { plex: "http://10.0.0.5:32400" }));
+    const settings = readFileSync(`${dir}/settings.yaml`, "utf-8");
+    expect(settings).toBe("theme: dark\nlayout:\n  Custom:\n    style: row\n");
   });
 });
