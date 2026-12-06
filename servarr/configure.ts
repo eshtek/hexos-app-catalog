@@ -12,7 +12,7 @@ import type { ContextMount, HookContext, HookInputDeclaration } from "../_lib/ho
  * an app that has another (an app the owner already had, which a collection brings in), and adds
  * the library HexOS mounts as the app's root folder. With no sign-in from the owner (a deck from
  * before they chose one) the app gets admin/admin, kept beside its settings so a later check knows
- * it's HexOS's. Read at Radarr 6.4.4, Sonarr 5.0.0, Lidarr 3.1.6, Chaptarr 0.9.965 and Prowlarr
+ * it's HexOS's. Read at Radarr 6.4.4, Sonarr 5.0.0, Lidarr 3.1.6, Chaptarr 0.9.1000 and Prowlarr
  * 2.6.5, the versions TrueNAS pins.
  *
  * Radarr and Sonarr start with renaming off, so an import keeps its release's file name and only
@@ -87,15 +87,13 @@ const SONARR_NAMING: Naming = {
   },
 };
 
-const APPS: Record<string, { name: string; api: string; libraries?: Library[]; noAllowedHosts?: boolean; naming?: Naming }> = {
+const APPS: Record<string, { name: string; api: string; libraries?: Library[]; naming?: Naming }> = {
   radarr: { name: "Radarr", api: "v3", libraries: [{ path: "/movies", name: "Movies" }], naming: RADARR_NAMING },
   sonarr: { name: "Sonarr", api: "v3", libraries: [{ path: "/shows", name: "Shows" }], naming: SONARR_NAMING },
   lidarr: { name: "Lidarr", api: "v1", libraries: [{ path: "/music", name: "Music" }] },
   chaptarr: {
     name: "Chaptarr",
     api: "v1",
-    // Chaptarr takes "Disabled for Local Addresses" without a list, and keeps none in its file
-    noAllowedHosts: true,
     libraries: [
       { path: "/books", name: "Books", format: "ebook" },
       { path: "/audiobooks", name: "Audiobooks", format: "audiobook" },
@@ -346,7 +344,7 @@ async function setSignIn(
   const required = kept && host.authenticationRequired ? host.authenticationRequired : "disabledForLocalAddresses";
   const allowedHosts = host.allowedHosts ?? "";
   const standIn =
-    !app.noAllowedHosts && required === "disabledForLocalAddresses" && allowedHosts.trim() === "" ? new URL(api.base).hostname : undefined;
+    required === "disabledForLocalAddresses" && allowedHosts.trim() === "" ? new URL(api.base).hostname : undefined;
   try {
     await call(api, "/config/host", {
       method: "PUT",
@@ -368,8 +366,11 @@ async function setSignIn(
     const configPath = `${config.localPath}/config.xml`;
     const xml = readText(configPath) ?? "";
     const named = `<AllowedHosts>${standIn}</AllowedHosts>`;
-    if (!xml.includes(named)) ctx.fail(`HexOS couldn't find the Allowed Hosts it set in ${app.name}'s settings file`);
-    writeFileSync(configPath, xml.replace(named, "<AllowedHosts></AllowedHosts>"));
+    // Chaptarr before 0.9.999 keeps no list in its file, so there it has none to put back
+    if (xml.includes("<AllowedHosts")) {
+      if (!xml.includes(named)) ctx.fail(`HexOS couldn't find the Allowed Hosts it set in ${app.name}'s settings file`);
+      writeFileSync(configPath, xml.replace(named, "<AllowedHosts></AllowedHosts>"));
+    }
   }
   // A new sign-in method, and the Allowed Hosts put back in the file, take hold at the next start
   if (standIn || method !== host.authenticationMethod || required !== host.authenticationRequired) {
