@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { HookContext } from "./hook_context";
@@ -25,7 +25,7 @@ beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), "servarr-sign-in-"));
 });
 
-function fakeChaptarr(version: "0.9.965" | "0.9.1000") {
+function fakeChaptarr(version: "0.9.965" | "0.9.1000", options: { fileGoneAfterSave?: boolean } = {}) {
   const keepsList = version !== "0.9.965";
   const config = join(root, "chaptarr", "config");
   mkdirSync(config, { recursive: true });
@@ -37,6 +37,7 @@ function fakeChaptarr(version: "0.9.965" | "0.9.1000") {
   const fromFile = () => readFileSync(configPath, "utf-8").match(/<AllowedHosts>([^<]*)<\/AllowedHosts>/)?.[1] ?? "";
   const host = { authenticationMethod: "forms", authenticationRequired: "disabledForLocalAddresses", allowedHosts: "", username: "", password: "" };
   let starts = 1;
+  let restarts = 0;
   const puts: Array<Record<string, unknown>> = [];
   const checkpoints: Array<{ id: string; message?: string; skipped?: boolean }> = [];
 
@@ -48,6 +49,7 @@ function fakeChaptarr(version: "0.9.965" | "0.9.1000") {
     if (path === "/system/status") return Response.json({ startTime: `start-${starts}` });
     if (path === "/system/restart" && method === "POST") {
       starts++;
+      restarts++;
       host.allowedHosts = fromFile();
       return Response.json({});
     }
@@ -71,6 +73,7 @@ function fakeChaptarr(version: "0.9.965" | "0.9.1000") {
       if (keepsList) {
         writeFileSync(configPath, readFileSync(configPath, "utf-8").replace(/<AllowedHosts>[^<]*<\/AllowedHosts>/, `<AllowedHosts>${body.allowedHosts}</AllowedHosts>`));
       }
+      if (options.fileGoneAfterSave) rmSync(configPath);
       return Response.json(host, { status: 202 });
     }
     if (path === "/login" && method === "POST") {
@@ -107,7 +110,7 @@ function fakeChaptarr(version: "0.9.965" | "0.9.1000") {
       throw new Error([message, ...(context ?? []).map((each) => `${each.label}: ${each.value}`)].join(" | "));
     },
   } as unknown as HookContext;
-  return { ctx, host, puts, file: () => readFileSync(configPath, "utf-8"), signInStep: () => checkpoints.find((each) => each.id === "signIn") };
+  return { ctx, host, puts, restarts: () => restarts, file: () => readFileSync(configPath, "utf-8"), signInStep: () => checkpoints.find((each) => each.id === "signIn") };
 }
 
 test("a fresh Chaptarr 0.9.1000 takes the chosen sign-in, with its Allowed Hosts left empty in its file", async () => {
@@ -128,4 +131,10 @@ test("a fresh Chaptarr 0.9.965, which keeps no Allowed Hosts in its file, still 
   expect(run.host.allowedHosts).toBe("");
   expect(run.host.username).toBe("owner");
   expect(run.signInStep()).toEqual({ id: "signIn", message: "Chaptarr uses the sign-in you chose" });
+});
+
+test("a Chaptarr whose settings file can't be read after the save fails before it restarts, never taken for 0.9.965", async () => {
+  const run = fakeChaptarr("0.9.1000", { fileGoneAfterSave: true });
+  await expect(configure(run.ctx)).rejects.toThrow("HexOS couldn't read Chaptarr's settings file to put its Allowed Hosts back. Run this again.");
+  expect(run.restarts()).toBe(0);
 });

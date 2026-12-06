@@ -87,13 +87,24 @@ const SONARR_NAMING: Naming = {
   },
 };
 
-const APPS: Record<string, { name: string; api: string; libraries?: Library[]; naming?: Naming }> = {
+interface App {
+  name: string;
+  api: string;
+  libraries?: Library[];
+  naming?: Naming;
+  /** An older version of the app kept no Allowed Hosts in its file. */
+  hostsOnceUnkept?: boolean;
+}
+
+const APPS: Record<string, App> = {
   radarr: { name: "Radarr", api: "v3", libraries: [{ path: "/movies", name: "Movies" }], naming: RADARR_NAMING },
   sonarr: { name: "Sonarr", api: "v3", libraries: [{ path: "/shows", name: "Shows" }], naming: SONARR_NAMING },
   lidarr: { name: "Lidarr", api: "v1", libraries: [{ path: "/music", name: "Music" }] },
   chaptarr: {
     name: "Chaptarr",
     api: "v1",
+    // Before 0.9.999 it took "Disabled for Local Addresses" without a list, and kept none in its file
+    hostsOnceUnkept: true,
     libraries: [
       { path: "/books", name: "Books", format: "ebook" },
       { path: "/audiobooks", name: "Audiobooks", format: "audiobook" },
@@ -364,10 +375,11 @@ async function setSignIn(
 
   if (standIn) {
     const configPath = `${config.localPath}/config.xml`;
-    const xml = readText(configPath) ?? "";
+    const xml = readText(configPath);
     const named = `<AllowedHosts>${standIn}</AllowedHosts>`;
-    // Chaptarr before 0.9.999 keeps no list in its file, so there it has none to put back
-    if (xml.includes("<AllowedHosts")) {
+    if (xml === undefined) ctx.fail(`HexOS couldn't read ${app.name}'s settings file to put its Allowed Hosts back. Run this again.`);
+    const keepsNone = app.hostsOnceUnkept && !xml.includes("<AllowedHosts");
+    if (!keepsNone) {
       if (!xml.includes(named)) ctx.fail(`HexOS couldn't find the Allowed Hosts it set in ${app.name}'s settings file`);
       writeFileSync(configPath, xml.replace(named, "<AllowedHosts></AllowedHosts>"));
     }
