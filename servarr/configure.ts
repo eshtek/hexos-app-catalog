@@ -12,7 +12,7 @@ import type { ContextMount, HookContext, HookInputDeclaration } from "../_lib/ho
  * an app that has another (an app the owner already had, which a collection brings in), and adds
  * the library HexOS mounts as the app's root folder. With no sign-in from the owner (a deck from
  * before they chose one) the app gets admin/admin, kept beside its settings so a later check knows
- * it's HexOS's. Read at Radarr 6.4.4, Sonarr 5.0.0, Lidarr 3.1.6, Chaptarr 0.9.965 and Prowlarr
+ * it's HexOS's. Read at Radarr 6.4.4, Sonarr 5.0.0, Lidarr 3.1.6, Chaptarr 0.9.1000 and Prowlarr
  * 2.6.5, the versions TrueNAS pins.
  *
  * Radarr and Sonarr start with renaming off, so an import keeps its release's file name and only
@@ -87,15 +87,24 @@ const SONARR_NAMING: Naming = {
   },
 };
 
-const APPS: Record<string, { name: string; api: string; libraries?: Library[]; noAllowedHosts?: boolean; naming?: Naming }> = {
+interface App {
+  name: string;
+  api: string;
+  libraries?: Library[];
+  naming?: Naming;
+  /** An older version of the app kept no Allowed Hosts in its file. */
+  hostsOnceUnkept?: boolean;
+}
+
+const APPS: Record<string, App> = {
   radarr: { name: "Radarr", api: "v3", libraries: [{ path: "/movies", name: "Movies" }], naming: RADARR_NAMING },
   sonarr: { name: "Sonarr", api: "v3", libraries: [{ path: "/shows", name: "Shows" }], naming: SONARR_NAMING },
   lidarr: { name: "Lidarr", api: "v1", libraries: [{ path: "/music", name: "Music" }] },
   chaptarr: {
     name: "Chaptarr",
     api: "v1",
-    // Chaptarr takes "Disabled for Local Addresses" without a list, and keeps none in its file
-    noAllowedHosts: true,
+    // Before 0.9.999 it took "Disabled for Local Addresses" without a list, and kept none in its file
+    hostsOnceUnkept: true,
     libraries: [
       { path: "/books", name: "Books", format: "ebook" },
       { path: "/audiobooks", name: "Audiobooks", format: "audiobook" },
@@ -326,12 +335,97 @@ async function signsIn(base: string, signIn: SignIn): Promise<boolean> {
   return response?.status === 302 && !location.includes("loginFailed");
 }
 
+const standInPath = (config: ContextMount) => `${config.localPath}/hexos/allowed-hosts.json`;
+
+/** The box address a run put in Allowed Hosts and hasn't yet taken back out, if one is pending. */
+function pendingStandIn(config: ContextMount): string | undefined {
+  try {
+    const note = JSON.parse(readText(standInPath(config)) ?? "") as { standIn?: unknown };
+    return typeof note.standIn === "string" && note.standIn ? note.standIn : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function noteStandIn(config: ContextMount, standIn: string) {
+  mkdirSync(`${config.localPath}/hexos`, { recursive: true, mode: 0o700 });
+  writeFileSync(standInPath(config), JSON.stringify({ standIn, at: new Date().toISOString() }), { mode: 0o600 });
+}
+
+const forgetStandIn = (config: ContextMount) => rmSync(standInPath(config), { force: true });
+
+/** The empty Allowed Hosts back in the file, where the app's own save left the stand-in. */
+function putBackHosts(ctx: HookContext, app: (typeof APPS)[string], config: ContextMount, standIn: string) {
+  const configPath = `${config.localPath}/config.xml`;
+  const xml = readText(configPath);
+  const named = `<AllowedHosts>${standIn}</AllowedHosts>`;
+  if (xml === undefined) ctx.fail(`HexOS couldn't read ${app.name}'s settings file to put its Allowed Hosts back. Run this again.`);
+  const keepsNone = app.hostsOnceUnkept && !xml.includes("<AllowedHosts");
+  if (!keepsNone) {
+    if (!xml.includes(named)) ctx.fail(`HexOS couldn't find the Allowed Hosts it set in ${app.name}'s settings file`);
+    writeFileSync(configPath, xml.replace(named, "<AllowedHosts></AllowedHosts>"));
+  }
+}
+
+/**
+ * With the server on a new address since the stopped run, the old one left in Allowed Hosts can keep
+ * HexOS from reaching the app at all, so the file gets the empty list back and the app restarts first.
+ */
+async function freeBeforeReach(ctx: HookContext, config: ContextMount) {
+  const standIn = pendingStandIn(config);
+  if (!standIn || standIn === new URL(ctx.baseUrl).hostname) return;
+  const configPath = `${config.localPath}/config.xml`;
+  const xml = readText(configPath);
+  const named = `<AllowedHosts>${standIn}</AllowedHosts>`;
+  if (xml === undefined || !(xml.includes(named) || /<AllowedHosts\s*(\/>|><\/AllowedHosts>)/.test(xml))) return;
+  if (xml.includes(named)) writeFileSync(configPath, xml.replace(named, "<AllowedHosts></AllowedHosts>"));
+  if (typeof ctx.restartApp === "function") await ctx.restartApp();
+}
+
+async function restart(ctx: HookContext, app: (typeof APPS)[string], api: Api) {
+  const before = await startedAt(api);
+  await call(api, "/system/restart", { method: "POST" }).catch(() => undefined);
+  let restarted = false;
+  for (let attempt = 0; attempt < 40 && !restarted; attempt++) {
+    await ctx.sleep(3_000);
+    const at = await startedAt(api);
+    restarted = at !== undefined && at !== before;
+  }
+  if (!restarted) ctx.fail(`${app.name} didn't come back after HexOS restarted it. Try again once it's running.`);
+}
+
+/**
+ * A run that stopped between the stand-in's save and the restart that takes it back out left the box's
+ * address in Allowed Hosts, which the note it wrote first records. It comes out here, before the sign-in is
+ * found working and left alone, unless the owner has set another list since.
+ */
+async function reconcileStandIn(ctx: HookContext, app: (typeof APPS)[string], config: ContextMount, api: Api, host: HostConfig) {
+  const standIn = pendingStandIn(config);
+  if (!standIn) return host;
+  if ((host.allowedHosts ?? "").trim() !== standIn) {
+    forgetStandIn(config);
+    return host;
+  }
+  // A run that stopped after the file was put back only owes the restart
+  const xml = readText(`${config.localPath}/config.xml`);
+  if (xml === undefined || xml.includes(`<AllowedHosts>${standIn}</AllowedHosts>`)) putBackHosts(ctx, app, config, standIn);
+  await restart(ctx, app, api);
+  const now = await call<HostConfig>(api, "/config/host");
+  if ((now.allowedHosts ?? "").trim() === standIn) {
+    ctx.fail(`HexOS couldn't take your server's address back out of ${app.name}'s Allowed Hosts. Run this again.`);
+  }
+  forgetStandIn(config);
+  ctx.log(`HexOS took your server's address back out of ${app.name}'s Allowed Hosts`);
+  return now;
+}
+
 /**
  * Gives the app a sign-in through its own settings, keeping how the owner had it ask for one when
  * they had it ask at all. The app takes "Disabled for Local Addresses" only with Allowed Hosts
  * filled in, and a list pinned to the box's address would shut the app off for good if that
  * address changes. So when the list is empty, the box's address stands in for this one save, the
- * file gets the empty list back, and the app restarts to read it, as a fresh install has it.
+ * file gets the empty list back, and the app restarts to read it, as a fresh install has it. A note
+ * left before the save lets a later run finish that if this one stops partway.
  */
 async function setSignIn(
   ctx: HookContext,
@@ -346,7 +440,8 @@ async function setSignIn(
   const required = kept && host.authenticationRequired ? host.authenticationRequired : "disabledForLocalAddresses";
   const allowedHosts = host.allowedHosts ?? "";
   const standIn =
-    !app.noAllowedHosts && required === "disabledForLocalAddresses" && allowedHosts.trim() === "" ? new URL(api.base).hostname : undefined;
+    required === "disabledForLocalAddresses" && allowedHosts.trim() === "" ? new URL(api.base).hostname : undefined;
+  if (standIn) noteStandIn(config, standIn);
   try {
     await call(api, "/config/host", {
       method: "PUT",
@@ -361,30 +456,22 @@ async function setSignIn(
       }),
     });
   } catch (error) {
+    // A save the app turned down leaves nothing to take back out; one that timed out may have landed
+    if (standIn) {
+      const after = await call<HostConfig>(api, "/config/host").catch(() => undefined);
+      if (after && (after.allowedHosts ?? "").trim() !== standIn) forgetStandIn(config);
+    }
     ctx.fail(`${app.name} didn't take its sign-in`, [{ label: "Reason", value: reason(error) }]);
   }
 
-  if (standIn) {
-    const configPath = `${config.localPath}/config.xml`;
-    const xml = readText(configPath) ?? "";
-    const named = `<AllowedHosts>${standIn}</AllowedHosts>`;
-    if (!xml.includes(named)) ctx.fail(`HexOS couldn't find the Allowed Hosts it set in ${app.name}'s settings file`);
-    writeFileSync(configPath, xml.replace(named, "<AllowedHosts></AllowedHosts>"));
-  }
+  if (standIn) putBackHosts(ctx, app, config, standIn);
   // A new sign-in method, and the Allowed Hosts put back in the file, take hold at the next start
   if (standIn || method !== host.authenticationMethod || required !== host.authenticationRequired) {
-    const before = await startedAt(api);
-    await call(api, "/system/restart", { method: "POST" }).catch(() => undefined);
-    let restarted = false;
-    for (let attempt = 0; attempt < 40 && !restarted; attempt++) {
-      await ctx.sleep(3_000);
-      const at = await startedAt(api);
-      restarted = at !== undefined && at !== before;
-    }
-    if (!restarted) ctx.fail(`${app.name} didn't come back after HexOS restarted it. Try again once it's running.`);
+    await restart(ctx, app, api);
   }
 
   const now = await call<HostConfig>(api, "/config/host");
+  if (standIn && (now.allowedHosts ?? "") === allowedHosts) forgetStandIn(config);
   let taken = false;
   for (let attempt = 0; attempt < 10 && !taken; attempt++) {
     taken = await signsIn(api.base, signIn);
@@ -402,7 +489,7 @@ async function setSignIn(
 }
 
 async function ensureSignIn(ctx: HookContext, app: (typeof APPS)[string], config: ContextMount, api: Api) {
-  const host = await call<HostConfig>(api, "/config/host");
+  const host = await reconcileStandIn(ctx, app, config, api, await call<HostConfig>(api, "/config/host"));
   const signedInAtHome = async () => {
     // Asking for a sign-in at home is the owner's choice to make
     if (host.authenticationRequired === "disabledForLocalAddresses") await checkDoor(ctx, app);
@@ -625,6 +712,7 @@ export async function configure(ctx: HookContext) {
   ]);
   // Noted before anything else, so a run that stops early still leaves it
   if (ctx.keptApps?.includes(ctx.resourceId)) leaveNote(config, "kept");
+  await freeBeforeReach(ctx, config);
   const api = await reach(ctx, app, config);
   await ctx.emitCheckpoint("start");
   await ensureSignIn(ctx, app, config, api);
