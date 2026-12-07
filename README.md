@@ -113,6 +113,7 @@ Install scripts are JSON configurations that automate app deployment on HexOS â€
 | [Uptime Kuma](uptime-kuma.json) | Self-hosted uptime monitoring |
 | [Valheim](valheim.json) | Viking survival game server, joined with a crossplay join code |
 | [V Rising](v-rising.json) | Vampire survival game server |
+| [Vane](vane.json) | AI search that answers questions from the web and cites its sources |
 | [Vaultwarden](vaultwarden.json) | Bitwarden-compatible password manager |
 | [Warracker](warracker.json) | warranty tracker |
 | [Wiki.js](wiki-js.json) | Open source Wiki software |
