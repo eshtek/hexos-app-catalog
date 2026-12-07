@@ -99,11 +99,11 @@
       "group": 0
     },
     "entrypoint": [
-      "bash",
+      "sh",
       "-c"
     ],
     "command": [
-      "usermod -o -u 568 user && groupmod -o -g 568 cod4 && chown -R user:cod4 /home/user && exec setpriv --reuid=user --regid=cod4 --init-groups env HOME=/home/user /home/user/cod4/entrypoint '+set dedicated 2' '+set sv_maxclients 24' '+exec server.cfg' '+set rcon_password $RANDOM_STRING(24)' '+map_rotate'"
+      "sed -i 's/^user:x:1000:/user:x:568:/' /etc/passwd && chown -R user /home/user && exec su user -s /bin/sh -c 'exec /home/user/cod4/entrypoint \"+set dedicated 2+set sv_maxclients 24+exec server.cfg+set rcon_password $RANDOM_STRING(24)+map_rotate\"'"
     ],
     "envs": [
       {
