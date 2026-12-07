@@ -204,7 +204,7 @@
       },
       {
         "type": "host_path",
-        "mount_path": "/home/steam/.local",
+        "mount_path": "/home/steam/.local/share/7DaysToDie",
         "host_path_config": {
           "path": "$LOCATION(ApplicationsPerformance)/seven-days-to-die/data"
         }
