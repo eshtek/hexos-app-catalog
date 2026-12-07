@@ -71,6 +71,7 @@ Install scripts are JSON configurations that automate app deployment on HexOS â€
 | [Pi-hole](pihole.json) | Ad and tracker blocking DNS for the whole network |
 | [Planka](planka.json) | A Kanban tool for those who want their work visible and organized |
 | [Pelican](pelican.json) | Game server panel with Pelican Wings; its game servers use ports 27200 to 27219 |
+| [Penpot](penpot.json) | Design and prototyping tool for teams |
 | [PhotoStructure](photostructure.json) | Photo and video library organizer |
 | [Plex](plex.json) | Media server with Plex Pass support |
 | [Portracker](portracker.json) | Docker port tracking dashboard |
