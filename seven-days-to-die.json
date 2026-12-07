@@ -4,17 +4,17 @@
   "metadata": {
     "name": "7 Days to Die",
     "description": "An open-world survival game in a land overrun by the undead. Scavenge, craft, build a base and hold it through the blood moon horde that comes every seventh night, alone or with friends. The first start downloads the game, which takes a while.",
-    "icon": "7-days-to-die/icon.png",
+    "icon": "seven-days-to-die/icon.png",
     "version": "1.0.0",
     "categories": [
       "games"
     ],
     "screenshots": [
-      "7-days-to-die/screenshot-1.jpg",
-      "7-days-to-die/screenshot-2.jpg",
-      "7-days-to-die/screenshot-3.jpg",
-      "7-days-to-die/screenshot-4.jpg",
-      "7-days-to-die/screenshot-5.jpg"
+      "seven-days-to-die/screenshot-1.jpg",
+      "seven-days-to-die/screenshot-2.jpg",
+      "seven-days-to-die/screenshot-3.jpg",
+      "seven-days-to-die/screenshot-4.jpg",
+      "seven-days-to-die/screenshot-5.jpg"
     ],
     "keywords": [
       "7 days to die",
@@ -79,7 +79,7 @@
       "path": "$LOCATION(ApplicationsPerformance)"
     },
     {
-      "path": "$LOCATION(ApplicationsPerformance)/7-days-to-die/data",
+      "path": "$LOCATION(ApplicationsPerformance)/seven-days-to-die/data",
       "owner": {
         "user": "apps"
       },
@@ -88,7 +88,7 @@
       }
     },
     {
-      "path": "$LOCATION(ApplicationsPerformance)/7-days-to-die/server",
+      "path": "$LOCATION(ApplicationsPerformance)/seven-days-to-die/server",
       "owner": {
         "user": "apps"
       }
@@ -199,14 +199,14 @@
         "type": "host_path",
         "mount_path": "/7d2d",
         "host_path_config": {
-          "path": "$LOCATION(ApplicationsPerformance)/7-days-to-die/server"
+          "path": "$LOCATION(ApplicationsPerformance)/seven-days-to-die/server"
         }
       },
       {
         "type": "host_path",
         "mount_path": "/home/steam/.local",
         "host_path_config": {
-          "path": "$LOCATION(ApplicationsPerformance)/7-days-to-die/data"
+          "path": "$LOCATION(ApplicationsPerformance)/seven-days-to-die/data"
         }
       }
     ],

@@ -1075,6 +1075,9 @@ for (const file of files) {
   try {
     const parsed = JSON.parse(await Bun.file(file).text());
     if (isObject(parsed)) parsedScripts.set(file.replace(/\.json$/, ""), parsed);
+    // TrueNAS installs an app under its id, and takes only a name that starts with a letter
+    if (isObject(parsed) && parsed.custom === true && !/^[a-z]([-a-z0-9]*[a-z0-9])?$/.test(file.replace(/\.json$/, "")))
+      err(file, `"${file.replace(/\.json$/, "")}" isn't a name TrueNAS installs an app under: lower-case letters, numbers and hyphens, starting with a letter`);
   } catch { /* already reported as a parse error */ }
 }
 const linkedApps = new Set<string>();
