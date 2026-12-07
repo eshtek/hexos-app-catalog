@@ -12,8 +12,8 @@
     "sources": ["https://github.com/calagopus/panel", "https://github.com/calagopus/wings"]
   },
   "script": {
-    "version": "1.0.0",
-    "changeLog": "Calagopus Panel and its built-in Wings in one app"
+    "version": "1.0.1",
+    "changeLog": "Keeps Postgres's data in the folder the image names, and runs Postgres as the apps user that can write it"
   },
   "sign_in": {
     "username": true,
@@ -38,7 +38,7 @@
     },
     {
       "path": "$LOCATION(ApplicationsPerformance)/calagopus/postgres",
-      "owner": { "user": "netdata", "group": "docker" },
+      "owner": { "user": "apps" },
       "snapshot": { "id": "db" }
     },
     {
@@ -91,13 +91,13 @@
       "postgres": {
         "image": "postgres:18.1@sha256:1090bc3a8ccfb0b55f78a494d76f8d603434f7e4553543d6e807bc7bd6bbd17f",
         "restart": "unless-stopped",
+        "user": "568:568",
         "environment": {
           "POSTGRES_USER": "calagopus",
           "POSTGRES_PASSWORD": "$SECRET(db, 32)",
-          "POSTGRES_DB": "calagopus",
-          "PGDATA": "/data"
+          "POSTGRES_DB": "calagopus"
         },
-        "volumes": ["$LOCATION(ApplicationsPerformance)/calagopus/postgres:/data"],
+        "volumes": ["$LOCATION(ApplicationsPerformance)/calagopus/postgres:/var/lib/postgresql"],
         "healthcheck": {
           "test": ["CMD", "pg_isready", "-U", "calagopus", "-d", "calagopus"],
           "interval": "10s",

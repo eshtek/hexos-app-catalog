@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 
-import { GAME_PORTS, isIpv4, nestFolder, pointsAt, STARTER_EGGS, wingsBaseConfig } from "../calagopus/setup";
+import { demux, GAME_PORTS, isIpv4, nestFolder, pointsAt, STARTER_EGGS, wingsBaseConfig } from "../calagopus/setup";
 import { composeScriptProblems } from "./compose";
 
 // Calagopus as one app: its all-in-one container (the panel with Wings inside), Postgres and Valkey.
@@ -36,6 +36,17 @@ describe("Calagopus as one app", () => {
     expect(services.panel.environment.REDIS_URL).toContain("$SECRET(redis, 32)");
   });
 
+  test("Postgres keeps its data in the folder its image declares as a volume", () => {
+    // postgres:18 declares /var/lib/postgresql; a folder bound anywhere else leaves that one a Docker volume
+    expect(services.postgres.volumes).toEqual(["$LOCATION(ApplicationsPerformance)/calagopus/postgres:/var/lib/postgresql"]);
+    expect(services.postgres.environment.PGDATA).toBeUndefined();
+  });
+
+  test("Postgres runs as the apps user, which the folder's ACL lets in", () => {
+    // The postgres user (999) can't get past the root-owned folder to the data folder it makes inside
+    expect(services.postgres.user).toBe("568:568");
+  });
+
   test("images are pinned by digest", () => {
     for (const service of Object.values(services) as Array<{ image: string }>) expect(service.image).toMatch(/@sha256:[0-9a-f]{64}$/);
   });
@@ -59,6 +70,18 @@ describe("Calagopus setup", () => {
     expect(pointsAt(`system:\n  root_directory: '${path}'\n`, path)).toBe(true);
     expect(pointsAt("system:\n  root_directory: /var/lib/calagopus-wings\n", path)).toBe(false);
     expect(pointsAt(`system:\n  root_directory: ${path}/other\n`, path)).toBe(false);
+  });
+
+  test("reads stdout and stderr out of Docker's framed output for a command with no terminal", () => {
+    const frame = (stream: number, text: string) => {
+      const body = new TextEncoder().encode(text);
+      const header = new Uint8Array(8);
+      header[0] = stream;
+      new DataView(header.buffer).setUint32(4, body.length);
+      return [...header, ...body];
+    };
+    expect(demux(new Uint8Array([...frame(1, "1\n"), ...frame(2, "warning\n"), ...frame(1, "done")]))).toBe("1\nwarning\ndone");
+    expect(demux(new Uint8Array())).toBe("");
   });
 
   test("only an IPv4 address goes into SQL as the server's address", () => {

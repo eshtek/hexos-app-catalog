@@ -96,12 +96,32 @@ async function containerOf(app: string, service: string, any = false): Promise<s
   }
 }
 
+/**
+ * Docker's output for a command run without a terminal: frames of an 8-byte header (stream, three
+ * zero bytes, a big-endian length) and that many bytes, stdout and stderr interleaved.
+ */
+export function demux(bytes: Uint8Array): string {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const decoder = new TextDecoder();
+  let output = "";
+  let at = 0;
+  while (at + 8 <= bytes.length) {
+    const size = view.getUint32(at + 4);
+    output += decoder.decode(bytes.subarray(at + 8, at + 8 + size));
+    at += 8 + size;
+  }
+  return output;
+}
+
+// Commands run without a terminal: Docker's has no rows, so psql would page its answer and wait,
+// and the panel's console asks for anything optional it's run without, such as a first name
 async function exec(container: string, cmd: string[]): Promise<Exec> {
   try {
-    const created = await docker(`/containers/${container}/exec`, { Cmd: cmd, AttachStdout: true, AttachStderr: true, Tty: true });
+    const created = await docker(`/containers/${container}/exec`, { Cmd: cmd, AttachStdout: true, AttachStderr: true, Tty: false });
     if (!created.ok) return { ok: false, output: await created.text() };
     const { Id } = (await created.json()) as { Id: string };
-    const output = (await (await docker(`/exec/${Id}/start`, { Detach: false, Tty: true })).text()).replaceAll("\r", "");
+    const started = await docker(`/exec/${Id}/start`, { Detach: false, Tty: false });
+    const output = demux(new Uint8Array(await started.arrayBuffer())).replaceAll("\r", "");
     const { ExitCode } = (await (await docker(`/exec/${Id}/json`)).json()) as { ExitCode: number };
     return { ok: ExitCode === 0, output };
   } catch (error) {
@@ -114,7 +134,7 @@ const tail = (output: string) => output.trim().split("\n").slice(-3).join(" ").s
 
 /** Runs SQL in the database's container and reads back the first value of its answer. */
 async function sql(db: string, statement: string): Promise<Exec> {
-  const result = await exec(db, ["psql", "-U", DB_USER, "-d", DB_USER, "-v", "ON_ERROR_STOP=1", "-tAc", statement]);
+  const result = await exec(db, ["psql", "-U", DB_USER, "-d", DB_USER, "-P", "pager=off", "-v", "ON_ERROR_STOP=1", "-tAc", statement]);
   return { ok: result.ok, output: result.output.trim().split("\n")[0]?.trim() ?? "" };
 }
 
