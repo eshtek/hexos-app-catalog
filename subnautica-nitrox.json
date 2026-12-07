@@ -1,0 +1,135 @@
+{
+  "version": 6,
+  "custom": true,
+  "metadata": {
+    "name": "Subnautica (Nitrox)",
+    "description": "Subnautica with friends, through the Nitrox multiplayer mod. Explore an alien ocean, build bases and survive together. The server needs your own copy of the game: copy your Subnautica folder's contents (in Steam, right-click the game, then Manage, then Browse local files) into this app's subnautica folder, then start the server. Each player installs Nitrox from nitrox.rux.gg and joins with the server's address.",
+    "icon": "subnautica-nitrox/icon.png",
+    "version": "1.8.1",
+    "categories": [
+      "games"
+    ],
+    "screenshots": [
+      "subnautica-nitrox/screenshot-1.jpg",
+      "subnautica-nitrox/screenshot-2.jpg",
+      "subnautica-nitrox/screenshot-3.jpg",
+      "subnautica-nitrox/screenshot-4.jpg",
+      "subnautica-nitrox/screenshot-5.jpg"
+    ],
+    "keywords": [
+      "subnautica",
+      "nitrox",
+      "multiplayer mod",
+      "survival",
+      "ocean",
+      "co-op",
+      "game server",
+      "dedicated server",
+      "multiplayer",
+      "steam"
+    ],
+    "homepage": "https://nitrox.rux.gg/",
+    "sources": [
+      "https://github.com/Cuteminded/Nitrox-Server-Docker",
+      "https://github.com/SubnauticaNitrox/Nitrox"
+    ]
+  },
+  "script": {
+    "version": "1.0.0",
+    "changeLog": "Initial curation: a Nitrox server for Subnautica that players join on the server's own address"
+  },
+  "requirements": {
+    "locations": [
+      "ApplicationsPerformance"
+    ],
+    "specifications": [
+      "2CORE",
+      "4GBRAM",
+      "10GB"
+    ],
+    "permissions": [
+      "READ_WRITE_LOCATIONS"
+    ],
+    "ports": [
+      11000
+    ],
+    "game_port": 11000
+  },
+  "ensure_directories_exists": [
+    {
+      "path": "$LOCATION(ApplicationsPerformance)"
+    },
+    {
+      "path": "$LOCATION(ApplicationsPerformance)/subnautica-nitrox/data",
+      "owner": {
+        "user": "apps"
+      },
+      "snapshot": {
+        "id": "data"
+      }
+    },
+    {
+      "path": "$LOCATION(ApplicationsPerformance)/subnautica-nitrox/subnautica",
+      "owner": {
+        "user": "apps"
+      }
+    }
+  ],
+  "app_values": {
+    "image": {
+      "repository": "cuteminded/nitrox-server",
+      "tag": "latest@sha256:c869d6c21ff20f7ab88c4cea3112e050f8317ac94dd106a6c2d71c2fdcb09da3",
+      "pull_policy": "missing"
+    },
+    "restart_policy": "unless-stopped",
+    "tty": true,
+    "stdin": true,
+    "envs": [
+      {
+        "name": "NITROX_SAVE",
+        "value": "My World"
+      },
+      {
+        "name": "SUBNAUTICA_INSTALLATION_PATH",
+        "value": "/mnt/subnautica"
+      },
+      {
+        "name": "CONFIG_EDITOR",
+        "value": "false"
+      }
+    ],
+    "host_network": false,
+    "ports": [
+      {
+        "bind_mode": "published",
+        "port_number": "$PORT(11000)",
+        "container_port": 11000,
+        "protocol": "udp",
+        "host_ips": []
+      }
+    ],
+    "storage": [
+      {
+        "type": "host_path",
+        "mount_path": "/app/config/Nitrox",
+        "host_path_config": {
+          "path": "$LOCATION(ApplicationsPerformance)/subnautica-nitrox/data"
+        }
+      },
+      {
+        "type": "host_path",
+        "mount_path": "/mnt/subnautica",
+        "host_path_config": {
+          "path": "$LOCATION(ApplicationsPerformance)/subnautica-nitrox/subnautica"
+        }
+      }
+    ],
+    "resources": {
+      "enable_resource_limits": true,
+      "limits": {
+        "cpus": "$CPUS(50%, 2)",
+        "memory": "$MEMORY(25%, 4096)"
+      }
+    }
+  }
+}

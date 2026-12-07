@@ -1,0 +1,160 @@
+{
+  "version": 6,
+  "custom": true,
+  "metadata": {
+    "name": "Don't Starve Together",
+    "description": "The multiplayer wilderness survival game full of science and magic. Gather, craft and fight to stay alive with friends in a strange and unexplored world, above ground and in its caves. You need a server token from your Klei account: sign in at accounts.klei.com, open Games, then Don't Starve Together Servers, and add a new server.",
+    "icon": "dont-starve-together/icon.png",
+    "version": "1.0.0",
+    "categories": [
+      "games"
+    ],
+    "screenshots": [
+      "dont-starve-together/screenshot-1.jpg",
+      "dont-starve-together/screenshot-2.jpg",
+      "dont-starve-together/screenshot-3.jpg",
+      "dont-starve-together/screenshot-4.jpg",
+      "dont-starve-together/screenshot-5.jpg"
+    ],
+    "keywords": [
+      "don't starve together",
+      "dont starve",
+      "dst",
+      "klei",
+      "survival",
+      "co-op",
+      "game server",
+      "dedicated server",
+      "multiplayer",
+      "steam"
+    ],
+    "homepage": "https://www.klei.com/games/dont-starve-together",
+    "sources": [
+      "https://github.com/Jamesits/docker-dst-server"
+    ]
+  },
+  "script": {
+    "version": "1.0.0",
+    "changeLog": "Initial curation: a Don't Starve Together server with its caves, which players find in the game's server list or join on the server's own address"
+  },
+  "requirements": {
+    "locations": [
+      "ApplicationsPerformance"
+    ],
+    "specifications": [
+      "2CORE",
+      "4GBRAM",
+      "5GB"
+    ],
+    "permissions": [
+      "READ_WRITE_LOCATIONS"
+    ],
+    "ports": [
+      10999,
+      11000,
+      12346,
+      12347
+    ],
+    "game_port": 10999
+  },
+  "installation_questions": [
+    {
+      "question": "Klei server token",
+      "description": "From accounts.klei.com: Games, then Don't Starve Together Servers, then Add New Server.",
+      "type": "password",
+      "key": "cluster_token",
+      "required": true
+    }
+  ],
+  "ensure_directories_exists": [
+    {
+      "path": "$LOCATION(ApplicationsPerformance)"
+    },
+    {
+      "path": "$LOCATION(ApplicationsPerformance)/dont-starve-together/data",
+      "owner": {
+        "user": "apps"
+      },
+      "snapshot": {
+        "id": "data"
+      }
+    }
+  ],
+  "app_values": {
+    "image": {
+      "repository": "jamesits/dst-server",
+      "tag": "nightly@sha256:60bb461a1607487d58ad1c238ac2432d3262fd12298581fb77fc5f0077311ca8",
+      "pull_policy": "missing"
+    },
+    "restart_policy": "unless-stopped",
+    "run_as_custom_user": true,
+    "run_as": {
+      "user": 0,
+      "group": 0
+    },
+    "entrypoint": [
+      "bash",
+      "-c"
+    ],
+    "command": [
+      "usermod -o -u 568 dst && groupmod -o -g 568 dst && exec entrypoint.sh supervisord -c /etc/supervisor/supervisor.conf -n"
+    ],
+    "envs": [
+      {
+        "name": "DST_CLUSTER_TOKEN",
+        "value": "$QUESTION(cluster_token)"
+      },
+      {
+        "name": "DST_SERVER_ARCH",
+        "value": "amd64"
+      }
+    ],
+    "host_network": false,
+    "ports": [
+      {
+        "bind_mode": "published",
+        "port_number": "$PORT(10999)",
+        "container_port": 10999,
+        "protocol": "udp",
+        "host_ips": []
+      },
+      {
+        "bind_mode": "published",
+        "port_number": "$PORT(11000)",
+        "container_port": 11000,
+        "protocol": "udp",
+        "host_ips": []
+      },
+      {
+        "bind_mode": "published",
+        "port_number": "$PORT(12346)",
+        "container_port": 12346,
+        "protocol": "udp",
+        "host_ips": []
+      },
+      {
+        "bind_mode": "published",
+        "port_number": "$PORT(12347)",
+        "container_port": 12347,
+        "protocol": "udp",
+        "host_ips": []
+      }
+    ],
+    "storage": [
+      {
+        "type": "host_path",
+        "mount_path": "/data",
+        "host_path_config": {
+          "path": "$LOCATION(ApplicationsPerformance)/dont-starve-together/data"
+        }
+      }
+    ],
+    "resources": {
+      "enable_resource_limits": true,
+      "limits": {
+        "cpus": "$CPUS(50%, 2)",
+        "memory": "$MEMORY(25%, 2048)"
+      }
+    }
+  }
+}
