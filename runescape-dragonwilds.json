@@ -53,7 +53,8 @@
       7777,
       8888
     ],
-    "game_port": 7777
+    "game_port": 7777,
+    "instances": "many"
   },
   "installation_questions": [
     {
@@ -93,7 +94,7 @@
       "path": "$LOCATION(ApplicationsPerformance)"
     },
     {
-      "path": "$LOCATION(ApplicationsPerformance)/runescape-dragonwilds/data",
+      "path": "$LOCATION(ApplicationsPerformance)/$INSTANCE(runescape-dragonwilds)/data",
       "owner": {
         "user": "apps"
       },
@@ -102,7 +103,7 @@
       }
     },
     {
-      "path": "$LOCATION(ApplicationsPerformance)/runescape-dragonwilds/server",
+      "path": "$LOCATION(ApplicationsPerformance)/$INSTANCE(runescape-dragonwilds)/server",
       "owner": {
         "user": "apps"
       }
@@ -187,14 +188,14 @@
         "type": "host_path",
         "mount_path": "/home/steam/server-files",
         "host_path_config": {
-          "path": "$LOCATION(ApplicationsPerformance)/runescape-dragonwilds/server"
+          "path": "$LOCATION(ApplicationsPerformance)/$INSTANCE(runescape-dragonwilds)/server"
         }
       },
       {
         "type": "host_path",
         "mount_path": "/home/steam/server-files/RSDragonwilds/Saved",
         "host_path_config": {
-          "path": "$LOCATION(ApplicationsPerformance)/runescape-dragonwilds/data"
+          "path": "$LOCATION(ApplicationsPerformance)/$INSTANCE(runescape-dragonwilds)/data"
         }
       }
     ],

@@ -54,7 +54,8 @@
       26901,
       26902
     ],
-    "game_port": 26900
+    "game_port": 26900,
+    "instances": "many"
   },
   "installation_questions": [
     {
@@ -79,7 +80,7 @@
       "path": "$LOCATION(ApplicationsPerformance)"
     },
     {
-      "path": "$LOCATION(ApplicationsPerformance)/seven-days-to-die/data",
+      "path": "$LOCATION(ApplicationsPerformance)/$INSTANCE(seven-days-to-die)/data",
       "owner": {
         "user": "apps"
       },
@@ -88,7 +89,7 @@
       }
     },
     {
-      "path": "$LOCATION(ApplicationsPerformance)/seven-days-to-die/server",
+      "path": "$LOCATION(ApplicationsPerformance)/$INSTANCE(seven-days-to-die)/server",
       "owner": {
         "user": "apps"
       }
@@ -199,14 +200,14 @@
         "type": "host_path",
         "mount_path": "/7d2d",
         "host_path_config": {
-          "path": "$LOCATION(ApplicationsPerformance)/seven-days-to-die/server"
+          "path": "$LOCATION(ApplicationsPerformance)/$INSTANCE(seven-days-to-die)/server"
         }
       },
       {
         "type": "host_path",
         "mount_path": "/home/steam/.local/share/7DaysToDie",
         "host_path_config": {
-          "path": "$LOCATION(ApplicationsPerformance)/seven-days-to-die/data"
+          "path": "$LOCATION(ApplicationsPerformance)/$INSTANCE(seven-days-to-die)/data"
         }
       }
     ],

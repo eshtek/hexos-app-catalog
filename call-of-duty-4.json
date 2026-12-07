@@ -52,14 +52,15 @@
     "ports": [
       28960
     ],
-    "game_port": 28960
+    "game_port": 28960,
+    "instances": "many"
   },
   "ensure_directories_exists": [
     {
       "path": "$LOCATION(ApplicationsPerformance)"
     },
     {
-      "path": "$LOCATION(ApplicationsPerformance)/call-of-duty-4/main",
+      "path": "$LOCATION(ApplicationsPerformance)/$INSTANCE(call-of-duty-4)/main",
       "owner": {
         "user": "apps"
       },
@@ -68,19 +69,19 @@
       }
     },
     {
-      "path": "$LOCATION(ApplicationsPerformance)/call-of-duty-4/zone",
+      "path": "$LOCATION(ApplicationsPerformance)/$INSTANCE(call-of-duty-4)/zone",
       "owner": {
         "user": "apps"
       }
     },
     {
-      "path": "$LOCATION(ApplicationsPerformance)/call-of-duty-4/mods",
+      "path": "$LOCATION(ApplicationsPerformance)/$INSTANCE(call-of-duty-4)/mods",
       "owner": {
         "user": "apps"
       }
     },
     {
-      "path": "$LOCATION(ApplicationsPerformance)/call-of-duty-4/usermaps",
+      "path": "$LOCATION(ApplicationsPerformance)/$INSTANCE(call-of-duty-4)/usermaps",
       "owner": {
         "user": "apps"
       }
@@ -127,28 +128,28 @@
         "type": "host_path",
         "mount_path": "/home/user/cod4/main",
         "host_path_config": {
-          "path": "$LOCATION(ApplicationsPerformance)/call-of-duty-4/main"
+          "path": "$LOCATION(ApplicationsPerformance)/$INSTANCE(call-of-duty-4)/main"
         }
       },
       {
         "type": "host_path",
         "mount_path": "/home/user/cod4/zone",
         "host_path_config": {
-          "path": "$LOCATION(ApplicationsPerformance)/call-of-duty-4/zone"
+          "path": "$LOCATION(ApplicationsPerformance)/$INSTANCE(call-of-duty-4)/zone"
         }
       },
       {
         "type": "host_path",
         "mount_path": "/home/user/cod4/mods",
         "host_path_config": {
-          "path": "$LOCATION(ApplicationsPerformance)/call-of-duty-4/mods"
+          "path": "$LOCATION(ApplicationsPerformance)/$INSTANCE(call-of-duty-4)/mods"
         }
       },
       {
         "type": "host_path",
         "mount_path": "/home/user/cod4/usermaps",
         "host_path_config": {
-          "path": "$LOCATION(ApplicationsPerformance)/call-of-duty-4/usermaps"
+          "path": "$LOCATION(ApplicationsPerformance)/$INSTANCE(call-of-duty-4)/usermaps"
         }
       }
     ],

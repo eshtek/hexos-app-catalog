@@ -55,7 +55,8 @@
       12346,
       12347
     ],
-    "game_port": 10999
+    "game_port": 10999,
+    "instances": "many"
   },
   "installation_questions": [
     {
@@ -71,7 +72,7 @@
       "path": "$LOCATION(ApplicationsPerformance)"
     },
     {
-      "path": "$LOCATION(ApplicationsPerformance)/dont-starve-together/data",
+      "path": "$LOCATION(ApplicationsPerformance)/$INSTANCE(dont-starve-together)/data",
       "owner": {
         "user": "apps"
       },
@@ -145,7 +146,7 @@
         "type": "host_path",
         "mount_path": "/data",
         "host_path_config": {
-          "path": "$LOCATION(ApplicationsPerformance)/dont-starve-together/data"
+          "path": "$LOCATION(ApplicationsPerformance)/$INSTANCE(dont-starve-together)/data"
         }
       }
     ],

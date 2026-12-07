@@ -53,14 +53,15 @@
     "ports": [
       11000
     ],
-    "game_port": 11000
+    "game_port": 11000,
+    "instances": "many"
   },
   "ensure_directories_exists": [
     {
       "path": "$LOCATION(ApplicationsPerformance)"
     },
     {
-      "path": "$LOCATION(ApplicationsPerformance)/subnautica-nitrox/data",
+      "path": "$LOCATION(ApplicationsPerformance)/$INSTANCE(subnautica-nitrox)/data",
       "owner": {
         "user": "apps"
       },
@@ -69,7 +70,7 @@
       }
     },
     {
-      "path": "$LOCATION(ApplicationsPerformance)/subnautica-nitrox/subnautica",
+      "path": "$LOCATION(ApplicationsPerformance)/$INSTANCE(subnautica-nitrox)/subnautica",
       "owner": {
         "user": "apps"
       }
@@ -113,14 +114,14 @@
         "type": "host_path",
         "mount_path": "/app/config/Nitrox",
         "host_path_config": {
-          "path": "$LOCATION(ApplicationsPerformance)/subnautica-nitrox/data"
+          "path": "$LOCATION(ApplicationsPerformance)/$INSTANCE(subnautica-nitrox)/data"
         }
       },
       {
         "type": "host_path",
         "mount_path": "/mnt/subnautica",
         "host_path_config": {
-          "path": "$LOCATION(ApplicationsPerformance)/subnautica-nitrox/subnautica"
+          "path": "$LOCATION(ApplicationsPerformance)/$INSTANCE(subnautica-nitrox)/subnautica"
         }
       }
     ],
