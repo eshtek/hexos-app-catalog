@@ -5,7 +5,7 @@
     "name": "Call of Duty 4: Modern Warfare",
     "description": "The 2007 shooter's multiplayer, on a CoD4x server of your own. The server needs files from your own copy of the game: copy the .iwd files from the game's main folder into this app's main folder, and everything from its zone folder into this app's zone folder, then start the server. Players need the CoD4x client patch from cod4x.ovh.",
     "icon": "call-of-duty-4/icon.png",
-    "version": "20.1.0",
+    "version": "21.3",
     "categories": [
       "games"
     ],
