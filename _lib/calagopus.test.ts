@@ -36,6 +36,12 @@ describe("Calagopus as one app", () => {
     expect(services.panel.environment.REDIS_URL).toContain("$SECRET(redis, 32)");
   });
 
+  test("Postgres keeps its data in the folder its image declares as a volume", () => {
+    // postgres:18 declares /var/lib/postgresql; a folder bound anywhere else leaves that one a Docker volume
+    expect(services.postgres.volumes).toEqual(["$LOCATION(ApplicationsPerformance)/calagopus/postgres:/var/lib/postgresql"]);
+    expect(services.postgres.environment.PGDATA).toBeUndefined();
+  });
+
   test("images are pinned by digest", () => {
     for (const service of Object.values(services) as Array<{ image: string }>) expect(service.image).toMatch(/@sha256:[0-9a-f]{64}$/);
   });
