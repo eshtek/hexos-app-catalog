@@ -1,4 +1,5 @@
 // Type imports only: each script is compiled standalone, so runtime imports of sibling files wouldn't resolve.
+import { X509Certificate, createPrivateKey } from "node:crypto";
 import { existsSync, lstatSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 
 import type { HookContext, HookInputDeclaration } from "../_lib/hook_context";
@@ -214,28 +215,122 @@ async function neverAnswers(ctx: HookContext, url: string): Promise<boolean> {
   return true;
 }
 
-/** Whether a file holds the text. Bolt keeps keys as they are, so a name in the database is in the file. */
-function fileHas(path: string, text: string): boolean {
+/** A file's bytes, or undefined when there's none. Only a file that isn't there says so: one that can't be read proves nothing. */
+function readIfThere(path: string): Buffer | undefined {
   try {
-    return lstatSync(path).isFile() && readFileSync(path).includes(text);
+    return lstatSync(path).isFile() ? readFileSync(path) : undefined;
   } catch (error) {
-    // Only a file that isn't there says no: one that can't be read proves nothing
-    if (["ENOENT", "ENOTDIR"].includes((error as NodeJS.ErrnoException).code ?? "")) return false;
+    if (["ENOENT", "ENOTDIR"].includes((error as NodeJS.ErrnoException).code ?? "")) return undefined;
     throw error;
   }
 }
 
+/** Whether a file holds the text. Bolt keeps keys as they are, so a name in the database is in the file. */
+const fileHas = (path: string, text: string): boolean => readIfThere(path)?.includes(text) ?? false;
+
+const parses = (read: () => unknown): boolean => {
+  try {
+    read();
+    return true;
+  } catch {
+    return false;
+  }
+};
+
 /** OpenCloud's own sign-in user, which its first start puts in its accounts before anyone can sign in. */
 const hasIdpUser = (data: string): boolean => fileHas(`${data}/idm/idm.boltdb`, "uid=idp,ou=sysusers,o=libregraph-idm");
 
+/** Accounts OpenCloud made without that user, so every sign-in answers HTTP 500. It never adds it to a database that exists. */
+const accountsWithoutIdp = (data: string): boolean => readIfThere(`${data}/idm/idm.boltdb`) !== undefined && !hasIdpUser(data);
+
 /**
- * A first start that died leaves a search index without its mapping, which OpenCloud then dies on at
- * every start, and accounts without OpenCloud's own sign-in user, which no one ever signed in to.
- * A working OpenCloud has both, so it is never taken for one.
+ * Accounts without OpenCloud's own sign-in user while OpenCloud answers, for a minute. A first start
+ * adds that user seconds after the database appears, so only one that died stays without it.
+ */
+async function accountsStayWithoutIdp(ctx: HookContext, url: string, data: string): Promise<boolean> {
+  for (let probe = 0; probe < 6; probe++) {
+    if (probe > 0) await ctx.sleep(10_000);
+    if (!accountsWithoutIdp(data)) return false;
+  }
+  return answers(url);
+}
+
+/**
+ * The search index OpenCloud makes once in bleve-v5 and opens at every start. A start that died while
+ * making it leaves a store without its mapping, which OpenCloud dies on ("error parsing mapping JSON").
+ */
+const searchWithoutMapping = (data: string): boolean =>
+  !!lstatSync(`${data}/search/bleve-v5`, { throwIfNoEntry: false })?.isDirectory() && !fileHas(`${data}/search/bleve-v5/store/root.bolt`, "_mapping");
+
+/**
+ * A certificate and key OpenCloud made for itself. It makes them only when neither is there, the
+ * certificate first, so a start that died during or between the two writes leaves a pair it never
+ * makes again and can't load ("failed to find any PEM data"). Both go when they don't load together.
+ */
+function brokenCertificate(folder: string): string[] {
+  const [cert, key] = [`${folder}/server.crt`, `${folder}/server.key`];
+  const [certBytes, keyBytes] = [readIfThere(cert), readIfThere(key)];
+  if (!certBytes && !keyBytes) return [];
+  const pairs = () => {
+    if (!new X509Certificate(certBytes!).checkPrivateKey(createPrivateKey(keyBytes!))) throw new Error("the key isn't the certificate's");
+  };
+  if (certBytes && keyBytes && parses(pairs)) return [];
+  return [certBytes && cert, keyBytes && key].filter((path): path is string => !!path);
+}
+
+/**
+ * The sign-in service's own keys. Its encryption secret is made only when the file is missing, and
+ * it refuses one that isn't 32 bytes. Its signing key is made again when the file is missing or empty,
+ * so only one that has bytes and doesn't parse is broken.
+ */
+function brokenIdpKeys(idp: string): string[] {
+  const broken = brokenCertificate(idp);
+  const secret = readIfThere(`${idp}/encryption.key`);
+  if (secret && secret.length !== 32) broken.push(`${idp}/encryption.key`);
+  const signing = readIfThere(`${idp}/private-key.pem`);
+  if (signing?.length && !parses(() => createPrivateKey(signing))) broken.push(`${idp}/private-key.pem`);
+  return broken;
+}
+
+/** The federation stores, written once as {} and read as JSON at every start. An empty shares file reads as none. */
+function brokenFederationStores(data: string): string[] {
+  return (
+    [
+      ["ocminvites.json", false],
+      ["ocmshares.json", true],
+    ] as const
+  )
+    .map(([name, emptyReadsAsNone]) => [`${data}/storage/ocm/${name}`, emptyReadsAsNone] as const)
+    .filter(([path, emptyReadsAsNone]) => {
+      const text = readIfThere(path)?.toString("utf8");
+      if (text === undefined || (emptyReadsAsNone && text.trim() === "")) return false;
+      return !parses(() => JSON.parse(text));
+    })
+    .map(([path]) => path);
+}
+
+/**
+ * A first start that died: a search index without its mapping and accounts without OpenCloud's own
+ * sign-in user, which no one ever signed in to. A working OpenCloud has both, so it is never taken for one.
  */
 export function failedFirstStart(data: string): boolean {
-  if (!lstatSync(`${data}/search`, { throwIfNoEntry: false })?.isDirectory()) return false;
-  return !fileHas(`${data}/search/bleve-v5/store/root.bolt`, "_mapping") && !hasIdpUser(data);
+  return searchWithoutMapping(data) && !hasIdpUser(data);
+}
+
+/**
+ * What a start that died left in OpenCloud's data folder that OpenCloud won't make again, as the paths
+ * to move aside: the files above that don't load, a search index without its mapping, and accounts
+ * without OpenCloud's own sign-in user. Unless OpenCloud is restarted anyway, a search index alone only
+ * counts when no one ever signed in, and accounts alone don't count. A working OpenCloud has none of
+ * them, so nothing of it is listed.
+ */
+export function leftBroken(data: string, restarting = false): string[] {
+  const files = [...brokenCertificate(`${data}/proxy`), ...brokenIdpKeys(`${data}/idp`), ...brokenFederationStores(data)];
+  const search = searchWithoutMapping(data);
+  const accounts = hasIdpUser(data);
+  if (!restarting && files.length === 0 && !(search && !accounts)) return [];
+  const idm = !accounts && lstatSync(`${data}/idm`, { throwIfNoEntry: false })?.isDirectory();
+  return [...(search ? [`${data}/search`] : []), ...(idm ? [`${data}/idm`] : []), ...files];
 }
 
 function dataFolder(ctx: HookContext): string | undefined {
@@ -244,6 +339,9 @@ function dataFolder(ctx: HookContext): string | undefined {
     ctx.mounts.find((m) => m.hostPath.replace(/\/+$/, "").endsWith("/opencloud/data"));
   return data?.localPath;
 }
+
+/** The folders OpenCloud makes again when they're missing, whose places an empty file holds until the restart. */
+const HELD = ["search", "idm"];
 
 /** Removes the empty files that held the moved folders' places, and nothing else. */
 function releasePlaces(paths: string[]): string[] {
@@ -257,29 +355,32 @@ function releasePlaces(paths: string[]): string[] {
 
 type Moved = { held: string[]; renamed: Array<[from: string, to: string]> };
 
-/** Puts the moved folders back, so a run that can't finish the repair leaves its marks for the next one. */
+/** Puts what was moved back, so a run that can't finish the repair leaves its marks for the next one. */
 function putBack(moved: Moved): void {
   releasePlaces(moved.held);
   for (const [from, to] of moved.renamed) if (!existsSync(from)) renameSync(to, from);
 }
 
 /**
- * Renames the failed first start's search index and accounts, never deletes them. The empty file
- * held for each holds its place, so the restarting container can't make it again before the restart.
+ * Renames what a failed start left to a `.broken-<time>` sibling, never deletes it. An empty file holds
+ * each moved folder's place, so the restarting container can't make it again before the restart.
+ * OpenCloud makes the moved files again at its next start.
  */
-function moveAsideFirstStart(ctx: HookContext, data: string): Moved {
+function moveAside(ctx: HookContext, data: string, paths: string[]): Moved {
   const stamp = new Date().toISOString().replace(/[-:]|\.\d+/g, "");
   const moved: Moved = { held: [], renamed: [] };
   try {
-    for (const name of ["search", "idm"]) {
-      const path = `${data}/${name}`;
-      if (existsSync(path)) {
+    for (const path of paths) {
+      const name = path.slice(data.length + 1);
+      if (lstatSync(path, { throwIfNoEntry: false })) {
         renameSync(path, `${path}.broken-${stamp}`);
         moved.renamed.push([path, `${path}.broken-${stamp}`]);
-        ctx.log(`Moved OpenCloud's ${name} folder from its failed first start aside`);
+        ctx.log(`Moved OpenCloud's ${name} from a start that failed aside`);
       }
-      writeFileSync(path, "", { flag: "wx" });
-      moved.held.push(path);
+      if (HELD.includes(name)) {
+        writeFileSync(path, "", { flag: "wx" });
+        moved.held.push(path);
+      }
     }
   } catch (error) {
     putBack(moved);
@@ -290,30 +391,18 @@ function moveAsideFirstStart(ctx: HookContext, data: string): Moved {
   return moved;
 }
 
+const CANT_RESTART = "OpenCloud's first start failed, and this server can't restart it yet. Update HexOS, then run Pre-configure OpenCloud again.";
+
 type Repair = { replaced?: string; firstStart: boolean };
 
 /**
- * Repairs an OpenCloud that doesn't answer. Script 1.0.4 left a blank chart password on chart 1.2.66
- * and later, which OpenCloud won't start on, and its failed first start leaves a search index and
- * accounts OpenCloud dies on even after a password is set. A blank password gets a random one, and the
- * folders of a first start that failed are moved aside, whatever the password is now. Returns undefined
- * when nothing was changed.
+ * Moves the broken paths aside and starts OpenCloud again on a clean slate: a blank password gets a
+ * random one (the update restarts it), anything else a restart. What was moved goes back when nothing
+ * restarted OpenCloud. Returns undefined when nothing was changed.
  */
-async function repairFailedStart(ctx: HookContext, url: string): Promise<Repair | undefined> {
-  if (!ctx.getAppValues || !(await neverAnswers(ctx, url))) return undefined;
-  const data = dataFolder(ctx);
-  // A run that died while it held the folders' places leaves them, and OpenCloud can't make its folders over them
-  const released = !!data && releasePlaces([`${data}/search`, `${data}/idm`]).length > 0;
-  if (released) ctx.log("Removed the empty files a stopped repair left in OpenCloud's data folder");
-  const values = await whenReady(ctx, () => ctx.getAppValues!());
-  const saved = (values.opencloud as { admin_password?: unknown } | undefined)?.admin_password;
-  const blank = typeof saved === "string" && isBlank(saved) && !!ctx.updateAppValues;
-  const failed = !!data && failedFirstStart(data);
-  // Without those files OpenCloud's next start is the clean one the stopped repair was making
-  if (!blank && !failed) return released ? { firstStart: !hasIdpUser(data!) } : undefined;
-  if (!data && saved === "") ctx.fail("HexOS couldn't find OpenCloud's data folder, so OpenCloud was left as it is. Run Pre-configure OpenCloud to try again.");
-  if (failed && !blank && !ctx.restartApp) ctx.fail("OpenCloud's first start failed, and this server can't restart it yet. Update HexOS, then run Pre-configure OpenCloud again.");
-  const moved: Moved = failed ? moveAsideFirstStart(ctx, data!) : { held: [], renamed: [] };
+async function startClean(ctx: HookContext, data: string | undefined, broken: string[], saved: unknown, blank: boolean): Promise<Repair | undefined> {
+  if (broken.length > 0 && !blank && !ctx.restartApp) ctx.fail(CANT_RESTART);
+  const moved: Moved = broken.length > 0 ? moveAside(ctx, data!, broken) : { held: [], renamed: [] };
   // The next start makes OpenCloud's accounts, with the built-in admin a little after its sign-in page answers
   const firstStart = !!data && !hasIdpUser(data);
   let changed = false;
@@ -325,22 +414,54 @@ async function repairFailedStart(ctx: HookContext, url: string): Promise<Repair 
       });
       if (changed) ctx.log("Gave OpenCloud the first admin password its settings were missing");
     }
-    if (failed && !changed) {
+    if (broken.length > 0 && !changed) {
       if (!ctx.restartApp) {
         putBack(moved);
-        ctx.fail("OpenCloud's first start failed, and this server can't restart it yet. Update HexOS, then run Pre-configure OpenCloud again.");
+        ctx.fail(CANT_RESTART);
       }
       await ctx.restartApp();
     }
   } catch (error) {
-    // Nothing restarted OpenCloud on the moved folders, so they go back for the next run to find
+    // Nothing restarted OpenCloud on what was moved, so it goes back for the next run to find
     if (!changed) putBack(moved);
     throw error;
   } finally {
     releasePlaces(moved.held);
   }
-  if (!failed && !changed) return undefined;
+  if (broken.length === 0 && !changed) return undefined;
   return { replaced: changed ? (saved as string) : undefined, firstStart };
+}
+
+/** Accounts a start that died made without OpenCloud's own sign-in user go aside, and OpenCloud starts again to make them whole. */
+async function repairAccounts(ctx: HookContext, url: string, data: string | undefined): Promise<boolean> {
+  if (!data || !(await accountsStayWithoutIdp(ctx, url, data))) return false;
+  ctx.log("OpenCloud answers, but its accounts were made without its own sign-in user");
+  await startClean(ctx, data, [`${data}/idm`], undefined, false);
+  return true;
+}
+
+/**
+ * Repairs an OpenCloud whose first start failed. Script 1.0.4 left a blank chart password on chart
+ * 1.2.66 and later, which OpenCloud won't start on, and the start that died leaves files OpenCloud
+ * won't make again even after a password is set. A blank password gets a random one, and what the
+ * failed start left is moved aside, whatever the password is now. An OpenCloud that answers is only
+ * repaired when its accounts lack its own sign-in user. Returns undefined when nothing was changed.
+ */
+async function repairFailedStart(ctx: HookContext, url: string): Promise<Repair | undefined> {
+  if (!ctx.getAppValues) return undefined;
+  const data = dataFolder(ctx);
+  if (!(await neverAnswers(ctx, url))) return (await repairAccounts(ctx, url, data)) ? { firstStart: true } : undefined;
+  // A run that died while it held the folders' places leaves them, and OpenCloud can't make its folders over them
+  const released = !!data && releasePlaces(HELD.map((name) => `${data}/${name}`)).length > 0;
+  if (released) ctx.log("Removed the empty files a stopped repair left in OpenCloud's data folder");
+  const values = await whenReady(ctx, () => ctx.getAppValues!());
+  const saved = (values.opencloud as { admin_password?: unknown } | undefined)?.admin_password;
+  const blank = typeof saved === "string" && isBlank(saved) && !!ctx.updateAppValues;
+  const broken = data ? leftBroken(data, blank) : [];
+  // Without those files OpenCloud's next start is the clean one the stopped repair was making
+  if (!blank && broken.length === 0) return released ? { firstStart: !hasIdpUser(data!) } : undefined;
+  if (!data && saved === "") ctx.fail("HexOS couldn't find OpenCloud's data folder, so OpenCloud was left as it is. Run Pre-configure OpenCloud to try again.");
+  return startClean(ctx, data, broken, saved, blank);
 }
 
 export async function configure(ctx: HookContext): Promise<void> {
@@ -357,8 +478,15 @@ export async function configure(ctx: HookContext): Promise<void> {
     return;
   }
   const replaced = repair?.replaced;
-  const up = await waitForOpenCloud(ctx, `https://${ctx.host}:${ctx.port}`, 8);
-  if ("last" in up) ctx.fail("OpenCloud didn't start in time. Open OpenCloud in HexOS and run Pre-configure OpenCloud to try again.", [{ label: "Last answer", value: up.last }]);
+  const notUp = "OpenCloud didn't start in time. Open OpenCloud in HexOS and run Pre-configure OpenCloud to try again.";
+  let up = await waitForOpenCloud(ctx, `https://${ctx.host}:${ctx.port}`, 8);
+  if ("last" in up) ctx.fail(notUp, [{ label: "Last answer", value: up.last }]);
+  // The repaired start can die while it makes the accounts too, which leaves them without OpenCloud's own sign-in user
+  if (repair && (await repairAccounts(ctx, `https://${ctx.host}:${ctx.port}`, dataFolder(ctx)))) {
+    repair.firstStart = true;
+    up = await waitForOpenCloud(ctx, `https://${ctx.host}:${ctx.port}`, 8);
+    if ("last" in up) ctx.fail(notUp, [{ label: "Last answer", value: up.last }]);
+  }
   await ctx.emitCheckpoint("up");
   const url = up.issuer;
   const done = `Sign in at ${url} with the sign-in you chose.`;

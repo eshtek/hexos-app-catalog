@@ -1,5 +1,6 @@
-import { afterEach, describe, expect, mock, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { afterEach, describe, expect, mock, setSystemTime, test } from "bun:test";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { generateKeyPairSync } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -123,9 +124,11 @@ function fakeOpenCloud(
   answers?: Record<string, string>,
   adminPassword?: string,
   refuseDelete = false,
-  folders: false | "broken" | "healthy" = false,
+  folders: false | FolderState = false,
 ) {
-  const brokenFirstStart = folders === "broken";
+  const brokenFirstStart = folders === "broken" || folders === "row87";
+  // Files OpenCloud can't load keep it from starting until they're made again, whoever's accounts it has
+  const brokenFiles = folders === "dead-certificate";
   const data = mkdtempSync(join(tmpdir(), "opencloud-data-"));
   if (folders) writeFolders(data, folders);
   const calls: string[] = [];
@@ -143,11 +146,14 @@ function fakeOpenCloud(
       // A blank chart password keeps an OpenCloud that never started from starting
       const blank = values.opencloud.admin_password?.trim() === "" && Object.keys(accounts).length === 0;
       // A failed first start's folders keep it from starting whatever its password
-      const dead = brokenFirstStart && Object.keys(accounts).length === 0 && !started;
+      const dead = ((brokenFirstStart && Object.keys(accounts).length === 0) || brokenFiles) && !started;
       if (restarted && !firstStart()) return new Response(null, { status: 502 });
       return blank || dead ? new Response(null, { status: 502 }) : json({ issuer: "https://box:30134" });
     }
     if (url.includes("/identifier/_/logon")) {
+      // Without its own sign-in user in its accounts, OpenCloud answers every sign-in with a 500
+      const idm = readIfThere(join(data, "idm", "idm.boltdb"));
+      if (idm && !idm.includes(IDP_USER)) return new Response(null, { status: 500 });
       const [user, password] = JSON.parse(String(init.body)).params;
       if (accounts[user] !== password) return new Response(null, { status: 204 });
       pending = user;
@@ -193,10 +199,14 @@ function fakeOpenCloud(
   const firstStart = () => {
     if (started || !restarted) return true;
     const [search, idm] = [join(data, "search"), join(data, "idm")];
-    if (existsSync(search) || existsSync(idm)) return false;
-    mkdirSync(join(search, "bleve-v5"), { recursive: true });
-    mkdirSync(idm);
-    accounts.admin = values.opencloud.admin_password!;
+    // It can't make a folder over the empty file holding its place
+    if ([search, idm].some((path) => lstatSync(path, { throwIfNoEntry: false })?.isFile())) return false;
+    if (!existsSync(search)) writeFolders(data, "healthy", ["search"]);
+    if (!existsSync(idm)) {
+      writeFolders(data, "healthy", ["idm"]);
+      accounts.admin = values.opencloud.admin_password!;
+    }
+    writeFolders(data, "healthy", ["proxy", "idp"], true);
     started = true;
     return true;
   };
@@ -229,6 +239,7 @@ function fakeOpenCloud(
     restartApp: async () => {
       restarts.push("restart");
       restarted = true;
+      started = false;
       firstStart();
     },
     registerCheckpoints: async () => {},
@@ -252,19 +263,77 @@ function fakeOpenCloud(
 
 const IDP_USER = "uid=idp,ou=sysusers,o=libregraph-idm";
 
-/**
- * The folders as OpenCloud 9.2 leaves them, reduced to what tells them apart (read off real ones): a working
- * install's search index holds its mapping and its accounts OpenCloud's own sign-in user; a first start that
- * died on a blank password leaves an index without a mapping and accounts without that user.
- */
-function writeFolders(data: string, state: "broken" | "healthy") {
-  mkdirSync(join(data, "search", "bleve-v5", "store"), { recursive: true });
-  mkdirSync(join(data, "idm"));
-  writeFileSync(join(data, "search", "bleve-v5", "index_meta.json"), '{"storage":"boltdb","index_type":"scorch"}');
-  const bolt = (text: string) => Buffer.concat([Buffer.alloc(4096), Buffer.from(text), Buffer.alloc(4096)]);
-  writeFileSync(join(data, "search", "bleve-v5", "store", "root.bolt"), bolt(state === "healthy" ? '_mapping{"default_mapping":{}}' : "internal"));
-  writeFileSync(join(data, "idm", "idm.boltdb"), bolt(state === "healthy" ? `dn2id${IDP_USER}uid=admin,ou=users,o=libregraph-idm` : "dn2id"));
+function readIfThere(path: string): Buffer | undefined {
+  return existsSync(path) ? readFileSync(path) : undefined;
 }
+
+/** A certificate and its key as OpenCloud makes them, made once per run (OpenSSL, as on the CI runner). */
+let made: { cert: Buffer; key: Buffer } | undefined;
+function certificate() {
+  if (made) return made;
+  const dir = mkdtempSync(join(tmpdir(), "opencloud-tls-"));
+  const run = Bun.spawnSync(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", join(dir, "key"), "-out", join(dir, "cert"), "-days", "1", "-subj", "/CN=localhost"]);
+  if (run.exitCode !== 0) throw new Error(`openssl: ${run.stderr}`);
+  return (made = { cert: readFileSync(join(dir, "cert")), key: readFileSync(join(dir, "key")) });
+}
+
+/**
+ * - healthy: a working install
+ * - broken: what a first start that died on a blank password leaves (row 88 on 25.10.8)
+ * - row87: that, then a password and another start that died: a certificate with an empty key (row 87)
+ * - no-idp-user: OpenCloud answers, but its accounts were made without its own sign-in user (row 87, after the proxy was moved by hand)
+ * - dead-certificate: a working install whose certificate's key is empty
+ */
+type FolderState = "broken" | "healthy" | "row87" | "no-idp-user" | "dead-certificate";
+
+/**
+ * The data folder as OpenCloud 9.2 leaves it, reduced to what tells the states apart (read off real ones):
+ * a working install's search index holds its mapping, its accounts OpenCloud's own sign-in user, and its
+ * keys load. A first start that died on a blank password leaves an index without a mapping, accounts
+ * without that user and an empty signing key, which OpenCloud makes again by itself.
+ */
+function writeFolders(data: string, state: FolderState, parts = ["search", "idm", "proxy", "idp", "ocm"], onlyMissing = false) {
+  const write = (path: string, bytes: string | Buffer) => {
+    if (onlyMissing && existsSync(join(data, path))) return;
+    mkdirSync(join(data, path, ".."), { recursive: true });
+    writeFileSync(join(data, path), bytes);
+  };
+  const bolt = (text: string) => Buffer.concat([Buffer.alloc(4096), Buffer.from(text), Buffer.alloc(4096)]);
+  const started = state !== "broken" && state !== "row87";
+  if (parts.includes("search")) {
+    write("search/bleve-v5/index_meta.json", '{"storage":"boltdb","index_type":"scorch"}\0\0\0\0');
+    write("search/bleve-v5/store/root.bolt", bolt(started ? '_mapping{"default_mapping":{}}' : "internal"));
+  }
+  if (parts.includes("idm")) write("idm/idm.boltdb", bolt(started && state !== "no-idp-user" ? `dn2id${IDP_USER}uid=admin,ou=users,o=libregraph-idm` : "dn2id"));
+  if (parts.includes("proxy") && state !== "broken") {
+    write("proxy/server.crt", certificate().cert);
+    write("proxy/server.key", state === "row87" || state === "dead-certificate" ? "" : certificate().key);
+  }
+  if (parts.includes("idp")) {
+    write("idp/encryption.key", Buffer.alloc(32, 7));
+    write("idp/private-key.pem", started ? certificate().key : "");
+    write("idp/tmp/identifier-registration.yaml", "clients: []\n");
+  }
+  if (parts.includes("ocm")) {
+    write("storage/ocm/ocminvites.json", "{}");
+    write("storage/ocm/ocmshares.json", "{}");
+  }
+}
+
+/** The search index and accounts folders and what was moved aside from them. */
+const folders = (data: string) => readdirSync(data).filter((name) => /^(search|idm)(\.|$)/.test(name)).sort();
+
+/** Everything anywhere in the data folder that was moved aside. */
+const movedAside = (data: string): string[] =>
+  readdirSync(data, { recursive: true, encoding: "utf8" }).filter((path) => path.split("/").pop()!.includes(".broken-")).sort();
+
+/** Every file in the data folder with its bytes, to show a run changed none of them. */
+const snapshot = (data: string) =>
+  Object.fromEntries(
+    readdirSync(data, { recursive: true, encoding: "utf8" })
+      .filter((path) => lstatSync(join(data, path)).isFile())
+      .map((path) => [path, readFileSync(join(data, path)).toString("base64")]),
+  );
 
 describe("the sign-in", () => {
   const owner = { username: "Anna", password: "a-long-password" };
@@ -345,41 +414,43 @@ describe("the sign-in", () => {
   test("a blank password's failed first start is moved aside, not deleted, before OpenCloud starts again", async () => {
     const box = fakeOpenCloud({}, owner, undefined, "", false, "broken");
     await configure(box.ctx);
-    const folders = readdirSync(box.data).sort();
-    expect(folders).toHaveLength(4);
-    expect(folders[0]).toBe("idm");
-    expect(folders[1]).toMatch(/^idm\.broken-\d{8}T\d{6}Z$/);
-    expect(folders[2]).toBe("search");
-    expect(folders[3]).toMatch(/^search\.broken-\d{8}T\d{6}Z$/);
-    expect(readFileSync(join(box.data, folders[1], "idm.boltdb"), "utf8")).toContain("dn2id");
-    expect(existsSync(join(box.data, folders[3], "bleve-v5", "store", "root.bolt"))).toBe(true);
+    const listed = folders(box.data);
+    expect(listed).toHaveLength(4);
+    expect(listed[0]).toBe("idm");
+    expect(listed[1]).toMatch(/^idm\.broken-\d{8}T\d{6}Z$/);
+    expect(listed[2]).toBe("search");
+    expect(listed[3]).toMatch(/^search\.broken-\d{8}T\d{6}Z$/);
+    expect(readFileSync(join(box.data, listed[1], "idm.boltdb"), "utf8")).toContain("dn2id");
+    expect(existsSync(join(box.data, listed[3], "bleve-v5", "store", "root.bolt"))).toBe(true);
     expect(box.values.opencloud.admin_password).toHaveLength(40);
     expect(box.accounts).toEqual({ anna: "a-long-password" });
   });
   test("an empty password OpenCloud answers with after a restart keeps its search index and accounts", async () => {
     const box = fakeOpenCloud({ anna: "a-long-password" }, owner, undefined, "", false, "broken");
+    // anna signs in, so OpenCloud made its accounts
+    writeFolders(box.data, "healthy", ["idm"]);
     const fakeFetch = globalThis.fetch;
     let probes = 0;
     globalThis.fetch = (async (input: string, init?: RequestInit) =>
       String(input).endsWith("/.well-known/openid-configuration") && ++probes < 3 ? new Response(null, { status: 502 }) : fakeFetch(input, init)) as typeof fetch;
     await configure(box.ctx);
-    expect(readdirSync(box.data).sort()).toEqual(["idm", "search"]);
+    expect(folders(box.data)).toEqual(["idm", "search"]);
     expect(box.updates).toEqual([]);
   });
   test("a whitespace password whose first start failed gets a new one and a clean start", async () => {
     const box = fakeOpenCloud({}, owner, undefined, "   ", false, "broken");
     await configure(box.ctx);
     expect(box.values.opencloud.admin_password).toHaveLength(40);
-    expect(readdirSync(box.data).filter((name) => name.includes(".broken-"))).toHaveLength(2);
+    expect(folders(box.data).filter((name) => name.includes(".broken-"))).toHaveLength(2);
     expect(box.accounts).toEqual({ anna: "a-long-password" });
   });
   test("a password a script update already wrote over a failed first start: the folders are moved aside and OpenCloud restarted", async () => {
     const box = fakeOpenCloud({}, owner, undefined, "generated-chart-password", false, "broken");
     await configure(box.ctx);
-    const folders = readdirSync(box.data).sort();
-    expect(folders.filter((name) => name.includes(".broken-"))).toHaveLength(2);
-    expect(folders).toContain("idm");
-    expect(folders).toContain("search");
+    const listed = folders(box.data);
+    expect(listed.filter((name) => name.includes(".broken-"))).toHaveLength(2);
+    expect(listed).toContain("idm");
+    expect(listed).toContain("search");
     expect(box.values.opencloud.admin_password).toBe("generated-chart-password");
     expect(box.updates).toEqual([]);
     expect(box.restarts).toEqual(["restart"]);
@@ -395,7 +466,93 @@ describe("the sign-in", () => {
     const box = fakeOpenCloud({}, owner, undefined, "generated-chart-password", false, "broken");
     (box.ctx as unknown as { restartApp?: unknown }).restartApp = undefined;
     await expect(configure(box.ctx)).rejects.toThrow("fail: OpenCloud's first start failed, and this server can't restart it yet");
-    expect(readdirSync(box.data).sort()).toEqual(["idm", "search"]);
+    expect(folders(box.data)).toEqual(["idm", "search"]);
+  });
+  test("row 87: a certificate a start that died left without its key goes aside with the folders, and the password stays", async () => {
+    const box = fakeOpenCloud({}, owner, undefined, "generated-chart-password", false, "row87");
+    const cert = readFileSync(join(box.data, "proxy", "server.crt"));
+    await configure(box.ctx);
+    const moved = movedAside(box.data);
+    expect(moved.map((path) => path.replace(/\.broken-\d{8}T\d{6}Z$/, ".broken"))).toEqual([
+      "idm.broken",
+      "proxy/server.crt.broken",
+      "proxy/server.key.broken",
+      "search.broken",
+    ]);
+    expect(readFileSync(join(box.data, moved[1]))).toEqual(cert);
+    // OpenCloud makes an empty signing key again by itself, so it stays where it is
+    expect(readFileSync(join(box.data, "idp", "private-key.pem"))).toHaveLength(0);
+    expect(box.values.opencloud.admin_password).toBe("generated-chart-password");
+    expect(box.updates).toEqual([]);
+    expect(box.restarts).toEqual(["restart"]);
+    expect(box.accounts).toEqual({ anna: "a-long-password" });
+  });
+  test("a certificate that doesn't load on an install with its accounts: only the certificate goes aside", async () => {
+    const box = fakeOpenCloud({ anna: "a-long-password" }, owner, undefined, "generated-chart-password", false, "dead-certificate");
+    const before = snapshot(box.data);
+    await configure(box.ctx);
+    expect(movedAside(box.data).map((path) => path.replace(/\.broken-\d{8}T\d{6}Z$/, ".broken"))).toEqual(["proxy/server.crt.broken", "proxy/server.key.broken"]);
+    const after = snapshot(box.data);
+    for (const path of Object.keys(before).filter((path) => !path.startsWith("proxy/"))) expect(after[path]).toBe(before[path]);
+    expect(box.restarts).toEqual(["restart"]);
+    expect(box.accounts).toEqual({ anna: "a-long-password" });
+  });
+  test("accounts made without OpenCloud's own sign-in user go aside even while OpenCloud answers", async () => {
+    const box = fakeOpenCloud({}, owner, undefined, "generated-chart-password", false, "no-idp-user");
+    const before = snapshot(box.data);
+    await configure(box.ctx);
+    const moved = movedAside(box.data);
+    expect(moved.map((path) => path.replace(/\.broken-\d{8}T\d{6}Z$/, ".broken"))).toEqual(["idm.broken"]);
+    expect(readFileSync(join(box.data, moved[0], "idm.boltdb")).includes(IDP_USER)).toBe(false);
+    const after = snapshot(box.data);
+    for (const path of Object.keys(before).filter((path) => !path.startsWith("idm/"))) expect(after[path]).toBe(before[path]);
+    expect(box.restarts).toEqual(["restart"]);
+    expect(box.accounts).toEqual({ anna: "a-long-password" });
+  });
+  test("a repaired start that dies while it makes the accounts gets them moved aside once more in the same run", async () => {
+    const box = fakeOpenCloud({}, owner, undefined, "generated-chart-password", false, "row87");
+    const fakeFetch = globalThis.fetch;
+    let died = false;
+    globalThis.fetch = (async (input: string, init?: RequestInit) => {
+      const idm = join(box.data, "idm", "idm.boltdb");
+      // The first accounts after the repair are cut short before OpenCloud's own sign-in user and the built-in admin
+      if (!died && box.restarts.length === 1 && readIfThere(idm)?.includes(IDP_USER)) {
+        died = true;
+        writeFileSync(idm, "dn2id");
+        delete box.accounts.admin;
+        // The second move comes at least a minute after the first, as the hook waits on a real box
+        setSystemTime(new Date(realNow() + 120_000));
+      }
+      return fakeFetch(input, init);
+    }) as typeof fetch;
+    try {
+      await configure(box.ctx);
+    } finally {
+      setSystemTime();
+    }
+    expect(died).toBe(true);
+    expect(box.restarts).toEqual(["restart", "restart"]);
+    expect(movedAside(box.data).filter((path) => path.startsWith("idm."))).toHaveLength(2);
+    expect(box.accounts).toEqual({ anna: "a-long-password" });
+  });
+  test("a first start that adds OpenCloud's own sign-in user within the minute is left alone", async () => {
+    const box = fakeOpenCloud({ admin: "generated-chart-password" }, owner, undefined, "generated-chart-password", false, "no-idp-user");
+    const ctx = box.ctx as unknown as { sleep: (ms: number) => Promise<void> };
+    const sleep = ctx.sleep;
+    ctx.sleep = async (ms) => {
+      await sleep(ms);
+      writeFolders(box.data, "healthy", ["idm"]);
+    };
+    await configure(box.ctx);
+    expect(movedAside(box.data)).toEqual([]);
+    expect(box.restarts).toEqual([]);
+    expect(box.accounts).toEqual({ anna: "a-long-password" });
+  });
+  test("accounts without OpenCloud's own sign-in user on a box that can't restart apps: it fails and moves nothing", async () => {
+    const box = fakeOpenCloud({}, owner, undefined, "generated-chart-password", false, "no-idp-user");
+    (box.ctx as unknown as { restartApp?: unknown }).restartApp = undefined;
+    await expect(configure(box.ctx)).rejects.toThrow("fail: OpenCloud's first start failed, and this server can't restart it yet");
+    expect(movedAside(box.data)).toEqual([]);
   });
   test("an empty password on an install that has its accounts gets a new one, and its folders stay", async () => {
     const box = fakeOpenCloud({ anna: "a-long-password" }, owner, undefined, "", false, "healthy");
@@ -403,7 +560,7 @@ describe("the sign-in", () => {
     globalThis.fetch = (async (input: string, init?: RequestInit) =>
       String(input).endsWith("/.well-known/openid-configuration") && box.updates.length === 0 ? new Response(null, { status: 502 }) : fakeFetch(input, init)) as typeof fetch;
     await configure(box.ctx);
-    expect(readdirSync(box.data).sort()).toEqual(["idm", "search"]);
+    expect(folders(box.data)).toEqual(["idm", "search"]);
     expect(box.values.opencloud.admin_password).toHaveLength(40);
     expect(box.restarts).toEqual([]);
     expect(box.accounts).toEqual({ anna: "a-long-password" });
@@ -420,7 +577,7 @@ describe("the sign-in", () => {
     await configure(box.ctx);
     expect(box.events).toEqual(["done:up", "done:admin"]);
     expect(logons).toBe(4);
-    expect(readdirSync(box.data).sort()).toEqual(["idm", "search"]);
+    expect(folders(box.data)).toEqual(["idm", "search"]);
   });
   test("empty files a stopped repair left in place of the folders are removed", async () => {
     const box = fakeOpenCloud({}, owner, undefined, "generated-chart-password");
@@ -434,7 +591,7 @@ describe("the sign-in", () => {
       return fakeFetch(input, init);
     }) as typeof fetch;
     await configure(box.ctx);
-    expect(readdirSync(box.data)).toEqual([]);
+    expect(folders(box.data)).toEqual([]);
     expect(box.restarts).toEqual([]);
     expect(box.accounts).toEqual({ anna: "a-long-password" });
   });
@@ -475,10 +632,75 @@ describe("the sign-in", () => {
     writeFileSync(join(root, "accounts", "idm", "idm.boltdb"), IDP_USER);
     expect(failedFirstStart(join(root, "accounts"))).toBe(false);
   });
+  test("what a failed start left is read from the files themselves, and a working install lists nothing", async () => {
+    const { leftBroken } = await import("../opencloud/configure");
+    const root = mkdtempSync(join(tmpdir(), "opencloud-left-"));
+    let n = 0;
+    const listed = (state: FolderState, change?: (data: string) => void) => {
+      const data = join(root, String(n++));
+      mkdirSync(data);
+      writeFolders(data, state);
+      change?.(data);
+      return leftBroken(data).map((path) => path.slice(data.length + 1));
+    };
+    expect(listed("healthy")).toEqual([]);
+    expect(listed("no-idp-user")).toEqual([]);
+    expect(listed("broken")).toEqual(["search", "idm"]);
+    expect(listed("row87")).toEqual(["search", "idm", "proxy/server.crt", "proxy/server.key"]);
+    // An install never started, or one whose search index OpenCloud makes on its next start
+    expect(leftBroken(mkdtempSync(join(tmpdir(), "opencloud-empty-")))).toEqual([]);
+    expect(listed("healthy", (data) => rmSync(join(data, "search", "bleve-v5"), { recursive: true }))).toEqual([]);
+    // A search index without its mapping alone isn't taken for a failed start while the accounts have their user
+    expect(listed("healthy", (data) => writeFileSync(join(data, "search", "bleve-v5", "store", "root.bolt"), "internal"))).toEqual([]);
+    const certificate = (change: (data: string) => void) => listed("healthy", change);
+    expect(certificate((data) => writeFileSync(join(data, "proxy", "server.key"), ""))).toEqual(["proxy/server.crt", "proxy/server.key"]);
+    expect(certificate((data) => rmSync(join(data, "proxy", "server.key")))).toEqual(["proxy/server.crt"]);
+    expect(certificate((data) => writeFileSync(join(data, "proxy", "server.crt"), readFileSync(join(data, "proxy", "server.crt")).subarray(0, 223)))).toEqual([
+      "proxy/server.crt",
+      "proxy/server.key",
+    ]);
+    expect(certificate((data) => writeFileSync(join(data, "proxy", "server.key"), readFileSync(join(data, "proxy", "server.key")).subarray(0, 900)))).toEqual([
+      "proxy/server.crt",
+      "proxy/server.key",
+    ]);
+    // A key that isn't the certificate's
+    expect(certificate((data) => writeFileSync(join(data, "proxy", "server.key"), generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey.export({ type: "pkcs1", format: "pem" })))).toEqual([
+      "proxy/server.crt",
+      "proxy/server.key",
+    ]);
+    expect(certificate((data) => rmSync(join(data, "proxy"), { recursive: true }))).toEqual([]);
+    expect(certificate((data) => writeFileSync(join(data, "idp", "server.key"), ""))).toEqual(["idp/server.key"]);
+    expect(certificate((data) => writeFileSync(join(data, "idp", "encryption.key"), ""))).toEqual(["idp/encryption.key"]);
+    expect(certificate((data) => writeFileSync(join(data, "idp", "encryption.key"), Buffer.alloc(31)))).toEqual(["idp/encryption.key"]);
+    expect(certificate((data) => writeFileSync(join(data, "idp", "private-key.pem"), "-----BEGIN RSA PRIVATE KEY-----\nMIIJ"))).toEqual(["idp/private-key.pem"]);
+    // OpenCloud makes an empty or missing signing key and a missing secret again
+    expect(certificate((data) => writeFileSync(join(data, "idp", "private-key.pem"), ""))).toEqual([]);
+    expect(certificate((data) => rmSync(join(data, "idp"), { recursive: true }))).toEqual([]);
+    expect(certificate((data) => writeFileSync(join(data, "storage", "ocm", "ocminvites.json"), ""))).toEqual(["storage/ocm/ocminvites.json"]);
+    expect(certificate((data) => writeFileSync(join(data, "storage", "ocm", "ocmshares.json"), ""))).toEqual([]);
+    expect(certificate((data) => writeFileSync(join(data, "storage", "ocm", "ocmshares.json"), '{"shares":'))).toEqual(["storage/ocm/ocmshares.json"]);
+    // With a file to move, or a restart for a new password, the accounts without their user and the index without its mapping go too
+    expect(listed("no-idp-user", (data) => writeFileSync(join(data, "idp", "encryption.key"), ""))).toEqual(["idm", "idp/encryption.key"]);
+    expect(leftBroken(join(root, "1"), true).map((path) => path.slice(join(root, "1").length + 1))).toEqual(["idm"]);
+    expect(leftBroken(join(root, "0"), true)).toEqual([]);
+  });
+  test.skipIf(process.getuid?.() === 0)("a key that can't be read fails the run instead of counting as broken", async () => {
+    const { leftBroken } = await import("../opencloud/configure");
+    const data = mkdtempSync(join(tmpdir(), "opencloud-unreadable-"));
+    writeFolders(data, "healthy");
+    chmodSync(join(data, "proxy", "server.key"), 0);
+    try {
+      expect(() => leftBroken(data)).toThrow("EACCES");
+    } finally {
+      chmodSync(join(data, "proxy", "server.key"), 0o600);
+    }
+  });
   test("after an upgrade a working OpenCloud is left alone and nothing is asked", async () => {
     const box = fakeOpenCloud({ admin: "generated-chart-password" }, undefined, undefined, "generated-chart-password", false, "healthy");
     (box.ctx as unknown as { event: string }).event = "onAfterUpgrade";
+    const before = snapshot(box.data);
     await configure(box.ctx);
+    expect(snapshot(box.data)).toEqual(before);
     expect(box.events).toEqual(["skip:up", "skip:admin"]);
     expect(box.asked).toEqual([]);
     expect(box.calls).toEqual([]);
@@ -488,7 +710,7 @@ describe("the sign-in", () => {
     (box.ctx as unknown as { event: string }).event = "onAfterUpgrade";
     await configure(box.ctx);
     expect(box.values.opencloud.admin_password).toHaveLength(40);
-    expect(readdirSync(box.data).filter((name) => name.includes(".broken-"))).toHaveLength(2);
+    expect(folders(box.data).filter((name) => name.includes(".broken-"))).toHaveLength(2);
     expect(box.accounts).toEqual({ anna: "a-long-password" });
   });
   test("without the box's address it fails and says so", async () => {
@@ -515,7 +737,7 @@ describe("the sign-in", () => {
     expect(existsSync(join(box.data, "idm", "idm.boltdb"))).toBe(true);
     // The search index moved first goes back, so the next run still finds the failed start
     expect(existsSync(join(box.data, "search", "bleve-v5", "store", "root.bolt"))).toBe(true);
-    expect(readdirSync(box.data).filter((name) => name.startsWith("search."))).toEqual([]);
+    expect(folders(box.data).filter((name) => name.startsWith("search."))).toEqual([]);
   });
   test("an update that changed nothing on a box that can't restart apps puts the folders back", async () => {
     const box = fakeOpenCloud({}, owner, undefined, "", false, "broken");
@@ -527,7 +749,7 @@ describe("the sign-in", () => {
       return false;
     };
     await expect(configure(box.ctx)).rejects.toThrow("fail: OpenCloud's first start failed, and this server can't restart it yet");
-    expect(readdirSync(box.data).sort()).toEqual(["idm", "search"]);
+    expect(folders(box.data)).toEqual(["idm", "search"]);
     expect(existsSync(join(box.data, "idm", "idm.boltdb"))).toBe(true);
   });
   for (const [name, live, accounts] of [
@@ -537,8 +759,10 @@ describe("the sign-in", () => {
   ] as const) {
     test(`${name} keeps its search index and accounts`, async () => {
       const box = fakeOpenCloud({ ...accounts }, owner, undefined, live, false, "healthy");
+      const before = snapshot(box.data);
       await configure(box.ctx);
-      expect(readdirSync(box.data).sort()).toEqual(["idm", "search"]);
+      expect(snapshot(box.data)).toEqual(before);
+      expect(box.restarts).toEqual([]);
       expect(box.updates).toEqual([]);
     });
   }
@@ -547,8 +771,9 @@ describe("the sign-in", () => {
     const fakeFetch = globalThis.fetch;
     globalThis.fetch = (async (input: string, init?: RequestInit) =>
       String(input).endsWith("/.well-known/openid-configuration") ? new Response(null, { status: 502 }) : fakeFetch(input, init)) as typeof fetch;
+    const before = snapshot(box.data);
     await expect(configure(box.ctx)).rejects.toThrow("fail: OpenCloud didn't start in time");
-    expect(readdirSync(box.data).sort()).toEqual(["idm", "search"]);
+    expect(snapshot(box.data)).toEqual(before);
     expect(box.updates).toEqual([]);
     expect(box.restarts).toEqual([]);
   });
