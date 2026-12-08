@@ -3,7 +3,7 @@
   "custom": true,
   "metadata": {
     "name": "Don't Starve Together",
-    "description": "The multiplayer wilderness survival game full of science and magic. Gather, craft and fight to stay alive with friends in a strange and unexplored world, above ground and in its caves. You need a server token from your Klei account: sign in at accounts.klei.com, open Games, then Don't Starve Together Servers, and add a new server.",
+    "description": "The multiplayer wilderness survival game full of science and magic. Gather, craft and fight to stay alive with friends in a strange and unexplored world, above ground and in its caves. The server needs a token from your Klei account, which you can add after install.",
     "icon": "dont-starve-together/icon.png",
     "version": "1.0.0",
     "categories": [
@@ -35,7 +35,7 @@
   },
   "script": {
     "version": "2.0.0",
-    "changeLog": "Moved to the superjump22/dontstarvetogether image, which carries the current game: the old image's base was too old for Klei's server and every start crashed"
+    "changeLog": "Moved to the superjump22/dontstarvetogether image, which carries the current game, and the Klei server token can be added after install"
   },
   "requirements": {
     "locations": [
@@ -61,10 +61,12 @@
   "installation_questions": [
     {
       "question": "Klei server token",
-      "description": "From accounts.klei.com: Games, then Don't Starve Together Servers, then Add New Server.",
+      "description": "From accounts.klei.com: Games, then Don't Starve Together Servers, then Add New Server. You can add it later in Settings.",
       "type": "password",
       "key": "cluster_token",
-      "required": true
+      "required": false,
+      "default": "",
+      "placeholder": "Add it later in Settings"
     }
   ],
   "ensure_directories_exists": [
