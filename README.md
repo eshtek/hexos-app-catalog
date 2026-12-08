@@ -16,6 +16,8 @@ Install scripts are JSON configurations that automate app deployment on HexOS â€
 | [Automatic Ripping Machine](ripping-machine.json) | Rips a disc in the server's drive, and hands it to Radarr and Sonarr |
 | [Bazarr](bazarr.json) | Subtitle management for Sonarr & Radarr |
 | [BentoPDF](bentopdf.json) | PDF editing toolkit |
+| [Beszel Agent](beszel-agent.json) | Reports a server's stats to a Beszel Hub |
+| [Beszel Hub](beszel-hub.json) | Lightweight server monitoring dashboard |
 | [Bindarr](bindarr.json) | Trading card collection manager ([notes](bindarr/README.md)) |
 | [Blinko](blinko.json) | Self-hosted bookmarking and note-taking |
 | [Chaptarr](chaptarr.json) | Book and audiobook collection manager |
