@@ -1,0 +1,164 @@
+{
+  "version": 6,
+  "custom": true,
+  "metadata": {
+    "name": "Call of Duty 4: Modern Warfare",
+    "description": "The 2007 shooter's multiplayer, on a CoD4x server of your own. The server needs files from your own copy of the game: copy the .iwd files from the game's main folder into this app's main folder, and everything from its zone folder into this app's zone folder, then start the server. Players need the CoD4x client patch from cod4x.ovh.",
+    "icon": "call-of-duty-4/icon.png",
+    "version": "21.3",
+    "categories": [
+      "games"
+    ],
+    "screenshots": [
+      "call-of-duty-4/screenshot-1.jpg",
+      "call-of-duty-4/screenshot-2.jpg",
+      "call-of-duty-4/screenshot-3.jpg",
+      "call-of-duty-4/screenshot-4.jpg",
+      "call-of-duty-4/screenshot-5.jpg"
+    ],
+    "keywords": [
+      "call of duty 4",
+      "cod4",
+      "cod4x",
+      "modern warfare",
+      "shooter",
+      "fps",
+      "game server",
+      "dedicated server",
+      "multiplayer"
+    ],
+    "homepage": "https://www.callofduty.com/",
+    "sources": [
+      "https://github.com/qdm12/cod4-docker",
+      "https://github.com/callofduty4x/CoD4x_Server"
+    ]
+  },
+  "script": {
+    "version": "1.1.0",
+    "changeLog": "The server is CoD4x 21, from the CoD4x project's own image, so players with the current CoD4x client can join"
+  },
+  "requirements": {
+    "locations": [
+      "ApplicationsPerformance"
+    ],
+    "specifications": [
+      "2CORE",
+      "2GBRAM",
+      "10GB"
+    ],
+    "permissions": [
+      "READ_WRITE_LOCATIONS"
+    ],
+    "ports": [
+      28960
+    ],
+    "game_port": 28960,
+    "instances": "many"
+  },
+  "ensure_directories_exists": [
+    {
+      "path": "$LOCATION(ApplicationsPerformance)"
+    },
+    {
+      "path": "$LOCATION(ApplicationsPerformance)/$INSTANCE(call-of-duty-4)/main",
+      "owner": {
+        "user": "apps"
+      },
+      "snapshot": {
+        "id": "data"
+      }
+    },
+    {
+      "path": "$LOCATION(ApplicationsPerformance)/$INSTANCE(call-of-duty-4)/zone",
+      "owner": {
+        "user": "apps"
+      }
+    },
+    {
+      "path": "$LOCATION(ApplicationsPerformance)/$INSTANCE(call-of-duty-4)/mods",
+      "owner": {
+        "user": "apps"
+      }
+    },
+    {
+      "path": "$LOCATION(ApplicationsPerformance)/$INSTANCE(call-of-duty-4)/usermaps",
+      "owner": {
+        "user": "apps"
+      }
+    }
+  ],
+  "app_values": {
+    "image": {
+      "repository": "alexandercurl/cod4x-server",
+      "tag": "2026-12@sha256:10518ac02bf5a848b579ff4075bf8e185bdd824fe7e2839d91705c84d06324af",
+      "pull_policy": "missing"
+    },
+    "restart_policy": "unless-stopped",
+    "run_as_custom_user": true,
+    "run_as": {
+      "user": 0,
+      "group": 0
+    },
+    "entrypoint": [
+      "sh",
+      "-c"
+    ],
+    "command": [
+      "sed -i 's/^user:x:1000:/user:x:568:/' /etc/passwd && chown -R user /home/user && exec su user -s /bin/sh -c 'exec /usr/local/bin/entrypoint.sh +set dedicated 2 +set sv_maxclients 24 +exec server.cfg +set rcon_password $RANDOM_STRING(24) +map_rotate'"
+    ],
+    "host_network": false,
+    "ports": [
+      {
+        "bind_mode": "published",
+        "port_number": "$PORT(28960)",
+        "container_port": 28960,
+        "protocol": "udp",
+        "host_ips": []
+      },
+      {
+        "bind_mode": "published",
+        "port_number": "$PORT(28960)",
+        "container_port": 28960,
+        "protocol": "tcp",
+        "host_ips": []
+      }
+    ],
+    "storage": [
+      {
+        "type": "host_path",
+        "mount_path": "/home/user/cod4/main",
+        "host_path_config": {
+          "path": "$LOCATION(ApplicationsPerformance)/$INSTANCE(call-of-duty-4)/main"
+        }
+      },
+      {
+        "type": "host_path",
+        "mount_path": "/home/user/cod4/zone",
+        "host_path_config": {
+          "path": "$LOCATION(ApplicationsPerformance)/$INSTANCE(call-of-duty-4)/zone"
+        }
+      },
+      {
+        "type": "host_path",
+        "mount_path": "/home/user/cod4/mods",
+        "host_path_config": {
+          "path": "$LOCATION(ApplicationsPerformance)/$INSTANCE(call-of-duty-4)/mods"
+        }
+      },
+      {
+        "type": "host_path",
+        "mount_path": "/home/user/cod4/usermaps",
+        "host_path_config": {
+          "path": "$LOCATION(ApplicationsPerformance)/$INSTANCE(call-of-duty-4)/usermaps"
+        }
+      }
+    ],
+    "resources": {
+      "enable_resource_limits": true,
+      "limits": {
+        "cpus": "$CPUS(50%, 2)",
+        "memory": "$MEMORY(25%, 2048)"
+      }
+    }
+  }
+}
