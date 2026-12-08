@@ -239,6 +239,8 @@ Write every published port this way. A bare number is a port the protocol ties t
 
 An installed app's details pane has a row for each hook its owner can run. A hook that links another app has its row on the Connections tab. HexOS takes a hook for a link when it says `"kind": "connect"`, or when it names the other app in `conditions` and keeps the install picker among its surfaces, which is the default for such a hook. A link narrowed to `"surfaces": ["card"]` therefore has to say `"kind": "connect"`, and `bun run validate` refuses one that doesn't. Every other hook is one of the app's own setup actions (Pre-configure Radarr, Ollama's Choose a model), and its row is on the Customize tab. A deck from before that move draws both kinds on Connections, so nothing a hook says about one of the app's own actions should name a tab: not its summary, and not a message its script fails with ("Open Jellyfin in HexOS and run Pre-configure Jellyfin."). A message about a link can name the Connections tab, where both decks draw it.
 
+HandBrake uses `requirements.memory_profile: "video-encoding"` to size new installs for 4K video. Its ordinary `$MEMORY` value is the fallback for older boxes. The card reads **Increase memory** from the current catalog, so introducing this profile and action does not need an app update. Keep the installed script version for this change to avoid offering older boxes a settings rewrite.
+
 A row reads three fields of its hook:
 
 - `title` is the row's name. It is also the label of the hook's step while the app installs, when the hook has no `description`.

@@ -364,6 +364,23 @@ function validate(file: string, script: Record<string, unknown>) {
     for (const problem of videoCardProblems(script)) err(file, problem);
   }
 
+  // TrueNAS refuses an app whose command or entrypoint holds a string longer than this
+  const appValues = isObject(script.app_values) ? script.app_values : {};
+  for (const key of ["command", "entrypoint"]) {
+    const list = appValues[key];
+    if (!Array.isArray(list)) continue;
+    for (const [i, part] of list.entries()) {
+      if (typeof part === "string" && part.length > 1024) {
+        err(file, `app_values.${key}[${i}]: ${part.length} characters, and TrueNAS takes at most 1024`);
+      }
+    }
+  }
+
+  // HexOS's own description of a TrueNAS app, shown in place of TrueNAS's
+  if (script.description !== undefined && (typeof script.description !== "string" || !script.description.trim())) {
+    err(file, "description: must be text when it is given");
+  }
+
   // --- metadata and its assets ---
   const metadata = script.metadata;
   if (isObject(metadata)) {
@@ -1075,6 +1092,9 @@ for (const file of files) {
   try {
     const parsed = JSON.parse(await Bun.file(file).text());
     if (isObject(parsed)) parsedScripts.set(file.replace(/\.json$/, ""), parsed);
+    // TrueNAS installs an app under its id, and takes only a name that starts with a letter
+    if (isObject(parsed) && parsed.custom === true && !/^[a-z]([-a-z0-9]*[a-z0-9])?$/.test(file.replace(/\.json$/, "")))
+      err(file, `"${file.replace(/\.json$/, "")}" isn't a name TrueNAS installs an app under: lower-case letters, numbers and hyphens, starting with a letter`);
   } catch { /* already reported as a parse error */ }
 }
 const linkedApps = new Set<string>();
