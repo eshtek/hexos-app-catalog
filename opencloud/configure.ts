@@ -1,5 +1,5 @@
 // Type imports only: each script is compiled standalone, so runtime imports of sibling files wouldn't resolve.
-import { existsSync, lstatSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 
 import type { HookContext, HookInputDeclaration } from "../_lib/hook_context";
 
@@ -196,7 +196,7 @@ function stop(ctx: HookContext, message: string): never {
 
 const isBlank = (value: unknown): boolean => typeof value === "string" && value.trim() === "";
 
-/** Whether OpenCloud answers at all; a blank chart password keeps it restarting. */
+/** Whether OpenCloud answers at all. */
 async function answers(url: string): Promise<boolean> {
   try {
     return (await fetch(`${url}/.well-known/openid-configuration`, { signal: AbortSignal.timeout(8_000), ...insecure })).ok;
@@ -214,21 +214,57 @@ async function neverAnswers(ctx: HookContext, url: string): Promise<boolean> {
   return true;
 }
 
+/** Whether a file holds the text. Bolt keeps keys as they are, so a name in the database is in the file. */
+function fileHas(path: string, text: string): boolean {
+  try {
+    return lstatSync(path).isFile() && readFileSync(path).includes(text);
+  } catch (error) {
+    // Only a file that isn't there says no: one that can't be read proves nothing
+    if (["ENOENT", "ENOTDIR"].includes((error as NodeJS.ErrnoException).code ?? "")) return false;
+    throw error;
+  }
+}
+
+/** OpenCloud's own sign-in user, which its first start puts in its accounts before anyone can sign in. */
+const hasIdpUser = (data: string): boolean => fileHas(`${data}/idm/idm.boltdb`, "uid=idp,ou=sysusers,o=libregraph-idm");
+
 /**
- * The failed first start leaves a search index with an empty mapping and accounts without OpenCloud's
- * own sign-in user, and OpenCloud dies on both. Each is renamed, never deleted, and the empty file returned
- * for it holds its place so the restarting container can't make it again on the blank password.
+ * A first start that died leaves a search index without its mapping, which OpenCloud then dies on at
+ * every start, and accounts without OpenCloud's own sign-in user, which no one ever signed in to.
+ * A working OpenCloud has both, so it is never taken for one.
  */
-function moveAsideFirstStart(ctx: HookContext): string[] {
+export function failedFirstStart(data: string): boolean {
+  if (!lstatSync(`${data}/search`, { throwIfNoEntry: false })?.isDirectory()) return false;
+  return !fileHas(`${data}/search/bleve-v5/store/root.bolt`, "_mapping") && !hasIdpUser(data);
+}
+
+function dataFolder(ctx: HookContext): string | undefined {
   const data =
     ctx.mounts.find((m) => m.containerPath === "/var/lib/opencloud") ??
     ctx.mounts.find((m) => m.hostPath.replace(/\/+$/, "").endsWith("/opencloud/data"));
-  if (!data) ctx.fail("HexOS couldn't find OpenCloud's data folder, so OpenCloud was left as it is. Run Pre-configure OpenCloud to try again.");
+  return data?.localPath;
+}
+
+/** Removes the empty files that held the moved folders' places, and nothing else. */
+function releasePlaces(paths: string[]): string[] {
+  return paths.filter((path) => {
+    const stat = lstatSync(path, { throwIfNoEntry: false });
+    if (!stat?.isFile() || stat.size !== 0) return false;
+    rmSync(path);
+    return true;
+  });
+}
+
+/**
+ * Renames the failed first start's search index and accounts, never deletes them. The empty file
+ * returned for each holds its place, so the restarting container can't make it again before the restart.
+ */
+function moveAsideFirstStart(ctx: HookContext, data: string): string[] {
   const stamp = new Date().toISOString().replace(/[-:]|\.\d+/g, "");
   const held: string[] = [];
   try {
     for (const name of ["search", "idm"]) {
-      const path = `${data.localPath}/${name}`;
+      const path = `${data}/${name}`;
       if (existsSync(path)) {
         renameSync(path, `${path}.broken-${stamp}`);
         ctx.log(`Moved OpenCloud's ${name} folder from its failed first start aside`);
@@ -238,44 +274,52 @@ function moveAsideFirstStart(ctx: HookContext): string[] {
     }
   } catch (error) {
     releasePlaces(held);
-    ctx.fail("HexOS couldn't move OpenCloud's failed first start aside, so its password was left as it is. Run Pre-configure OpenCloud to try again.", [
+    ctx.fail("HexOS couldn't move OpenCloud's failed first start aside, so OpenCloud was left as it is. Run Pre-configure OpenCloud to try again.", [
       { label: "Error", value: (error as Error).message },
     ]);
   }
   return held;
 }
 
-/** Removes the empty files that held the moved folders' places, and nothing else. */
-function releasePlaces(held: string[]): void {
-  for (const path of held) {
-    const stat = lstatSync(path, { throwIfNoEntry: false });
-    if (stat?.isFile() && stat.size === 0) rmSync(path);
-  }
-}
+type Repair = { replaced?: string; firstStart: boolean };
 
 /**
- * OpenCloud won't start on a blank chart password, which script 1.0.4 left on chart 1.2.66 and later,
- * so one that never started gets a random one, and an empty one a clean first start. Returns the value it replaced.
+ * Repairs an OpenCloud that doesn't answer. Script 1.0.4 left a blank chart password on chart 1.2.66
+ * and later, which OpenCloud won't start on, and its failed first start leaves a search index and
+ * accounts OpenCloud dies on even after a password is set. A blank password gets a random one, and the
+ * folders of a first start that failed are moved aside, whatever the password is now. Returns undefined
+ * when nothing was changed.
  */
-async function fillBlankAdminPassword(ctx: HookContext, url: string): Promise<string | undefined> {
-  if (!ctx.getAppValues || !ctx.updateAppValues) return undefined;
+async function repairFailedStart(ctx: HookContext, url: string): Promise<Repair | undefined> {
+  if (!ctx.getAppValues || !(await neverAnswers(ctx, url))) return undefined;
+  const data = dataFolder(ctx);
+  // A run that died while it held the folders' places leaves them, and OpenCloud can't make its folders over them
+  if (data && releasePlaces([`${data}/search`, `${data}/idm`]).length > 0) ctx.log("Removed the empty files a stopped repair left in OpenCloud's data folder");
   const values = await whenReady(ctx, () => ctx.getAppValues!());
-  const blank = (values.opencloud as { admin_password?: unknown } | undefined)?.admin_password;
-  if (typeof blank !== "string" || !isBlank(blank) || !(await neverAnswers(ctx, url))) return undefined;
-  // Only an empty value surely never started: OpenCloud may have started with whitespace and made accounts
-  const held = blank === "" ? moveAsideFirstStart(ctx) : [];
-  let changed: boolean;
+  const saved = (values.opencloud as { admin_password?: unknown } | undefined)?.admin_password;
+  const blank = typeof saved === "string" && isBlank(saved) && !!ctx.updateAppValues;
+  const failed = !!data && failedFirstStart(data);
+  if (!blank && !failed) return undefined;
+  if (!data && saved === "") ctx.fail("HexOS couldn't find OpenCloud's data folder, so OpenCloud was left as it is. Run Pre-configure OpenCloud to try again.");
+  if (failed && !blank && !ctx.restartApp) ctx.fail("OpenCloud's first start failed, and this server can't restart it yet. Update HexOS, then run Pre-configure OpenCloud again.");
+  const held = failed ? moveAsideFirstStart(ctx, data!) : [];
+  // The next start makes OpenCloud's accounts, with the built-in admin a little after its sign-in page answers
+  const firstStart = !!data && !hasIdpUser(data);
+  let changed = false;
   try {
-    changed = await ctx.updateAppValues((next) => {
-      const opencloud = next.opencloud as { admin_password?: unknown } | undefined;
-      if (opencloud && isBlank(opencloud.admin_password)) opencloud.admin_password = randomPassword();
-    });
+    if (blank) {
+      changed = await ctx.updateAppValues!((next) => {
+        const opencloud = next.opencloud as { admin_password?: unknown } | undefined;
+        if (opencloud && isBlank(opencloud.admin_password)) opencloud.admin_password = randomPassword();
+      });
+      if (changed) ctx.log("Gave OpenCloud the first admin password its settings were missing");
+    }
+    if (failed && !changed) await ctx.restartApp?.();
   } finally {
     releasePlaces(held);
   }
-  if (!changed) return undefined;
-  ctx.log("Gave OpenCloud the first admin password its settings were missing");
-  return blank;
+  if (!failed && !changed) return undefined;
+  return { replaced: changed ? (saved as string) : undefined, firstStart };
 }
 
 export async function configure(ctx: HookContext): Promise<void> {
@@ -283,7 +327,15 @@ export async function configure(ctx: HookContext): Promise<void> {
     { id: "up", message: "Waiting for OpenCloud" },
     { id: "admin", message: "Making your administrator account" },
   ]);
-  const replaced = await fillBlankAdminPassword(ctx, `https://${ctx.host}:${ctx.port}`);
+  if (!ctx.host || !ctx.port) ctx.fail("HexOS couldn't find OpenCloud's address on this server. Run Pre-configure OpenCloud to try again.");
+  const repair = await repairFailedStart(ctx, `https://${ctx.host}:${ctx.port}`);
+  // After an upgrade the hook only repairs a failed start: the sign-in is chosen at install or from the card
+  if (ctx.event === "onAfterUpgrade" && !repair) {
+    await ctx.skipCheckpoint("up", "OpenCloud needed no repair");
+    await ctx.skipCheckpoint("admin", "OpenCloud's sign-in stays as it is");
+    return;
+  }
+  const replaced = repair?.replaced;
   const up = await waitForOpenCloud(ctx, `https://${ctx.host}:${ctx.port}`, 8);
   if ("last" in up) ctx.fail("OpenCloud didn't start in time. Open OpenCloud in HexOS and run Pre-configure OpenCloud to try again.", [{ label: "Last answer", value: up.last }]);
   await ctx.emitCheckpoint("up");
@@ -301,7 +353,7 @@ export async function configure(ctx: HookContext): Promise<void> {
       if (token) return { token, password };
     }
     // OpenCloud's first start makes the built-in admin with the new password, a little after it answers
-    if (replaced !== undefined) throw new Error("OpenCloud's built-in admin isn't ready yet");
+    if (repair?.firstStart) throw new Error("OpenCloud's built-in admin isn't ready yet");
     return null;
   });
   if (builtin) {
