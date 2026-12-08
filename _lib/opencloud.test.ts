@@ -120,6 +120,7 @@ function fakeOpenCloud(
   signIn?: { username: string; password: string },
   answers?: Record<string, string>,
   adminPassword?: string,
+  refuseDelete = false,
 ) {
   const calls: string[] = [];
   const events: string[] = [];
@@ -149,7 +150,15 @@ function fakeOpenCloud(
       const name = decodeURIComponent(path).match(/"(.+)"/)![1];
       return json({ value: name in accounts ? [{ id: name, onPremisesSamAccountName: name }] : [] });
     }
+    if (method === "POST" && path === "/v1.0/me/changePassword") {
+      const me = String(new Headers(init.headers).get("Authorization")).replace("Bearer ", "");
+      const { currentPassword, newPassword } = JSON.parse(String(init.body));
+      if (accounts[me] !== currentPassword) return json({ error: { message: "wrong password" } }, 400);
+      accounts[me] = newPassword;
+      return new Response(null, { status: 204 });
+    }
     if (method === "DELETE") {
+      if (refuseDelete) return json({ error: { message: "refused" } }, 403);
       delete accounts[path.split("/").pop()!];
       return new Response(null, { status: 204 });
     }
@@ -194,6 +203,31 @@ describe("the sign-in", () => {
     const box = fakeOpenCloud({ admin: "admin" }, { username: "admin", password: "a-long-password" });
     await configure(box.ctx);
     expect(box.calls).toEqual(["POST /v1.0/me/changePassword"]);
+  });
+  test("choosing admin as the name on a fresh install changes the chart's password", async () => {
+    const box = fakeOpenCloud({ admin: "generated-chart-password" }, { username: "admin", password: "a-long-password" }, undefined, "generated-chart-password");
+    await configure(box.ctx);
+    expect(box.accounts).toEqual({ admin: "a-long-password" });
+  });
+  test("a refused delete still takes the chart's password from the built-in admin", async () => {
+    const box = fakeOpenCloud({ admin: "generated-chart-password" }, owner, undefined, "generated-chart-password", true);
+    await configure(box.ctx);
+    expect(box.accounts.anna).toBe("a-long-password");
+    expect(box.accounts.admin).not.toBe("generated-chart-password");
+    expect(box.accounts.admin).toHaveLength(40);
+  });
+  test("a failed read of the chart values is tried again, not taken for an older install", async () => {
+    const box = fakeOpenCloud({ admin: "generated-chart-password" }, owner, undefined, "generated-chart-password");
+    const ctx = box.ctx as unknown as { getAppValues: () => Promise<unknown> };
+    const read = ctx.getAppValues;
+    let reads = 0;
+    ctx.getAppValues = async () => {
+      if (reads++ === 0) throw new Error("middleware busy");
+      return read();
+    };
+    await configure(box.ctx);
+    expect(box.accounts).toEqual({ anna: "a-long-password" });
+    expect(box.asked).toEqual([]);
   });
   test("an older install without a chart password still uses its admin/admin default", async () => {
     const box = fakeOpenCloud({ admin: "admin" }, owner);

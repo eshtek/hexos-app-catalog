@@ -127,16 +127,16 @@ async function makeAdministrator(url: string, token: string, signIn: SignIn): Pr
 }
 
 /** A fresh OpenCloud: the owner's account replaces the built-in admin. */
-async function replaceBuiltinAdmin(url: string, builtin: string, signIn: SignIn): Promise<void> {
+async function replaceBuiltinAdmin(url: string, builtin: { token: string; password: string }, signIn: SignIn): Promise<void> {
   const username = signIn.username.toLowerCase();
-  if (username === "admin") return changeOwnPassword(url, builtin, "admin", signIn.password);
-  await makeAdministrator(url, builtin, signIn);
+  if (username === "admin") return changeOwnPassword(url, builtin.token, builtin.password, signIn.password);
+  await makeAdministrator(url, builtin.token, signIn);
   // Only once the new administrator works does the built-in one go. It stays gone across restarts.
   const token = await login(url, username, signIn.password);
   if (!token) throw new Error(`${username} was made but can't sign in`);
   const admin = await findUser(url, token, "admin");
   const removed = admin ? await graph(url, token, `/v1.0/users/${admin.id}`, "DELETE") : { status: 204 };
-  if (removed.status >= 300) await changeOwnPassword(url, builtin, "admin", randomPassword());
+  if (removed.status >= 300) await changeOwnPassword(url, builtin.token, builtin.password, randomPassword());
 }
 
 const signInQuestions: HookInputDeclaration[] = [
@@ -203,14 +203,15 @@ export async function configure(ctx: HookContext): Promise<void> {
   const url = up.issuer;
   const done = `Sign in at ${url} with the sign-in you chose.`;
 
-  // TrueNAS persists the chart value alongside the app. Older installs have no value here and
-  // created OpenCloud with its old admin/admin default, so retain that path for them.
-  const appValues = await ctx.getAppValues?.().catch(() => undefined);
-  const configuredPassword = (appValues?.opencloud as { admin_password?: unknown } | undefined)?.admin_password;
-  const initialPassword = typeof configuredPassword === "string" && configuredPassword ? configuredPassword : "admin";
+  // The chart's first-start password, or admin/admin on an install from before the chart took one
   const builtin = await whenReady(ctx, async () => {
-    const configured = await login(url, "admin", initialPassword);
-    return configured ?? (initialPassword === "admin" ? null : login(url, "admin", "admin"));
+    const values = ctx.getAppValues ? await ctx.getAppValues() : undefined;
+    const saved = (values?.opencloud as { admin_password?: unknown } | undefined)?.admin_password;
+    for (const password of new Set([typeof saved === "string" && saved ? saved : "admin", "admin"])) {
+      const token = await login(url, "admin", password);
+      if (token) return { token, password };
+    }
+    return null;
   });
   if (builtin) {
     const signIn =
