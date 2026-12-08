@@ -244,15 +244,18 @@ const hasIdpUser = (data: string): boolean => fileHas(`${data}/idm/idm.boltdb`, 
 const accountsWithoutIdp = (data: string): boolean => readIfThere(`${data}/idm/idm.boltdb`) !== undefined && !hasIdpUser(data);
 
 /**
- * Accounts without OpenCloud's own sign-in user while OpenCloud answers, for a minute. A first start
- * adds that user seconds after the database appears, so only one that died stays without it.
+ * Accounts without OpenCloud's own sign-in user while OpenCloud answers, watched for a minute. A first
+ * start adds that user seconds after the database appears, so only one that stays without it for
+ * three looks in a row (twenty seconds) died. A database that appears during the minute counts too.
  */
 async function accountsStayWithoutIdp(ctx: HookContext, url: string, data: string): Promise<boolean> {
+  let without = 0;
   for (let probe = 0; probe < 6; probe++) {
     if (probe > 0) await ctx.sleep(10_000);
-    if (!accountsWithoutIdp(data)) return false;
+    if (hasIdpUser(data)) return false;
+    without = accountsWithoutIdp(data) ? without + 1 : 0;
   }
-  return answers(url);
+  return without >= 3 && answers(url);
 }
 
 /**
@@ -375,7 +378,7 @@ function putBack(moved: Moved): void {
  * each moved folder's place, so the restarting container can't make it again before the restart.
  * OpenCloud makes the moved files again at its next start.
  */
-function moveAside(ctx: HookContext, data: string, paths: string[]): Moved {
+function moveAside(ctx: HookContext, data: string, paths: string[], hold: boolean): Moved {
   const stamp = new Date().toISOString().replace(/[-:]|\.\d+/g, "");
   const moved: Moved = { held: [], renamed: [] };
   try {
@@ -386,7 +389,7 @@ function moveAside(ctx: HookContext, data: string, paths: string[]): Moved {
         moved.renamed.push([path, `${path}.broken-${stamp}`]);
         ctx.log(`Moved OpenCloud's ${name} from a start that failed aside`);
       }
-      if (HELD.includes(name)) {
+      if (hold && HELD.includes(name)) {
         writeFileSync(path, "", { flag: "wx" });
         moved.held.push(path);
       }
@@ -409,9 +412,16 @@ type Repair = { replaced?: string; firstStart: boolean };
  * random one (the update restarts it), anything else a restart. What was moved goes back when nothing
  * restarted OpenCloud. Returns undefined when nothing was changed.
  */
-async function startClean(ctx: HookContext, data: string | undefined, broken: string[], saved: unknown, blank: boolean): Promise<Repair | undefined> {
+async function startClean(
+  ctx: HookContext,
+  data: string | undefined,
+  broken: string[],
+  saved: unknown,
+  blank: boolean,
+  hold = true,
+): Promise<Repair | undefined> {
   if (broken.length > 0 && !blank && !ctx.restartApp) ctx.fail(CANT_RESTART);
-  const moved: Moved = broken.length > 0 ? moveAside(ctx, data!, broken) : { held: [], renamed: [] };
+  const moved: Moved = broken.length > 0 ? moveAside(ctx, data!, broken, hold) : { held: [], renamed: [] };
   // The next start makes OpenCloud's accounts, with the built-in admin a little after its sign-in page answers
   const firstStart = !!data && !hasIdpUser(data);
   let changed = false;
@@ -441,11 +451,14 @@ async function startClean(ctx: HookContext, data: string | undefined, broken: st
   return { replaced: changed ? (saved as string) : undefined, firstStart };
 }
 
-/** Accounts a start that died made without OpenCloud's own sign-in user go aside, and OpenCloud starts again to make them whole. */
+/**
+ * Accounts a start that died made without OpenCloud's own sign-in user go aside, and OpenCloud starts
+ * again to make them whole. OpenCloud is running, not restarting on its own, so nothing holds the folder's place.
+ */
 async function repairAccounts(ctx: HookContext, url: string, data: string | undefined): Promise<boolean> {
   if (!data || !(await accountsStayWithoutIdp(ctx, url, data))) return false;
   ctx.log("OpenCloud answers, but its accounts were made without its own sign-in user");
-  await startClean(ctx, data, [`${data}/idm`], undefined, false);
+  await startClean(ctx, data, [`${data}/idm`], undefined, false, false);
   return true;
 }
 

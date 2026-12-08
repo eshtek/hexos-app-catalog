@@ -597,6 +597,53 @@ describe("the sign-in", () => {
     expect(movedAside(box.data).filter((path) => path.startsWith("idm."))).toHaveLength(2);
     expect(box.accounts).toEqual({ anna: "a-long-password" });
   });
+  test("accounts a repaired start makes without OpenCloud's own sign-in user after it answers are caught too", async () => {
+    const box = fakeOpenCloud({}, owner, undefined, "generated-chart-password", false, "row87");
+    const fakeFetch = globalThis.fetch;
+    // The repaired start answers before its accounts are on disk, then makes them without the idp user
+    let stage: "before" | "answered" | "made" = "before";
+    globalThis.fetch = (async (input: string, init?: RequestInit) => {
+      const answer = await fakeFetch(input, init);
+      if (stage === "before" && box.restarts.length === 1 && String(input).endsWith("/.well-known/openid-configuration") && answer.ok) {
+        rmSync(join(box.data, "idm"), { recursive: true });
+        delete box.accounts.admin;
+        stage = "answered";
+      }
+      return answer;
+    }) as typeof fetch;
+    const ctx = box.ctx as unknown as { sleep: (ms: number) => Promise<void> };
+    const sleep = ctx.sleep;
+    ctx.sleep = async (ms) => {
+      await sleep(ms);
+      if (stage === "answered") {
+        mkdirSync(join(box.data, "idm"));
+        writeFileSync(join(box.data, "idm", "idm.boltdb"), "dn2id");
+        stage = "made";
+        setSystemTime(new Date(realNow() + 120_000));
+      }
+    };
+    try {
+      await configure(box.ctx);
+    } finally {
+      setSystemTime();
+    }
+    expect(stage).toBe("made");
+    expect(box.restarts).toEqual(["restart", "restart"]);
+    expect(box.accounts).toEqual({ anna: "a-long-password" });
+  });
+  test("repairing the accounts of an OpenCloud that answers leaves no empty file in the folder's place", async () => {
+    const box = fakeOpenCloud({}, owner, undefined, "generated-chart-password", false, "no-idp-user");
+    const ctx = box.ctx as unknown as { restartApp: () => Promise<void> };
+    const restart = ctx.restartApp;
+    let placeholder = true;
+    ctx.restartApp = async () => {
+      placeholder = !!lstatSync(join(box.data, "idm"), { throwIfNoEntry: false })?.isFile();
+      await restart();
+    };
+    await configure(box.ctx);
+    expect(placeholder).toBe(false);
+    expect(box.accounts).toEqual({ anna: "a-long-password" });
+  });
   test("a first start that adds OpenCloud's own sign-in user within the minute is left alone", async () => {
     const box = fakeOpenCloud({ admin: "generated-chart-password" }, owner, undefined, "generated-chart-password", false, "no-idp-user");
     const ctx = box.ctx as unknown as { sleep: (ms: number) => Promise<void> };
