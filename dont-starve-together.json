@@ -34,8 +34,8 @@
     ]
   },
   "script": {
-    "version": "2.0.0",
-    "changeLog": "Moved to the superjump22/dontstarvetogether image, which carries the current game, and the Klei server token can be added after install"
+    "version": "2.1.0",
+    "changeLog": "Downloads the Steam Workshop mods each world lists in its modoverrides.lua as the server starts"
   },
   "requirements": {
     "locations": [
@@ -100,7 +100,7 @@
       "-c"
     ],
     "command": [
-      "c=/data/DoNotStarveTogether/Cluster_1\nmkdir -p \"$c/Master\" \"$c/Caves\"\n[ -f \"$c/cluster.ini\" ] || printf '%s\\ncluster_key = %s\\n' \"$1\" \"$(head -c 12 /dev/urandom | od -An -tx1 | tr -d ' \\n')\" > \"$c/cluster.ini\"\n[ -f \"$c/Master/server.ini\" ] || printf '%s\\n' \"$2\" > \"$c/Master/server.ini\"\n[ -f \"$c/Caves/server.ini\" ] || printf '%s\\n' \"$3\" > \"$c/Caves/server.ini\"\n[ -f \"$c/Caves/worldgenoverride.lua\" ] || printf '%s\\n' \"$4\" > \"$c/Caves/worldgenoverride.lua\"\n[ -z \"${DST_CLUSTER_TOKEN}\" ] || printf '%s' \"${DST_CLUSTER_TOKEN}\" > \"$c/cluster_token.txt\"\nfor s in Caves Master; do ./dontstarve_dedicated_server_nullrenderer_x64 -skip_update_server_mods -persistent_storage_root /data -conf_dir DoNotStarveTogether -cluster Cluster_1 -shard $s & done\ntrap 'kill -TERM $(jobs -p)' TERM INT\nwait -n\nkill -TERM $(jobs -p) 2>/dev/null\nwait",
+      "c=/data/DoNotStarveTogether/Cluster_1\na=\"-persistent_storage_root /data -conf_dir DoNotStarveTogether -cluster Cluster_1 -ugc_directory /data/ugc\"\ns=./dontstarve_dedicated_server_nullrenderer_x64\nm=../mods/dedicated_server_mods_setup.lua\nmkdir -p \"$c/Master\" \"$c/Caves\" /data/ugc\n[ -f \"$c/cluster.ini\" ] || printf '%s\\ncluster_key = %s\\n' \"$1\" \"$(head -c 12 /dev/urandom | od -An -tx1 | tr -d ' \\n')\" > \"$c/cluster.ini\"\nw() { [ -f \"$c/$1\" ] || printf '%s\\n' \"$2\" > \"$c/$1\"; }\nw Master/server.ini \"$2\"; w Caves/server.ini \"$3\"; w Caves/worldgenoverride.lua \"$4\"\n[ -z \"${DST_CLUSTER_TOKEN}\" ] || printf '%s' \"${DST_CLUSTER_TOKEN}\" > \"$c/cluster_token.txt\"\ncat \"$c\"/*/modoverrides.lua 2>/dev/null | grep -o 'workshop-[0-9]*' | sort -u | sed 's/workshop-\\(.*\\)/ServerModSetup(\"\\1\")/' > $m\n[ -s $m ] && $s -only_update_server_mods $a\nfor h in Caves Master; do $s -skip_update_server_mods $a -shard $h & done\ntrap 'kill -TERM $(jobs -p)' TERM INT\nwait -n\nkill -TERM $(jobs -p) 2>/dev/null\nwait",
       "dst",
       "[GAMEPLAY]\ngame_mode = survival\nmax_players = 6\npvp = false\npause_when_empty = true\n\n[NETWORK]\ncluster_name = HexOS Server\ncluster_description = \ncluster_intention = cooperative\nlan_only_cluster = false\n\n[MISC]\nconsole_enabled = true\n\n[SHARD]\nshard_enabled = true\nbind_ip = 127.0.0.1\nmaster_ip = 127.0.0.1\nmaster_port = 10998",
       "[SHARD]\nis_master = true\n\n[NETWORK]\nserver_port = 10999\n\n[STEAM]\nmaster_server_port = 12346\nauthentication_port = 8766",
