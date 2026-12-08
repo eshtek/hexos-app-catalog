@@ -34,8 +34,8 @@
     ]
   },
   "script": {
-    "version": "1.0.0",
-    "changeLog": "Initial curation: a Don't Starve Together server with its caves, which players find in the game's server list or join on the server's own address"
+    "version": "1.1.0",
+    "changeLog": "The server starts again after Steam began refusing updates to the copy of the game its image holds (Jamesits/docker-dst-server#69)"
   },
   "requirements": {
     "locations": [
@@ -98,7 +98,7 @@
       "-c"
     ],
     "command": [
-      "usermod -o -u 568 dst && groupmod -o -g 568 dst && exec entrypoint.sh supervisord -c /etc/supervisor/supervisor.conf -n"
+      "rm -f /opt/dst_server/steamapps/appmanifest_343050.acf && usermod -o -u 568 dst && groupmod -o -g 568 dst && exec entrypoint.sh supervisord -c /etc/supervisor/supervisor.conf -n"
     ],
     "envs": [
       {
