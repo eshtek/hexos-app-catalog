@@ -35,8 +35,8 @@
     ]
   },
   "script": {
-    "version": "1.0.0",
-    "changeLog": "Initial curation: a Nitrox server for Subnautica that players join on the server's own address"
+    "version": "1.1.0",
+    "changeLog": "The server no longer asks the owner's router to open its port to the internet (Nitrox's AutoPortForward)"
   },
   "requirements": {
     "locations": [
@@ -83,6 +83,13 @@
       "pull_policy": "missing"
     },
     "restart_policy": "unless-stopped",
+    "entrypoint": [
+      "sh",
+      "-c"
+    ],
+    "command": [
+      "f='/app/config/Nitrox/saves/My World/server.cfg'; if [ -f \"$f\" ]; then sed -i 's/^AutoPortForward=.*/AutoPortForward=False/' \"$f\"; else mkdir -p '/app/config/Nitrox/saves/My World' && printf 'AutoPortForward=False\\n' > \"$f\"; fi; exec CMBoot"
+    ],
     "tty": true,
     "stdin": true,
     "envs": [
