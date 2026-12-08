@@ -1,0 +1,222 @@
+{
+  "version": 6,
+  "custom": true,
+  "metadata": {
+    "name": "7 Days to Die",
+    "description": "An open-world survival game in a land overrun by the undead. Scavenge, craft, build a base and hold it through the blood moon horde that comes every seventh night, alone or with friends. The first start downloads the game, which takes a while.",
+    "icon": "seven-days-to-die/icon.png",
+    "version": "1.0.0",
+    "categories": [
+      "games"
+    ],
+    "screenshots": [
+      "seven-days-to-die/screenshot-1.jpg",
+      "seven-days-to-die/screenshot-2.jpg",
+      "seven-days-to-die/screenshot-3.jpg",
+      "seven-days-to-die/screenshot-4.jpg",
+      "seven-days-to-die/screenshot-5.jpg"
+    ],
+    "keywords": [
+      "7 days to die",
+      "7dtd",
+      "7d2d",
+      "zombies",
+      "survival",
+      "crafting",
+      "game server",
+      "dedicated server",
+      "multiplayer",
+      "steam"
+    ],
+    "homepage": "https://7daystodie.com/",
+    "sources": [
+      "https://github.com/indifferentbroccoli/7d2d-server-docker"
+    ]
+  },
+  "script": {
+    "version": "1.0.0",
+    "changeLog": "Initial curation: a 7 Days to Die server that players join on the server's own address"
+  },
+  "requirements": {
+    "locations": [
+      "ApplicationsPerformance"
+    ],
+    "specifications": [
+      "4CORE",
+      "12GBRAM",
+      "20GB"
+    ],
+    "permissions": [
+      "READ_WRITE_LOCATIONS"
+    ],
+    "ports": [
+      26900,
+      26901,
+      26902
+    ],
+    "game_port": 26900,
+    "instances": "many"
+  },
+  "installation_questions": [
+    {
+      "question": "Server name",
+      "type": "text",
+      "key": "server_name",
+      "required": true,
+      "default": "HexOS 7 Days to Die"
+    },
+    {
+      "question": "Password",
+      "description": "Players type it when they join.",
+      "type": "password",
+      "key": "server_password",
+      "required": false,
+      "default": "",
+      "placeholder": "Leave blank for no password"
+    }
+  ],
+  "ensure_directories_exists": [
+    {
+      "path": "$LOCATION(ApplicationsPerformance)"
+    },
+    {
+      "path": "$LOCATION(ApplicationsPerformance)/$INSTANCE(seven-days-to-die)/data",
+      "owner": {
+        "user": "apps"
+      },
+      "snapshot": {
+        "id": "data"
+      }
+    },
+    {
+      "path": "$LOCATION(ApplicationsPerformance)/$INSTANCE(seven-days-to-die)/server",
+      "owner": {
+        "user": "apps"
+      }
+    }
+  ],
+  "app_values": {
+    "image": {
+      "repository": "indifferentbroccoli/7d2d-server-docker",
+      "tag": "v1.0.0@sha256:9c660fec80f43bf650c081d4f886cceb5a4284d0f02b1b3ee50d42a4d8a839c7",
+      "pull_policy": "missing"
+    },
+    "restart_policy": "unless-stopped",
+    "envs": [
+      {
+        "name": "SERVER_NAME",
+        "value": "$QUESTION(server_name)"
+      },
+      {
+        "name": "SERVER_PASSWORD",
+        "value": "$QUESTION(server_password)"
+      },
+      {
+        "name": "MAX_PLAYERS",
+        "value": "8"
+      },
+      {
+        "name": "SERVER_VISIBILITY",
+        "value": "2"
+      },
+      {
+        "name": "SERVER_PORT",
+        "value": "26900"
+      },
+      {
+        "name": "GAME_WORLD",
+        "value": "Navezgane"
+      },
+      {
+        "name": "GAME_NAME",
+        "value": "HexOS"
+      },
+      {
+        "name": "GAME_DIFFICULTY",
+        "value": "1"
+      },
+      {
+        "name": "TELNET_ENABLED",
+        "value": "true"
+      },
+      {
+        "name": "TELNET_PORT",
+        "value": "8081"
+      },
+      {
+        "name": "TELNET_PASSWORD",
+        "value": "$RANDOM_STRING(24)"
+      },
+      {
+        "name": "WEB_DASHBOARD_ENABLED",
+        "value": "false"
+      },
+      {
+        "name": "GENERATE_SETTINGS",
+        "value": "true"
+      },
+      {
+        "name": "PUID",
+        "value": "568"
+      },
+      {
+        "name": "PGID",
+        "value": "568"
+      }
+    ],
+    "host_network": false,
+    "ports": [
+      {
+        "bind_mode": "published",
+        "port_number": "$PORT(26900)",
+        "container_port": 26900,
+        "protocol": "udp",
+        "host_ips": []
+      },
+      {
+        "bind_mode": "published",
+        "port_number": "$PORT(26900)",
+        "container_port": 26900,
+        "protocol": "tcp",
+        "host_ips": []
+      },
+      {
+        "bind_mode": "published",
+        "port_number": "$PORT(26901)",
+        "container_port": 26901,
+        "protocol": "udp",
+        "host_ips": []
+      },
+      {
+        "bind_mode": "published",
+        "port_number": "$PORT(26902)",
+        "container_port": 26902,
+        "protocol": "udp",
+        "host_ips": []
+      }
+    ],
+    "storage": [
+      {
+        "type": "host_path",
+        "mount_path": "/7d2d",
+        "host_path_config": {
+          "path": "$LOCATION(ApplicationsPerformance)/$INSTANCE(seven-days-to-die)/server"
+        }
+      },
+      {
+        "type": "host_path",
+        "mount_path": "/home/steam/.local/share/7DaysToDie",
+        "host_path_config": {
+          "path": "$LOCATION(ApplicationsPerformance)/$INSTANCE(seven-days-to-die)/data"
+        }
+      }
+    ],
+    "resources": {
+      "enable_resource_limits": true,
+      "limits": {
+        "cpus": "$CPUS(50%, 2)",
+        "memory": "$MEMORY(50%, 8192)"
+      }
+    }
+  }
+}
