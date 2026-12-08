@@ -255,30 +255,39 @@ function releasePlaces(paths: string[]): string[] {
   });
 }
 
+type Moved = { held: string[]; renamed: Array<[from: string, to: string]> };
+
+/** Puts the moved folders back, so a run that can't finish the repair leaves its marks for the next one. */
+function putBack(moved: Moved): void {
+  releasePlaces(moved.held);
+  for (const [from, to] of moved.renamed) if (!existsSync(from)) renameSync(to, from);
+}
+
 /**
  * Renames the failed first start's search index and accounts, never deletes them. The empty file
- * returned for each holds its place, so the restarting container can't make it again before the restart.
+ * held for each holds its place, so the restarting container can't make it again before the restart.
  */
-function moveAsideFirstStart(ctx: HookContext, data: string): string[] {
+function moveAsideFirstStart(ctx: HookContext, data: string): Moved {
   const stamp = new Date().toISOString().replace(/[-:]|\.\d+/g, "");
-  const held: string[] = [];
+  const moved: Moved = { held: [], renamed: [] };
   try {
     for (const name of ["search", "idm"]) {
       const path = `${data}/${name}`;
       if (existsSync(path)) {
         renameSync(path, `${path}.broken-${stamp}`);
+        moved.renamed.push([path, `${path}.broken-${stamp}`]);
         ctx.log(`Moved OpenCloud's ${name} folder from its failed first start aside`);
       }
       writeFileSync(path, "", { flag: "wx" });
-      held.push(path);
+      moved.held.push(path);
     }
   } catch (error) {
-    releasePlaces(held);
+    putBack(moved);
     ctx.fail("HexOS couldn't move OpenCloud's failed first start aside, so OpenCloud was left as it is. Run Pre-configure OpenCloud to try again.", [
       { label: "Error", value: (error as Error).message },
     ]);
   }
-  return held;
+  return moved;
 }
 
 type Repair = { replaced?: string; firstStart: boolean };
@@ -294,15 +303,17 @@ async function repairFailedStart(ctx: HookContext, url: string): Promise<Repair 
   if (!ctx.getAppValues || !(await neverAnswers(ctx, url))) return undefined;
   const data = dataFolder(ctx);
   // A run that died while it held the folders' places leaves them, and OpenCloud can't make its folders over them
-  if (data && releasePlaces([`${data}/search`, `${data}/idm`]).length > 0) ctx.log("Removed the empty files a stopped repair left in OpenCloud's data folder");
+  const released = !!data && releasePlaces([`${data}/search`, `${data}/idm`]).length > 0;
+  if (released) ctx.log("Removed the empty files a stopped repair left in OpenCloud's data folder");
   const values = await whenReady(ctx, () => ctx.getAppValues!());
   const saved = (values.opencloud as { admin_password?: unknown } | undefined)?.admin_password;
   const blank = typeof saved === "string" && isBlank(saved) && !!ctx.updateAppValues;
   const failed = !!data && failedFirstStart(data);
-  if (!blank && !failed) return undefined;
+  // Without those files OpenCloud's next start is the clean one the stopped repair was making
+  if (!blank && !failed) return released ? { firstStart: !hasIdpUser(data!) } : undefined;
   if (!data && saved === "") ctx.fail("HexOS couldn't find OpenCloud's data folder, so OpenCloud was left as it is. Run Pre-configure OpenCloud to try again.");
   if (failed && !blank && !ctx.restartApp) ctx.fail("OpenCloud's first start failed, and this server can't restart it yet. Update HexOS, then run Pre-configure OpenCloud again.");
-  const held = failed ? moveAsideFirstStart(ctx, data!) : [];
+  const moved: Moved = failed ? moveAsideFirstStart(ctx, data!) : { held: [], renamed: [] };
   // The next start makes OpenCloud's accounts, with the built-in admin a little after its sign-in page answers
   const firstStart = !!data && !hasIdpUser(data);
   let changed = false;
@@ -314,9 +325,19 @@ async function repairFailedStart(ctx: HookContext, url: string): Promise<Repair 
       });
       if (changed) ctx.log("Gave OpenCloud the first admin password its settings were missing");
     }
-    if (failed && !changed) await ctx.restartApp?.();
+    if (failed && !changed) {
+      if (!ctx.restartApp) {
+        putBack(moved);
+        ctx.fail("OpenCloud's first start failed, and this server can't restart it yet. Update HexOS, then run Pre-configure OpenCloud again.");
+      }
+      await ctx.restartApp();
+    }
+  } catch (error) {
+    // Nothing restarted OpenCloud on the moved folders, so they go back for the next run to find
+    if (!changed) putBack(moved);
+    throw error;
   } finally {
-    releasePlaces(held);
+    releasePlaces(moved.held);
   }
   if (!failed && !changed) return undefined;
   return { replaced: changed ? (saved as string) : undefined, firstStart };

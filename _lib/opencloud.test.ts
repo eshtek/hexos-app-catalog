@@ -438,6 +438,22 @@ describe("the sign-in", () => {
     expect(box.restarts).toEqual([]);
     expect(box.accounts).toEqual({ anna: "a-long-password" });
   });
+  test("after an upgrade, the clean start a stopped repair left behind still gets the owner's sign-in", async () => {
+    const box = fakeOpenCloud({}, undefined, owner, "generated-chart-password");
+    (box.ctx as unknown as { event: string }).event = "onAfterUpgrade";
+    for (const name of ["search", "idm"]) writeFileSync(join(box.data, name), "");
+    const fakeFetch = globalThis.fetch;
+    let logons = 0;
+    globalThis.fetch = (async (input: string, init?: RequestInit) => {
+      if (String(input).endsWith("/.well-known/openid-configuration") && existsSync(join(box.data, "search"))) return new Response(null, { status: 502 });
+      // The sign-in page answers before the built-in admin is made
+      if (String(input).includes("/identifier/_/logon") && ++logons === 3) box.accounts.admin = "generated-chart-password";
+      return fakeFetch(input, init);
+    }) as typeof fetch;
+    await configure(box.ctx);
+    expect(box.events).toEqual(["done:up", "done:admin"]);
+    expect(box.accounts).toEqual({ anna: "a-long-password" });
+  });
   test("the failed first start's marks are read from the files themselves", async () => {
     const { failedFirstStart } = await import("../opencloud/configure");
     const root = mkdtempSync(join(tmpdir(), "opencloud-marks-"));
@@ -496,6 +512,22 @@ describe("the sign-in", () => {
     }
     await expect(configure(box.ctx)).rejects.toThrow("fail: HexOS couldn't move OpenCloud's failed first start aside");
     expect(box.values.opencloud.admin_password).toBe("");
+    expect(existsSync(join(box.data, "idm", "idm.boltdb"))).toBe(true);
+    // The search index moved first goes back, so the next run still finds the failed start
+    expect(existsSync(join(box.data, "search", "bleve-v5", "store", "root.bolt"))).toBe(true);
+    expect(readdirSync(box.data).filter((name) => name.startsWith("search."))).toEqual([]);
+  });
+  test("an update that changed nothing on a box that can't restart apps puts the folders back", async () => {
+    const box = fakeOpenCloud({}, owner, undefined, "", false, "broken");
+    const ctx = box.ctx as unknown as { restartApp?: unknown; updateAppValues: (c: (v: Record<string, unknown>) => void) => Promise<boolean> };
+    ctx.restartApp = undefined;
+    // Someone else set the password between the hook's read and its update
+    ctx.updateAppValues = async () => {
+      box.values.opencloud.admin_password = "set-by-someone-else";
+      return false;
+    };
+    await expect(configure(box.ctx)).rejects.toThrow("fail: OpenCloud's first start failed, and this server can't restart it yet");
+    expect(readdirSync(box.data).sort()).toEqual(["idm", "search"]);
     expect(existsSync(join(box.data, "idm", "idm.boltdb"))).toBe(true);
   });
   for (const [name, live, accounts] of [
