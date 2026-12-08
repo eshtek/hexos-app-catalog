@@ -364,6 +364,18 @@ function validate(file: string, script: Record<string, unknown>) {
     for (const problem of videoCardProblems(script)) err(file, problem);
   }
 
+  // TrueNAS refuses an app whose command or entrypoint holds a string longer than this
+  const appValues = isObject(script.app_values) ? script.app_values : {};
+  for (const key of ["command", "entrypoint"]) {
+    const list = appValues[key];
+    if (!Array.isArray(list)) continue;
+    for (const [i, part] of list.entries()) {
+      if (typeof part === "string" && part.length > 1024) {
+        err(file, `app_values.${key}[${i}]: ${part.length} characters, and TrueNAS takes at most 1024`);
+      }
+    }
+  }
+
   // --- metadata and its assets ---
   const metadata = script.metadata;
   if (isObject(metadata)) {
