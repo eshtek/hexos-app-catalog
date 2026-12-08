@@ -627,7 +627,7 @@ describe("the sign-in", () => {
     } finally {
       setSystemTime();
     }
-    expect(stage).toBe("made");
+    expect(stage as string).toBe("made");
     expect(box.restarts).toEqual(["restart", "restart"]);
     expect(box.accounts).toEqual({ anna: "a-long-password" });
   });
