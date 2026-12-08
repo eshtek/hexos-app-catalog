@@ -92,8 +92,8 @@
     "restart_policy": "unless-stopped",
     "run_as_custom_user": true,
     "run_as": {
-      "user": 568,
-      "group": 568
+      "user": 0,
+      "group": 0
     },
     "entrypoint": [
       "bash",
