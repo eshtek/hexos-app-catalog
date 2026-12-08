@@ -3,7 +3,7 @@
   "custom": true,
   "metadata": {
     "name": "Subnautica (Nitrox)",
-    "description": "Subnautica with friends, through the Nitrox multiplayer mod. Explore an alien ocean, build bases and survive together. The server needs your own copy of the game: copy your Subnautica folder's contents (in Steam, right-click the game, then Manage, then Browse local files) into this app's subnautica folder, then start the server. Each player installs Nitrox from nitrox.rux.gg and joins with the server's address.",
+    "description": "Start your Subnautica adventure in multiplayer mode together with your friends, powered by the Nitrox mod: An open-source modification for the game Subnautica. The project is maintained by the community with regular support and updates from its contributors.",
     "icon": "subnautica-nitrox/icon.png",
     "version": "1.8.1",
     "categories": [
@@ -36,7 +36,7 @@
   },
   "script": {
     "version": "1.1.0",
-    "changeLog": "The server no longer asks the owner's router to open its port to the internet (Nitrox's AutoPortForward)"
+    "changeLog": "The server no longer asks the owner's router to open its port to the internet (Nitrox's AutoPortForward), and a new server takes 12 players"
   },
   "requirements": {
     "locations": [
@@ -88,7 +88,7 @@
       "-c"
     ],
     "command": [
-      "f='/app/config/Nitrox/saves/My World/server.cfg'; if [ -f \"$f\" ]; then sed -i 's/^AutoPortForward=.*/AutoPortForward=False/' \"$f\"; else mkdir -p '/app/config/Nitrox/saves/My World' && printf 'AutoPortForward=False\\n' > \"$f\"; fi; exec CMBoot"
+      "f='/app/config/Nitrox/saves/My World/server.cfg'; if [ -f \"$f\" ]; then sed -i 's/^AutoPortForward=.*/AutoPortForward=False/' \"$f\"; else mkdir -p '/app/config/Nitrox/saves/My World' && printf 'AutoPortForward=False\\nMaxConnections=12\\n' > \"$f\"; fi; exec CMBoot"
     ],
     "tty": true,
     "stdin": true,
