@@ -130,7 +130,11 @@ function fakeOpenCloud(
     const url = String(input);
     const method = init.method ?? "GET";
     const json = (data: unknown, status = 200) => new Response(JSON.stringify(data), { status });
-    if (url.endsWith("/.well-known/openid-configuration")) return json({ issuer: "https://box:30134" });
+    if (url.endsWith("/.well-known/openid-configuration")) {
+      // A blank chart password keeps an OpenCloud that never started from starting
+      const blank = values.opencloud.admin_password?.trim() === "" && Object.keys(accounts).length === 0;
+      return blank ? new Response(null, { status: 502 }) : json({ issuer: "https://box:30134" });
+    }
     if (url.includes("/identifier/_/logon")) {
       const [user, password] = JSON.parse(String(init.body)).params;
       if (accounts[user] !== password) return new Response(null, { status: 204 });
@@ -166,11 +170,27 @@ function fakeOpenCloud(
     if (path.endsWith("/appRoleAssignments") && method === "GET") return json({ value: [] });
     return json({}, 201);
   }) as typeof fetch;
+  const values: { opencloud: { admin_password?: string } } = {
+    opencloud: adminPassword === undefined ? {} : { admin_password: adminPassword },
+  };
+  const updates: string[] = [];
   const ctx = {
     host: "box",
     port: 30134,
     signIn,
-    getAppValues: async () => ({ opencloud: adminPassword ? { admin_password: adminPassword } : {} }),
+    log: () => {},
+    getAppValues: async () => structuredClone(values),
+    // An OpenCloud that never started takes the new chart password on its first start
+    updateAppValues: async (change: (next: Record<string, unknown>) => void) => {
+      const next = structuredClone(values);
+      change(next);
+      if (JSON.stringify(next) === JSON.stringify(values)) return false;
+      updates.push("update");
+      Object.assign(values, next);
+      const password = values.opencloud.admin_password;
+      if (Object.keys(accounts).length === 0 && password) accounts.admin = password;
+      return true;
+    },
     registerCheckpoints: async () => {},
     emitCheckpoint: async (id: string) => void events.push(`done:${id}`),
     skipCheckpoint: async (id: string) => void events.push(`skip:${id}`),
@@ -187,7 +207,7 @@ function fakeOpenCloud(
       throw new Error(`fail: ${message}`);
     },
   };
-  return { ctx: ctx as never, accounts, calls, events, asked };
+  return { ctx: ctx as never, accounts, calls, events, asked, values, updates };
 }
 
 describe("the sign-in", () => {
@@ -233,6 +253,66 @@ describe("the sign-in", () => {
     const box = fakeOpenCloud({ admin: "admin" }, owner);
     await configure(box.ctx);
     expect(box.accounts).toEqual({ anna: "a-long-password" });
+  });
+  for (const [name, blank] of [["an empty", ""], ["a whitespace-only", "   "]]) {
+    test(`${name} chart password gets a random one, and OpenCloud starts with it`, async () => {
+      const box = fakeOpenCloud({}, owner, undefined, blank);
+      await configure(box.ctx);
+      const password = box.values.opencloud.admin_password!;
+      expect(password).toHaveLength(40);
+      expect(password.trim()).toBe(password);
+      expect(box.updates).toEqual(["update"]);
+      expect(box.accounts).toEqual({ anna: "a-long-password" });
+    });
+  }
+  test("after a repair, a built-in admin that comes a little after the sign-in page is waited for", async () => {
+    const box = fakeOpenCloud({}, owner, undefined, "");
+    const ctx = box.ctx as unknown as { updateAppValues: (c: (v: Record<string, unknown>) => void) => Promise<boolean> };
+    const update = ctx.updateAppValues;
+    let held = "";
+    ctx.updateAppValues = async (change) => {
+      const changed = await update(change);
+      held = box.accounts.admin;
+      delete box.accounts.admin;
+      return changed;
+    };
+    const fakeFetch = globalThis.fetch;
+    let logons = 0;
+    globalThis.fetch = (async (input: string, init?: RequestInit) => {
+      if (String(input).includes("/identifier/_/logon") && ++logons === 3) box.accounts.admin = held;
+      return fakeFetch(input, init);
+    }) as typeof fetch;
+    await configure(box.ctx);
+    expect(box.accounts).toEqual({ anna: "a-long-password" });
+    expect(box.asked).toEqual([]);
+  });
+  test("a whitespace password OpenCloud started with stays and still signs in", async () => {
+    const box = fakeOpenCloud({ admin: "   " }, owner, undefined, "   ");
+    await configure(box.ctx);
+    expect(box.values.opencloud.admin_password).toBe("   ");
+    expect(box.updates).toEqual([]);
+    expect(box.accounts).toEqual({ anna: "a-long-password" });
+  });
+  for (const [name, live] of [["the admin a chart migration wrote", "admin"], ["a generated", "generated-chart-password"]]) {
+    test(`${name} chart password stays as it is`, async () => {
+      const box = fakeOpenCloud({ admin: live }, owner, undefined, live);
+      await configure(box.ctx);
+      expect(box.values.opencloud.admin_password).toBe(live);
+      expect(box.updates).toEqual([]);
+      expect(box.accounts).toEqual({ anna: "a-long-password" });
+    });
+  }
+  test("a chart without the password setting gets none written", async () => {
+    const box = fakeOpenCloud({ admin: "admin" }, owner);
+    await configure(box.ctx);
+    expect(box.values.opencloud).toEqual({});
+    expect(box.updates).toEqual([]);
+  });
+  test("a box that can't change app values leaves a blank password as it is", async () => {
+    const box = fakeOpenCloud({ admin: "admin" }, owner, undefined, "");
+    (box.ctx as unknown as { updateAppValues?: unknown }).updateAppValues = undefined;
+    await configure(box.ctx);
+    expect(box.values.opencloud.admin_password).toBe("");
   });
   test("no sign-in on a fresh install: it asks, and says so when nobody answers", async () => {
     const box = fakeOpenCloud({ admin: "admin" });

@@ -192,11 +192,40 @@ function stop(ctx: HookContext, message: string): never {
   return ctx.fail(message);
 }
 
+const isBlank = (value: unknown): boolean => typeof value === "string" && value.trim() === "";
+
+/** Whether OpenCloud answers at all; a blank chart password keeps it restarting. */
+async function answers(url: string): Promise<boolean> {
+  try {
+    return (await fetch(`${url}/.well-known/openid-configuration`, { signal: AbortSignal.timeout(8_000), ...insecure })).ok;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * OpenCloud won't start on a blank chart password, which script 1.0.4 left on chart 1.2.66 and later,
+ * so one that never started gets a random one. Returns the value it replaced.
+ */
+async function fillBlankAdminPassword(ctx: HookContext, url: string): Promise<string | undefined> {
+  if (!ctx.getAppValues || !ctx.updateAppValues) return undefined;
+  const values = await whenReady(ctx, () => ctx.getAppValues!());
+  const blank = (values.opencloud as { admin_password?: unknown } | undefined)?.admin_password;
+  if (typeof blank !== "string" || !isBlank(blank) || (await answers(url))) return undefined;
+  await ctx.updateAppValues((next) => {
+    const opencloud = next.opencloud as { admin_password?: unknown } | undefined;
+    if (opencloud && isBlank(opencloud.admin_password)) opencloud.admin_password = randomPassword();
+  });
+  ctx.log("Gave OpenCloud the first admin password its settings were missing");
+  return blank;
+}
+
 export async function configure(ctx: HookContext): Promise<void> {
   await ctx.registerCheckpoints([
     { id: "up", message: "Waiting for OpenCloud" },
     { id: "admin", message: "Making your administrator account" },
   ]);
+  const replaced = await fillBlankAdminPassword(ctx, `https://${ctx.host}:${ctx.port}`);
   const up = await waitForOpenCloud(ctx, `https://${ctx.host}:${ctx.port}`, 8);
   if ("last" in up) ctx.fail("OpenCloud didn't start in time. Open OpenCloud in HexOS and run Pre-configure OpenCloud to try again.", [{ label: "Last answer", value: up.last }]);
   await ctx.emitCheckpoint("up");
@@ -207,10 +236,14 @@ export async function configure(ctx: HookContext): Promise<void> {
   const builtin = await whenReady(ctx, async () => {
     const values = ctx.getAppValues ? await ctx.getAppValues() : undefined;
     const saved = (values?.opencloud as { admin_password?: unknown } | undefined)?.admin_password;
-    for (const password of new Set([typeof saved === "string" && saved ? saved : "admin", "admin"])) {
+    // A blank value is tried last, and only where OpenCloud started with it
+    const tries = [typeof saved === "string" && !isBlank(saved) ? saved : "admin", "admin", replaced, saved];
+    for (const password of new Set(tries.filter((value): value is string => typeof value === "string" && value !== ""))) {
       const token = await login(url, "admin", password);
       if (token) return { token, password };
     }
+    // OpenCloud's first start makes the built-in admin with the new password, a little after it answers
+    if (replaced !== undefined) throw new Error("OpenCloud's built-in admin isn't ready yet");
     return null;
   });
   if (builtin) {
