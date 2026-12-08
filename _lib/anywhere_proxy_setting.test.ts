@@ -117,8 +117,10 @@ test("each app's step is a hook of its own that follows the address, and its scr
     [fireflyScript as Script, "firefly", FIREFLY],
   ] as const) {
     expect(script.version).toBe(6);
-    expect(script.hooks).toHaveLength(1);
-    expect(script.hooks![0]).toMatchObject({
+    // Paperless-ngx may carry other hooks of its own (e.g. a connect-authentik link) alongside
+    // this one, so find it by id rather than assume it's the script's only hook.
+    const anywhereHook = script.hooks?.find((hook) => hook.id === "anywhere-address");
+    expect(anywhereHook).toMatchObject({
       id: "anywhere-address",
       rerun: "converge",
       rerunsOn: ["remote-address"],
