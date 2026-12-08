@@ -32,7 +32,11 @@ const SERVICE_KEYS = new Set([
     'user',
     'healthcheck',
     'deploy',
+    'group_add',
 ]);
+
+/** The apps group TrueNAS adds to every single-container app, the only group a service may add. */
+const APPS_GROUP = 568;
 
 /** Named so the refusal says why: a fixed name collides on a second copy, the rest reach past the app. */
 const REFUSED_SERVICE_KEYS: Record<string, string> = {
@@ -120,6 +124,11 @@ function parseBind(entry: unknown): { hostPath: string; mountPath: string; readO
 }
 
 /** Every host folder a compose document binds, by service. A tmpfs mount binds none. */
+/** The box's Docker socket, which a game panel's daemon starts each game server through. */
+const DOCKER_SOCKET = '/var/run/docker.sock';
+const isDockerSocketBind = (bind: { hostPath: string; mountPath: string }) =>
+    bind.hostPath === DOCKER_SOCKET && bind.mountPath === DOCKER_SOCKET;
+
 export function composeBinds(values: unknown): ComposeBind[] {
     if (!isComposeDocument(values)) return [];
     const binds: ComposeBind[] = [];
@@ -127,7 +136,8 @@ export function composeBinds(values: unknown): ComposeBind[] {
         if (!isRecord(definition) || !Array.isArray(definition.volumes)) continue;
         for (const entry of definition.volumes) {
             const bind = parseBind(entry);
-            if (bind) binds.push({ service, ...bind });
+            // The Docker socket is no folder, as the platform reads it
+            if (bind && !isDockerSocketBind(bind)) binds.push({ service, ...bind });
         }
     }
     return binds;
@@ -199,7 +209,12 @@ function servicePortsProblems(service: string, ports: unknown, problems: string[
     }
 }
 
-function serviceVolumesProblems(service: string, volumes: unknown, processed: boolean, problems: string[]): void {
+function serviceVolumesProblems(
+    service: string,
+    volumes: unknown,
+    { processed, dockerSocket }: { processed: boolean; dockerSocket: boolean },
+    problems: string[],
+): void {
     if (!Array.isArray(volumes)) {
         problems.push(`${service}: volumes must be a list`);
         return;
@@ -213,9 +228,20 @@ function serviceVolumesProblems(service: string, volumes: unknown, processed: bo
             );
             continue;
         }
+        // The platform lets the catalog's own script bind the Docker socket at its own path when it
+        // asks for it (requirements.docker_socket), and refuses it in every other case
+        if (bind.hostPath === DOCKER_SOCKET) {
+            if (!isDockerSocketBind(bind)) problems.push(`${service}: the Docker socket may only be bound at ${DOCKER_SOCKET}`);
+            else if (!dockerSocket)
+                problems.push(`${service}: the Docker socket is refused, a script asks for it with requirements.docker_socket`);
+            continue;
+        }
         const problem = hostPathProblem(bind.hostPath, processed);
         if (problem) problems.push(`${service}: the bind ${bind.hostPath} ${problem}`);
-        if (!bind.mountPath.startsWith('/'))
+        // A folder a container hands to Docker by its host path (Wings' game servers) is bound at that
+        // same path, which reads as $LOCATION() until the box fills it in
+        const mirrored = !processed && bind.mountPath === bind.hostPath && bind.mountPath.startsWith('$LOCATION(');
+        if (!bind.mountPath.startsWith('/') && !mirrored)
             problems.push(`${service}: the bind target ${bind.mountPath} is not absolute`);
     }
 }
@@ -262,7 +288,11 @@ function serviceDeployProblems(service: string, deploy: unknown, problems: strin
  */
 export function composeDocumentProblems(
     values: unknown,
-    { processed, opticalDrives = false }: { processed: boolean; opticalDrives?: boolean },
+    {
+        processed,
+        opticalDrives = false,
+        dockerSocket = false,
+    }: { processed: boolean; opticalDrives?: boolean; dockerSocket?: boolean },
 ): string[] {
     const problems: string[] = [];
     if (!isComposeDocument(values)) return ['app_values must be a compose document with services'];
@@ -307,7 +337,9 @@ export function composeDocumentProblems(
                 }
             }
         }
-        if (definition.volumes !== undefined) serviceVolumesProblems(service, definition.volumes, processed, problems);
+        if (definition.volumes !== undefined) {
+            serviceVolumesProblems(service, definition.volumes, { processed, dockerSocket }, problems);
+        }
         if (definition.ports !== undefined) servicePortsProblems(service, definition.ports, problems);
         if (definition.depends_on !== undefined)
             serviceDependsProblems(service, definition.depends_on, names, problems);
@@ -321,6 +353,12 @@ export function composeDocumentProblems(
                     if (!HEALTHCHECK_KEYS.has(key)) problems.push(`${service}: healthcheck can't set ${key}`);
                 }
             }
+        }
+        if (definition.group_add !== undefined) {
+            const groups = definition.group_add;
+            const onlyApps =
+                Array.isArray(groups) && groups.length === 1 && (groups[0] === APPS_GROUP || groups[0] === String(APPS_GROUP));
+            if (!onlyApps) problems.push(`${service}: group_add may only add the apps group, ${APPS_GROUP}`);
         }
         if (definition.deploy !== undefined) serviceDeployProblems(service, definition.deploy, problems);
     }
@@ -426,8 +464,12 @@ export function keepLiveComposeBinds(next: Record<string, unknown>, live: unknow
  */
 export function composeScriptProblems(script: unknown, { processed }: { processed: boolean }): string[] {
     if (!isRecord(script)) return ['the script is not an object'];
-    const asks = (script as { requirements?: { optical_drives?: unknown } }).requirements;
-    const problems = composeDocumentProblems(script.app_values, { processed, opticalDrives: asks?.optical_drives === true });
+    const asks = (script as { requirements?: { optical_drives?: unknown; docker_socket?: unknown } }).requirements;
+    const problems = composeDocumentProblems(script.app_values, {
+        processed,
+        opticalDrives: asks?.optical_drives === true,
+        dockerSocket: asks?.docker_socket === true,
+    });
     for (const bind of bindsOutsideEnsuredFolders(script)) {
         problems.push(`${bind.service}: ${bind.hostPath} is bound but not among the folders the script creates`);
     }

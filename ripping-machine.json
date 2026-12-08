@@ -12,8 +12,8 @@
     "sources": ["https://github.com/uprightbass360/automatic-ripping-machine-neu", "https://github.com/uprightbass360/automatic-ripping-machine-ui"]
   },
   "script": {
-    "version": "1.0.3",
-    "changeLog": "Gives the first start more time on servers whose apps are on hard drives"
+    "version": "1.0.4",
+    "changeLog": "Keeps long disc rips running after the disc insertion event finishes"
   },
   "installation_questions": [
     {
@@ -48,6 +48,14 @@
         "image": "uprightbass360/automatic-ripping-machine:19.1.0@sha256:59cc298d2cd1087ba198cf518083911882397973e968d2693b7f7f350b333566",
         "restart": "unless-stopped",
         "privileged": true,
+        "command": [
+          "/bin/sh",
+          "-ec",
+          "queue=/run/hexos-arm-disc-events\ntest -p \"$queue\" || mkfifo -m 0644 \"$queue\"\nexec 3<>\"$queue\"\nprintf '%s\\n' \"$1\" > /etc/udev/rules.d/61-docker-arm.rules\nexec /sbin/my_init -- /sbin/setuser arm /bin/bash -ec \"$2\"",
+          "hexos-disc-events",
+          "SUBSYSTEM==\"block\", KERNEL==\"sr[0-9]*\", ACTION==\"add|change\", ENV{ID_CDROM_MEDIA}==\"1\", ENV{ID_CDROM_MEDIA_STATE}!=\"blank\", RUN+=\"/bin/sh -c 'echo $$1 > /run/hexos-arm-disc-events' hexos-disc-event %k\"",
+          "exec 3>&-\nwhile IFS= read -r drive; do\n  [[ $drive =~ ^sr[0-9]+$ ]] || continue\n  /opt/arm/scripts/docker/docker_arm_wrapper.sh \"$drive\" </dev/null &\ndone < /run/hexos-arm-disc-events"
+        ],
         "healthcheck": { "start_period": "10m" },
         "environment": {
           "ARM_UID": 568,

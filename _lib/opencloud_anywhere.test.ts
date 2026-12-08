@@ -279,3 +279,100 @@ test("one_address names the Web address question", () => {
   expect(opencloud.requirements.one_address).toBe("address");
   expect(opencloud.installation_questions.find((q) => q.key === "address")?.type).toBe("text");
 });
+
+test("existing Anywhere install opts in to local editing, follows the LAN IP, and restores the chart default", async () => {
+  upAlways();
+  const names = { opencloud: [NAME], "onlyoffice-document-server": [OFFICE_NAME] };
+  const values = { opencloud: { app_url: AWAY, collaboration: { enabled: true, type: "onlyoffice", url: OFFICE_AWAY, wopi_src: "", jwt_secret: "original" } } };
+  const b = box(values, names);
+  await follow(b.ctx);
+  expect(b.updates).toHaveLength(0);
+  await useAnywhere(b.ctx);
+  expect(b.live.opencloud).toMatchObject({ app_url: AWAY, collaboration: { url: OFFICE_AWAY, wopi_src: HOME, jwt_secret: "original" } });
+  await useAnywhere(b.ctx);
+  expect(b.updates).toHaveLength(1);
+  Object.assign(b.ctx, { host: "10.0.0.6" });
+  await follow(b.ctx);
+  expect(b.state().editorCallback).toBe("https://10.0.0.6:30134");
+  await useHome(b.ctx);
+  expect(b.live.opencloud).toMatchObject({ collaboration: { wopi_src: "", jwt_secret: "original" } });
+});
+
+test("owner callback and external editor are preserved", async () => {
+  upAlways();
+  for (const [url, callback] of [[OFFICE_AWAY, "https://owner.example"], ["https://external.example", ""]]) {
+    const b = box({ opencloud: { app_url: AWAY, collaboration: { enabled: true, type: "onlyoffice", url, wopi_src: callback } } },
+      { opencloud: [NAME], "onlyoffice-document-server": [OFFICE_NAME] });
+    await useAnywhere(b.ctx);
+    expect(b.live.opencloud).toMatchObject({ collaboration: { url, wopi_src: callback } });
+    expect(b.state().editorCallback).toBeUndefined();
+  }
+});
+
+test("changing a managed callback by hand releases ownership without restarting either app", async () => {
+  upAlways();
+  const values = { opencloud: { app_url: AWAY, collaboration: { enabled: true, type: "onlyoffice", url: OFFICE_AWAY, wopi_src: "https://owner.example" } } };
+  const b = box(values, { opencloud: [NAME], "onlyoffice-document-server": [OFFICE_NAME] }, {
+    state: { url: AWAY, previousUrl: HOME, officeUrl: OFFICE_AWAY, editorCallback: HOME },
+  });
+  await follow(b.ctx);
+  expect(b.updates).toHaveLength(0);
+  expect(b.state().editorCallback).toBeUndefined();
+  await useHome(b.ctx);
+  expect(b.live.opencloud).toMatchObject({ collaboration: { wopi_src: "https://owner.example" } });
+});
+
+test("a callback the chart stores with a trailing slash stays HexOS's", async () => {
+  upAlways();
+  const values = { opencloud: { app_url: AWAY, collaboration: { enabled: true, type: "onlyoffice", url: OFFICE_AWAY, wopi_src: `${HOME}/` } } };
+  const b = box(values, { opencloud: [NAME], "onlyoffice-document-server": [OFFICE_NAME] }, {
+    state: { url: AWAY, previousUrl: HOME, officeUrl: OFFICE_AWAY, editorCallback: HOME },
+  });
+  await follow(b.ctx);
+  expect(b.updates).toHaveLength(0);
+  expect(b.state().editorCallback).toBe(HOME);
+  await useHome(b.ctx);
+  expect(b.live.opencloud).toMatchObject({ collaboration: { wopi_src: "" } });
+});
+
+test("Enable Anywhere that skips claims no callback", async () => {
+  upAlways();
+  const b = box({ opencloud: { app_url: "https://own.example", collaboration: { enabled: true, type: "onlyoffice", url: OFFICE_AWAY, wopi_src: "" } } },
+    { opencloud: [NAME], "onlyoffice-document-server": [OFFICE_NAME] });
+  await useAnywhere(b.ctx);
+  expect(b.updates).toHaveLength(0);
+  expect(b.state()).toBeNull();
+});
+
+test("a run that loses a race leaves the winner's note", async () => {
+  upAlways();
+  const values = { opencloud: { app_url: AWAY, collaboration: { enabled: true, type: "onlyoffice", url: OFFICE_AWAY, wopi_src: "" } } };
+  const b = box(values, { opencloud: [NAME], "onlyoffice-document-server": [OFFICE_NAME] });
+  const ctx = b.ctx as unknown as { getAppValues: () => Promise<unknown>; updateAppValues: (c: (v: Record<string, unknown>) => void) => Promise<boolean> };
+  const read = ctx.getAppValues;
+  const stale = await read();
+  let reads = 0;
+  ctx.getAppValues = async () => (reads++ === 0 ? structuredClone(stale) : read());
+  const update = ctx.updateAppValues;
+  ctx.updateAppValues = async (change) => {
+    // Another run committed its callback and note while this one was between read and write
+    const winner = { url: AWAY, previousUrl: HOME, officeUrl: OFFICE_AWAY, editorCallback: HOME };
+    (b.live.opencloud as { collaboration: { wopi_src: string } }).collaboration.wopi_src = HOME;
+    writeFileSync(join(b.ctx.mounts[0].localPath, "hexos/anywhere.json"), JSON.stringify(winner));
+    return update(change);
+  };
+  await expect(useAnywhere(b.ctx)).rejects.toThrow("The editor settings changed");
+  expect(b.state().editorCallback).toBe(HOME);
+});
+
+test("a run that fails before anything changed takes its note back", async () => {
+  upAlways();
+  const values = { opencloud: { app_url: AWAY, collaboration: { enabled: true, type: "onlyoffice", url: OFFICE_AWAY, wopi_src: "" } } };
+  const b = box(values, { opencloud: [NAME], "onlyoffice-document-server": [OFFICE_NAME] });
+  const ctx = b.ctx as unknown as { updateAppValues: () => Promise<boolean> };
+  ctx.updateAppValues = async () => {
+    throw new Error("middleware down");
+  };
+  await expect(useAnywhere(b.ctx)).rejects.toThrow("middleware down");
+  expect(b.state()).toBeNull();
+});

@@ -1,0 +1,103 @@
+{
+  "version": 6,
+  "custom": true,
+  "metadata": {
+    "name": "Left 4 Dead 2",
+    "description": "A co-op zombie shooter for you and three friends. Fight through the cities, swamps and cemeteries of the Deep South, from Savannah to New Orleans, across five campaigns.",
+    "icon": "left-4-dead-2/icon.png",
+    "version": "1.0.0",
+    "categories": ["games"],
+    "screenshots": [
+      "left-4-dead-2/screenshot-1.jpg",
+      "left-4-dead-2/screenshot-2.jpg",
+      "left-4-dead-2/screenshot-3.jpg",
+      "left-4-dead-2/screenshot-4.jpg",
+      "left-4-dead-2/screenshot-5.jpg"
+    ],
+    "keywords": ["left 4 dead 2", "left 4 dead", "l4d2", "zombies", "shooter", "source", "game server", "dedicated server", "multiplayer", "steam"],
+    "homepage": "https://www.l4d.com/",
+    "sources": ["https://github.com/Left4DevOps/l4d2-docker"]
+  },
+  "script": {
+    "version": "1.0.0",
+    "changeLog": "Initial curation: a Left 4 Dead 2 server that players join on the server's own address, one folder and port per copy"
+  },
+  "requirements": {
+    "locations": ["ApplicationsPerformance"],
+    "specifications": ["2CORE", "2GBRAM", "15GB"],
+    "permissions": ["READ_WRITE_LOCATIONS"],
+    "ports": [27015],
+    "game_port": 27015,
+    "instances": "many"
+  },
+  "installation_questions": [
+    {
+      "question": "Server name",
+      "type": "text",
+      "key": "server_name",
+      "required": true,
+      "default": "HexOS Left 4 Dead 2"
+    }
+  ],
+  "ensure_directories_exists": [
+    {
+      "path": "$LOCATION(ApplicationsPerformance)"
+    },
+    {
+      "path": "$LOCATION(ApplicationsPerformance)/$INSTANCE(left-4-dead-2)/data",
+      "owner": {
+        "user": "apps"
+      },
+      "snapshot": {
+        "id": "data"
+      }
+    }
+  ],
+  "app_values": {
+    "image": {
+      "repository": "left4devops/l4d2",
+      "tag": "latest@sha256:66af49bae4f6a615393001078330196f565e9c8bd1d0eacdaf73cd923b3572c3",
+      "pull_policy": "missing"
+    },
+    "restart_policy": "unless-stopped",
+    "run_as_custom_user": true,
+    "run_as": {
+      "user": 0,
+      "group": 0
+    },
+    "entrypoint": ["bash", "-c"],
+    "command": [
+      "mkdir -p /server/addons /server/cfg && cp -an /cfg/. /server/cfg/ && cp -an /addons/. /server/addons/ && chown -R louis:louis /server && ln -sfn /server/addons /home/louis/l4d2/left4dead2/addons && ln -sfn /server/cfg /home/louis/l4d2/left4dead2/cfg && exec setpriv --reuid=louis --regid=louis --init-groups env HOME=/home/louis ./entrypoint.sh"
+    ],
+    "envs": [
+      { "name": "HOSTNAME", "value": "$QUESTION(server_name)" },
+      { "name": "RCON_PASSWORD", "value": "$RANDOM_STRING(24)" },
+      { "name": "PORT", "value": "$PORT(27015)" },
+      { "name": "DEFAULT_MAP", "value": "c1m1_hotel" },
+      { "name": "DEFAULT_MODE", "value": "coop" },
+      { "name": "REGION", "value": "255" },
+      { "name": "STEAM_GROUP", "value": "0" }
+    ],
+    "host_network": false,
+    "ports": [
+      { "bind_mode": "published", "port_number": "$PORT(27015)", "container_port": "$PORT(27015)", "protocol": "udp", "host_ips": [] },
+      { "bind_mode": "published", "port_number": "$PORT(27015)", "container_port": "$PORT(27015)", "protocol": "tcp", "host_ips": [] }
+    ],
+    "storage": [
+      {
+        "type": "host_path",
+        "mount_path": "/server",
+        "host_path_config": {
+          "path": "$LOCATION(ApplicationsPerformance)/$INSTANCE(left-4-dead-2)/data"
+        }
+      }
+    ],
+    "resources": {
+      "enable_resource_limits": true,
+      "limits": {
+        "cpus": "$CPUS(50%, 2)",
+        "memory": "$MEMORY(25%, 2048)"
+      }
+    }
+  }
+}

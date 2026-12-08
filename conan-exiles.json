@@ -1,0 +1,130 @@
+{
+  "version": 6,
+  "custom": true,
+  "metadata": {
+    "name": "Conan Exiles Enhanced",
+    "description": "An open-world survival game in the brutal lands of Conan the Barbarian, rebuilt on Unreal Engine 5. Survive, build and conquer, alone or with friends.",
+    "icon": "conan-exiles/icon.png",
+    "version": "1.0.3",
+    "categories": ["games"],
+    "screenshots": [
+      "conan-exiles/screenshot-1.jpg",
+      "conan-exiles/screenshot-2.jpg",
+      "conan-exiles/screenshot-3.jpg",
+      "conan-exiles/screenshot-4.jpg",
+      "conan-exiles/screenshot-5.jpg"
+    ],
+    "keywords": ["conan exiles", "conan", "enhanced", "survival", "game server", "dedicated server", "multiplayer", "steam"],
+    "homepage": "https://www.conanexiles.com/",
+    "sources": ["https://github.com/indifferentbroccoli/conan-exiles-enhanced-server-docker"]
+  },
+  "script": {
+    "version": "1.0.0",
+    "changeLog": "Initial curation: a Conan Exiles Enhanced server that players join on the server's own address, one folder and set of ports per copy"
+  },
+  "requirements": {
+    "locations": ["ApplicationsPerformance"],
+    "specifications": ["4CORE", "16GBRAM", "30GB"],
+    "permissions": ["READ_WRITE_LOCATIONS"],
+    "ports": [7777, 7778, 27015],
+    "game_port": 7777,
+    "instances": "many"
+  },
+  "installation_questions": [
+    {
+      "question": "Server name",
+      "type": "text",
+      "key": "server_name",
+      "required": true,
+      "default": "HexOS Conan Exiles"
+    },
+    {
+      "question": "Password",
+      "description": "Players type it when they join.",
+      "type": "password",
+      "key": "server_password",
+      "required": false,
+      "default": "",
+      "placeholder": "Leave blank for no password"
+    },
+    {
+      "question": "Admin password",
+      "description": "Turns on admin rights in the game: open Settings, Server Settings, then Make Me Admin, and type this password.",
+      "type": "password",
+      "key": "admin_password",
+      "required": true,
+      "default": "$RANDOM_STRING(16)"
+    }
+  ],
+  "ensure_directories_exists": [
+    {
+      "path": "$LOCATION(ApplicationsPerformance)"
+    },
+    {
+      "path": "$LOCATION(ApplicationsPerformance)/$INSTANCE(conan-exiles)/data",
+      "owner": {
+        "user": "apps"
+      },
+      "snapshot": {
+        "id": "data"
+      }
+    },
+    {
+      "path": "$LOCATION(ApplicationsPerformance)/$INSTANCE(conan-exiles)/server",
+      "owner": {
+        "user": "apps"
+      }
+    }
+  ],
+  "app_values": {
+    "image": {
+      "repository": "indifferentbroccoli/conan-exiles-enhanced-server-docker",
+      "tag": "v1.0.3@sha256:b4b824d1f3d1baecd46d21e62e857f47dd0598e03352a8361fb9829540ce4d7c",
+      "pull_policy": "missing"
+    },
+    "restart_policy": "unless-stopped",
+    "envs": [
+      { "name": "SERVER_NAME", "value": "$QUESTION(server_name)" },
+      { "name": "SERVER_PASSWORD", "value": "$QUESTION(server_password)" },
+      { "name": "ADMIN_PASSWORD", "value": "$QUESTION(admin_password)" },
+      { "name": "RCON_PASSWORD", "value": "$RANDOM_STRING(24)" },
+      { "name": "RCON_PORT", "value": "25575" },
+      { "name": "PORT", "value": "7777" },
+      { "name": "QUERY_PORT", "value": "27015" },
+      { "name": "MAX_PLAYERS", "value": "40" },
+      { "name": "MODS", "value": "" },
+      { "name": "UPDATE_ON_START", "value": "true" },
+      { "name": "PUID", "value": "568" },
+      { "name": "PGID", "value": "568" }
+    ],
+    "host_network": false,
+    "ports": [
+      { "bind_mode": "published", "port_number": "$PORT(7777)", "container_port": 7777, "protocol": "udp", "host_ips": [] },
+      { "bind_mode": "published", "port_number": "$PORT(7778)", "container_port": 7778, "protocol": "udp", "host_ips": [] },
+      { "bind_mode": "published", "port_number": "$PORT(27015)", "container_port": 27015, "protocol": "udp", "host_ips": [] }
+    ],
+    "storage": [
+      {
+        "type": "host_path",
+        "mount_path": "/home/steam/server-files",
+        "host_path_config": {
+          "path": "$LOCATION(ApplicationsPerformance)/$INSTANCE(conan-exiles)/server"
+        }
+      },
+      {
+        "type": "host_path",
+        "mount_path": "/home/steam/server-files/ConanSandbox/Saved",
+        "host_path_config": {
+          "path": "$LOCATION(ApplicationsPerformance)/$INSTANCE(conan-exiles)/data"
+        }
+      }
+    ],
+    "resources": {
+      "enable_resource_limits": true,
+      "limits": {
+        "cpus": "$CPUS(50%, 2)",
+        "memory": "$MEMORY(50%, 12288)"
+      }
+    }
+  }
+}

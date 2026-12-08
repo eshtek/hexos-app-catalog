@@ -1,0 +1,160 @@
+{
+  "version": 7,
+  "custom": true,
+  "metadata": {
+    "name": "Pterodactyl",
+    "description": "A website for running game servers: start Minecraft, Rust, Terraria and many more from ready-made templates, then manage their files, consoles and backups. Each game server runs in its own container on this server.",
+    "icon": "pterodactyl/icon.svg",
+    "version": "1.15.3",
+    "categories": ["games"],
+    "keywords": ["pterodactyl", "wings", "game server", "game panel", "minecraft", "dedicated server"],
+    "homepage": "https://pterodactyl.io/",
+    "sources": ["https://github.com/pterodactyl/panel", "https://github.com/pterodactyl/wings"]
+  },
+  "script": {
+    "version": "1.0.0",
+    "changeLog": "Pterodactyl Panel and Pterodactyl Wings in one app"
+  },
+  "sign_in": {
+    "username": true,
+    "email": true
+  },
+  "requirements": {
+    "locations": ["ApplicationsPerformance"],
+    "specifications": ["2CORE", "6GBRAM", "25GB"],
+    "permissions": ["READ_WRITE_LOCATIONS"],
+    "ports": [30162, 30163, 30164],
+    "reserved_ports": [{ "start": 27100, "end": 27119 }],
+    "docker_socket": true
+  },
+  "ensure_directories_exists": [
+    {
+      "path": "$LOCATION(ApplicationsPerformance)"
+    },
+    {
+      "path": "$LOCATION(ApplicationsPerformance)/pterodactyl/panel",
+      "owner": { "user": "apps" },
+      "snapshot": { "id": "panel" }
+    },
+    {
+      "path": "$LOCATION(ApplicationsPerformance)/pterodactyl/mariadb",
+      "owner": { "user": "netdata", "group": "docker" },
+      "snapshot": { "id": "db" }
+    },
+    {
+      "path": "$LOCATION(ApplicationsPerformance)/pterodactyl/wings-config",
+      "owner": { "user": "apps" },
+      "snapshot": { "id": "wings-config" }
+    },
+    {
+      "path": "$LOCATION(ApplicationsPerformance)/pterodactyl/wings-data",
+      "owner": { "user": "apps" },
+      "snapshot": { "id": "servers" }
+    }
+  ],
+  "app_values": {
+    "services": {
+      "panel": {
+        "image": "ghcr.io/pterodactyl/panel:v1.15.3@sha256:c097d0989a21a1b453950b1544c670405976069fb6ecdbd45fddf8a2af4aaa9e",
+        "restart": "unless-stopped",
+        "user": "0:0",
+        "environment": {
+          "APP_URL": "http://$SERVER_LAN_IP:$PORT(30162)",
+          "APP_ENV": "production",
+          "APP_KEY": "$SECRET(app_key, 32)",
+          "CACHE_DRIVER": "redis",
+          "SESSION_DRIVER": "redis",
+          "QUEUE_DRIVER": "redis",
+          "REDIS_HOST": "redis",
+          "REDIS_PORT": 6379,
+          "REDIS_PASSWORD": "$SECRET(redis, 32)",
+          "DB_HOST": "mariadb",
+          "DB_PORT": 3306,
+          "DB_DATABASE": "pterodactyl",
+          "DB_USERNAME": "pterodactyl",
+          "DB_PASSWORD": "$SECRET(db, 32)"
+        },
+        "volumes": ["$LOCATION(ApplicationsPerformance)/pterodactyl/panel:/app/var"],
+        "ports": [{ "target": 80, "published": "$PORT(30162)" }],
+        "depends_on": {
+          "mariadb": { "condition": "service_healthy" },
+          "redis": { "condition": "service_started" }
+        },
+        "deploy": {
+          "resources": {
+            "limits": {
+              "cpus": "$CPUS(50%, 2)",
+              "memory": "$MEMORY(10%, 2048)"
+            }
+          }
+        }
+      },
+      "mariadb": {
+        "image": "mariadb:13.1.2@sha256:b7738e01f283ab4d79d96777a587bb8dc2ad057554a11231e7c8d363a5892e6d",
+        "restart": "unless-stopped",
+        "environment": {
+          "MARIADB_ROOT_PASSWORD": "$SECRET(db_root, 32)",
+          "MARIADB_DATABASE": "pterodactyl",
+          "MARIADB_USER": "pterodactyl",
+          "MARIADB_PASSWORD": "$SECRET(db, 32)",
+          "MARIADB_AUTO_UPGRADE": "1"
+        },
+        "volumes": ["$LOCATION(ApplicationsPerformance)/pterodactyl/mariadb:/var/lib/mysql"],
+        "healthcheck": {
+          "test": ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"],
+          "interval": "10s",
+          "timeout": "5s",
+          "retries": 5,
+          "start_period": "120s"
+        }
+      },
+      "redis": {
+        "image": "ghcr.io/valkey-io/valkey:9.2.1@sha256:169567d6288e5f08aa141847c0c3e0864a32e727682ca6f052a20567c7103ef8",
+        "restart": "unless-stopped",
+        "command": ["valkey-server", "--requirepass", "$SECRET(redis, 32)", "--save", ""]
+      },
+      "wings": {
+        "image": "ghcr.io/pterodactyl/wings:v1.13.5@sha256:6d0a513d1999e2d7930dde3fffb78fb80f38e0413452d28f64320c54f11be056",
+        "restart": "unless-stopped",
+        "tty": true,
+        "environment": {
+          "WINGS_UID": 568,
+          "WINGS_GID": 568,
+          "WINGS_USERNAME": "apps"
+        },
+        "volumes": [
+          "/var/run/docker.sock:/var/run/docker.sock",
+          "$LOCATION(ApplicationsPerformance)/pterodactyl/wings-config:/etc/pterodactyl",
+          "$LOCATION(ApplicationsPerformance)/pterodactyl/wings-data:$LOCATION(ApplicationsPerformance)/pterodactyl/wings-data"
+        ],
+        "ports": [
+          { "target": 8080, "published": "$PORT(30163)" },
+          { "target": 2022, "published": "$PORT(30164)" }
+        ],
+        "depends_on": {
+          "panel": { "condition": "service_started" }
+        }
+      }
+    },
+    "x-portals": [
+      {
+        "name": "Web UI",
+        "scheme": "http",
+        "host": "0.0.0.0",
+        "port": "$PORT(30162)",
+        "path": "/"
+      }
+    ]
+  },
+  "hooks": [
+    {
+      "id": "set-up",
+      "title": "Set up Pterodactyl",
+      "description": "Creating your account and connecting Wings",
+      "events": ["onAfterInstall"],
+      "script": "pterodactyl/setup.ts",
+      "entrypoint": "setUpPterodactyl",
+      "timeout": 900
+    }
+  ]
+}

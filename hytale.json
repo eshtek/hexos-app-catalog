@@ -1,0 +1,90 @@
+{
+  "version": 6,
+  "custom": true,
+  "metadata": {
+    "name": "Hytale",
+    "description": "Set out on an adventure built for both creation and play. Hytale blends the freedom of a sandbox with the momentum of an RPG: explore a procedurally generated world full of dungeons, secrets, and a variety of creatures, then shape it block by block. The first start asks you to sign in with your Hytale account: open the server's console in HexOS and follow the link it shows, twice.",
+    "icon": "hytale/icon.png",
+    "version": "1.0.6",
+    "categories": ["games"],
+    "keywords": ["hytale", "sandbox", "adventure", "game server", "dedicated server", "multiplayer"],
+    "homepage": "https://hytale.com/",
+    "sources": ["https://github.com/indifferentbroccoli/hytale-server-docker"]
+  },
+  "script": {
+    "version": "1.0.0",
+    "changeLog": "Initial curation: a Hytale server that players join on the server's own address, one folder and port per copy"
+  },
+  "requirements": {
+    "locations": ["ApplicationsPerformance"],
+    "specifications": ["4CORE", "8GBRAM", "10GB"],
+    "permissions": ["READ_WRITE_LOCATIONS"],
+    "ports": [5520],
+    "game_port": 5520,
+    "instances": "many"
+  },
+  "installation_questions": [
+    {
+      "question": "Server name",
+      "type": "text",
+      "key": "server_name",
+      "required": true,
+      "default": "HexOS Hytale"
+    }
+  ],
+  "ensure_directories_exists": [
+    {
+      "path": "$LOCATION(ApplicationsPerformance)"
+    },
+    {
+      "path": "$LOCATION(ApplicationsPerformance)/$INSTANCE(hytale)/data",
+      "owner": {
+        "user": "apps"
+      },
+      "snapshot": {
+        "id": "data"
+      }
+    }
+  ],
+  "app_values": {
+    "image": {
+      "repository": "indifferentbroccoli/hytale-server-docker",
+      "tag": "v1.0.6@sha256:01eb2f5807312119dd044476bd5132a5d0c0b73397392f7f91c143acd05f23ea",
+      "pull_policy": "missing"
+    },
+    "restart_policy": "unless-stopped",
+    "tty": true,
+    "stdin": true,
+    "envs": [
+      { "name": "SERVER_NAME", "value": "$QUESTION(server_name)" },
+      { "name": "DEFAULT_PORT", "value": "$PORT(5520)" },
+      { "name": "MAX_PLAYERS", "value": "20" },
+      { "name": "VIEW_DISTANCE", "value": "12" },
+      { "name": "AUTH_MODE", "value": "authenticated" },
+      { "name": "MAX_MEMORY", "value": "6G" },
+      { "name": "DOWNLOAD_ON_START", "value": "true" },
+      { "name": "PUID", "value": "568" },
+      { "name": "PGID", "value": "568" }
+    ],
+    "host_network": false,
+    "ports": [
+      { "bind_mode": "published", "port_number": "$PORT(5520)", "container_port": "$PORT(5520)", "protocol": "udp", "host_ips": [] }
+    ],
+    "storage": [
+      {
+        "type": "host_path",
+        "mount_path": "/home/hytale/server-files",
+        "host_path_config": {
+          "path": "$LOCATION(ApplicationsPerformance)/$INSTANCE(hytale)/data"
+        }
+      }
+    ],
+    "resources": {
+      "enable_resource_limits": true,
+      "limits": {
+        "cpus": "$CPUS(50%, 2)",
+        "memory": "$MEMORY(50%, 8192)"
+      }
+    }
+  }
+}

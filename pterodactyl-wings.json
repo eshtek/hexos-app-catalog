@@ -5,15 +5,15 @@
     "name": "Pterodactyl Wings",
     "description": "The part of Pterodactyl that runs your game servers. Each server you create in Pterodactyl Panel runs here in its own container, with its files in this app's folder.",
     "icon": "pterodactyl/icon.svg",
-    "version": "1.13.4",
+    "version": "1.13.6",
     "categories": ["games"],
     "keywords": ["pterodactyl", "wings", "game server", "dedicated server", "minecraft", "multiplayer"],
     "homepage": "https://pterodactyl.io/",
     "sources": ["https://github.com/pterodactyl/wings"]
   },
   "script": {
-    "version": "1.0.1",
-    "changeLog": "Runs ghcr.io/pterodactyl/wings v1.13.5."
+    "version": "1.0.2",
+    "changeLog": "Runs ghcr.io/pterodactyl/wings v1.13.6."
   },
   "requirements": {
     "locations": ["ApplicationsPerformance"],
@@ -48,7 +48,7 @@
   "app_values": {
     "image": {
       "repository": "ghcr.io/pterodactyl/wings",
-      "tag": "v1.13.5@sha256:6d0a513d1999e2d7930dde3fffb78fb80f38e0413452d28f64320c54f11be056",
+      "tag": "v1.13.6@sha256:bcd3c2f4db91f7c52fa2721ffdcf1701eeaafb0350a1aba2cae23c084b37b1a7",
       "pull_policy": "missing"
     },
     "restart_policy": "unless-stopped",

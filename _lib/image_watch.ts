@@ -87,11 +87,15 @@ export function laneTags(version: string, tags: string[]): { current: string | n
 
 /**
  * metadata.version after the move to `newTag`, where it reads as the old tag or as its leading
- * numbers (Kodi's 21.2 of 21.2-1, so 21.3-1 makes it 21.3); null where it says something else,
+ * numbers (Kodi's 21.2 of 21.2-1, so 21.3-1 makes it 21.3), with a tag's leading "v" set aside; null where it says something else,
  * which the pull request then names for a person to check.
  */
 export function followVersion(metadataVersion: string, oldTag: string, newTag: string): string | null {
   if (metadataVersion === oldTag) return newTag;
+  // A tag's leading "v" isn't part of the version: 1.2.0 follows v1.2.0 to v1.3.0 as 1.3.0
+  if (/^\d/.test(metadataVersion) && /^v\d/.test(oldTag) && /^v\d/.test(newTag)) {
+    return followVersion(metadataVersion, oldTag.slice(1), newTag.slice(1));
+  }
   if (!/\d$/.test(metadataVersion) || !oldTag.startsWith(metadataVersion)) return null;
   // 21.2 leads 21.2-1, but not 21.25-1
   if (/\d/.test(oldTag[metadataVersion.length] ?? "")) return null;
