@@ -1,0 +1,164 @@
+{
+  "version": 6,
+  "custom": true,
+  "metadata": {
+    "name": "Don't Starve Together",
+    "description": "The multiplayer wilderness survival game full of science and magic. Gather, craft and fight to stay alive with friends in a strange and unexplored world, above ground and in its caves. The server needs a token from your Klei account, which you can add after install.",
+    "icon": "dont-starve-together/icon.png",
+    "version": "1.0.0",
+    "categories": [
+      "games"
+    ],
+    "screenshots": [
+      "dont-starve-together/screenshot-1.jpg",
+      "dont-starve-together/screenshot-2.jpg",
+      "dont-starve-together/screenshot-3.jpg",
+      "dont-starve-together/screenshot-4.jpg",
+      "dont-starve-together/screenshot-5.jpg"
+    ],
+    "keywords": [
+      "don't starve together",
+      "dont starve",
+      "dst",
+      "klei",
+      "survival",
+      "co-op",
+      "game server",
+      "dedicated server",
+      "multiplayer",
+      "steam"
+    ],
+    "homepage": "https://www.klei.com/games/dont-starve-together",
+    "sources": [
+      "https://github.com/superjump22/dontstarve-server-docker"
+    ]
+  },
+  "script": {
+    "version": "2.1.0",
+    "changeLog": "Downloads the Steam Workshop mods each world lists in its modoverrides.lua as the server starts"
+  },
+  "requirements": {
+    "locations": [
+      "ApplicationsPerformance"
+    ],
+    "specifications": [
+      "2CORE",
+      "4GBRAM",
+      "5GB"
+    ],
+    "permissions": [
+      "READ_WRITE_LOCATIONS"
+    ],
+    "ports": [
+      10999,
+      11000,
+      12346,
+      12347
+    ],
+    "game_port": 10999,
+    "instances": "many"
+  },
+  "installation_questions": [
+    {
+      "question": "Klei server token",
+      "description": "From accounts.klei.com: Games, then Don't Starve Together Servers, then Add New Server. You can add it later in Settings.",
+      "type": "password",
+      "key": "cluster_token",
+      "required": false,
+      "default": "",
+      "placeholder": "Add it later in Settings"
+    }
+  ],
+  "ensure_directories_exists": [
+    {
+      "path": "$LOCATION(ApplicationsPerformance)"
+    },
+    {
+      "path": "$LOCATION(ApplicationsPerformance)/$INSTANCE(dont-starve-together)/data",
+      "owner": {
+        "user": "apps"
+      },
+      "snapshot": {
+        "id": "data"
+      }
+    }
+  ],
+  "app_values": {
+    "image": {
+      "repository": "superjump22/dontstarvetogether",
+      "tag": "public-765779@sha256:e54bb06970bd30112a7445e6aab598e9842dca0f8afdda3719cc12deb66c4edb",
+      "pull_policy": "missing"
+    },
+    "restart_policy": "unless-stopped",
+    "run_as_custom_user": true,
+    "run_as": {
+      "user": 0,
+      "group": 0
+    },
+    "entrypoint": [
+      "bash",
+      "-c"
+    ],
+    "command": [
+      "c=/data/DoNotStarveTogether/Cluster_1\na=\"-persistent_storage_root /data -conf_dir DoNotStarveTogether -cluster Cluster_1 -ugc_directory /data/ugc\"\ns=./dontstarve_dedicated_server_nullrenderer_x64\nm=../mods/dedicated_server_mods_setup.lua\nmkdir -p \"$c/Master\" \"$c/Caves\" /data/ugc\n[ -f \"$c/cluster.ini\" ] || printf '%s\\ncluster_key = %s\\n' \"$1\" \"$(head -c 12 /dev/urandom | od -An -tx1 | tr -d ' \\n')\" > \"$c/cluster.ini\"\nw() { [ -f \"$c/$1\" ] || printf '%s\\n' \"$2\" > \"$c/$1\"; }\nw Master/server.ini \"$2\"; w Caves/server.ini \"$3\"; w Caves/worldgenoverride.lua \"$4\"\n[ -z \"${DST_CLUSTER_TOKEN}\" ] || printf '%s' \"${DST_CLUSTER_TOKEN}\" > \"$c/cluster_token.txt\"\ncat \"$c\"/*/modoverrides.lua 2>/dev/null | grep -o 'workshop-[0-9]*' | sort -u | sed 's/workshop-\\(.*\\)/ServerModSetup(\"\\1\")/' > $m\n[ -s $m ] && $s -only_update_server_mods $a\nfor h in Caves Master; do $s -skip_update_server_mods $a -shard $h & done\ntrap 'kill -TERM $(jobs -p)' TERM INT\nwait -n\nkill -TERM $(jobs -p) 2>/dev/null\nwait",
+      "dst",
+      "[GAMEPLAY]\ngame_mode = survival\nmax_players = 6\npvp = false\npause_when_empty = true\n\n[NETWORK]\ncluster_name = HexOS Server\ncluster_description = \ncluster_intention = cooperative\nlan_only_cluster = false\n\n[MISC]\nconsole_enabled = true\n\n[SHARD]\nshard_enabled = true\nbind_ip = 127.0.0.1\nmaster_ip = 127.0.0.1\nmaster_port = 10998",
+      "[SHARD]\nis_master = true\n\n[NETWORK]\nserver_port = 10999\n\n[STEAM]\nmaster_server_port = 12346\nauthentication_port = 8766",
+      "[SHARD]\nis_master = false\nname = Caves\n\n[NETWORK]\nserver_port = 11000\n\n[STEAM]\nmaster_server_port = 12347\nauthentication_port = 8767",
+      "return {\n  override_enabled = true,\n  preset = \"DST_CAVE\",\n}"
+    ],
+    "envs": [
+      {
+        "name": "DST_CLUSTER_TOKEN",
+        "value": "$QUESTION(cluster_token)"
+      }
+    ],
+    "host_network": false,
+    "ports": [
+      {
+        "bind_mode": "published",
+        "port_number": "$PORT(10999)",
+        "container_port": 10999,
+        "protocol": "udp",
+        "host_ips": []
+      },
+      {
+        "bind_mode": "published",
+        "port_number": "$PORT(11000)",
+        "container_port": 11000,
+        "protocol": "udp",
+        "host_ips": []
+      },
+      {
+        "bind_mode": "published",
+        "port_number": "$PORT(12346)",
+        "container_port": 12346,
+        "protocol": "udp",
+        "host_ips": []
+      },
+      {
+        "bind_mode": "published",
+        "port_number": "$PORT(12347)",
+        "container_port": 12347,
+        "protocol": "udp",
+        "host_ips": []
+      }
+    ],
+    "storage": [
+      {
+        "type": "host_path",
+        "mount_path": "/data",
+        "host_path_config": {
+          "path": "$LOCATION(ApplicationsPerformance)/$INSTANCE(dont-starve-together)/data"
+        }
+      }
+    ],
+    "resources": {
+      "enable_resource_limits": true,
+      "limits": {
+        "cpus": "$CPUS(50%, 2)",
+        "memory": "$MEMORY(25%, 2048)"
+      }
+    }
+  }
+}
