@@ -30,12 +30,12 @@
     ],
     "homepage": "https://www.klei.com/games/dont-starve-together",
     "sources": [
-      "https://github.com/Jamesits/docker-dst-server"
+      "https://github.com/superjump22/dontstarve-server-docker"
     ]
   },
   "script": {
-    "version": "1.1.0",
-    "changeLog": "The server starts again after Steam began refusing updates to the copy of the game its image holds (Jamesits/docker-dst-server#69)"
+    "version": "2.0.0",
+    "changeLog": "Moved to the superjump22/dontstarvetogether image, which carries the current game: the old image's base was too old for Klei's server and every start crashed"
   },
   "requirements": {
     "locations": [
@@ -83,31 +83,27 @@
   ],
   "app_values": {
     "image": {
-      "repository": "jamesits/dst-server",
-      "tag": "nightly@sha256:60bb461a1607487d58ad1c238ac2432d3262fd12298581fb77fc5f0077311ca8",
+      "repository": "superjump22/dontstarvetogether",
+      "tag": "public-765779@sha256:e54bb06970bd30112a7445e6aab598e9842dca0f8afdda3719cc12deb66c4edb",
       "pull_policy": "missing"
     },
     "restart_policy": "unless-stopped",
     "run_as_custom_user": true,
     "run_as": {
-      "user": 0,
-      "group": 0
+      "user": 568,
+      "group": 568
     },
     "entrypoint": [
       "bash",
       "-c"
     ],
     "command": [
-      "rm -f /opt/dst_server/steamapps/appmanifest_343050.acf && usermod -o -u 568 dst && groupmod -o -g 568 dst && exec entrypoint.sh supervisord -c /etc/supervisor/supervisor.conf -n"
+      "set -e\nc=/data/DoNotStarveTogether/Cluster_1\nmkdir -p \"$c/Master\" \"$c/Caves\"\nif [ ! -f \"$c/cluster.ini\" ]; then\n  printf '%s\\n' '[GAMEPLAY]' 'game_mode = survival' 'max_players = 6' 'pvp = false' 'pause_when_empty = true' '' '[NETWORK]' 'cluster_name = HexOS Server' 'cluster_description = ' 'cluster_intention = cooperative' 'lan_only_cluster = false' '' '[MISC]' 'console_enabled = true' '' '[SHARD]' 'shard_enabled = true' 'bind_ip = 127.0.0.1' 'master_ip = 127.0.0.1' 'master_port = 10998' \"cluster_key = $(head -c 12 /dev/urandom | od -An -tx1 | tr -d ' \\n')\" > \"$c/cluster.ini\"\nfi\n[ -f \"$c/Master/server.ini\" ] || printf '%s\\n' '[SHARD]' 'is_master = true' '' '[NETWORK]' 'server_port = 10999' '' '[STEAM]' 'master_server_port = 12346' 'authentication_port = 8766' > \"$c/Master/server.ini\"\n[ -f \"$c/Caves/server.ini\" ] || printf '%s\\n' '[SHARD]' 'is_master = false' 'name = Caves' '' '[NETWORK]' 'server_port = 11000' '' '[STEAM]' 'master_server_port = 12347' 'authentication_port = 8767' > \"$c/Caves/server.ini\"\n[ -f \"$c/Caves/worldgenoverride.lua\" ] || printf '%s\\n' 'return {' '  override_enabled = true,' '  preset = \"DST_CAVE\",' '}' > \"$c/Caves/worldgenoverride.lua\"\n[ -n \"${DST_CLUSTER_TOKEN}\" ] && printf '%s' \"${DST_CLUSTER_TOKEN}\" > \"$c/cluster_token.txt\"\ncd /home/steam/dst/game/bin64\nrun() { ./dontstarve_dedicated_server_nullrenderer_x64 -skip_update_server_mods -persistent_storage_root /data -conf_dir DoNotStarveTogether -cluster Cluster_1 -shard \"$1\" & }\nrun Caves; caves=$!\nrun Master; master=$!\ntrap 'kill -TERM $master $caves 2>/dev/null' TERM INT\nwait -n $master $caves || true\nkill -TERM $master $caves 2>/dev/null || true\nwait"
     ],
     "envs": [
       {
         "name": "DST_CLUSTER_TOKEN",
         "value": "$QUESTION(cluster_token)"
-      },
-      {
-        "name": "DST_SERVER_ARCH",
-        "value": "amd64"
       }
     ],
     "host_network": false,
