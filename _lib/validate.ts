@@ -376,6 +376,11 @@ function validate(file: string, script: Record<string, unknown>) {
     }
   }
 
+  // HexOS's own description of a TrueNAS app, shown in place of TrueNAS's
+  if (script.description !== undefined && (typeof script.description !== "string" || !script.description.trim())) {
+    err(file, "description: must be text when it is given");
+  }
+
   // --- metadata and its assets ---
   const metadata = script.metadata;
   if (isObject(metadata)) {
