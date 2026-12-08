@@ -56,7 +56,7 @@
       "id": "anywhere-address",
       "title": "Enable Anywhere for ntfy",
       "description": "Enabling Anywhere for ntfy",
-      "summary": "ntfy's Base URL follows its Anywhere address, so the web app, attachments and notification links work for whichever address a subscriber is actually using. HexOS runs this again when the address changes.",
+      "summary": "ntfy's Base URL follows its Anywhere address while one exists, and its home address when it doesn't. HexOS runs this again when the address changes.",
       "kind": "maintain",
       "events": ["userAction"],
       "rerun": "converge",
