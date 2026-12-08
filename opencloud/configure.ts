@@ -333,6 +333,15 @@ export function leftBroken(data: string, restarting = false): string[] {
   return [...(search ? [`${data}/search`] : []), ...(idm ? [`${data}/idm`] : []), ...files];
 }
 
+/** What leftBroken lists twice, ten seconds apart, so a file OpenCloud is still writing isn't taken for one a start left. */
+async function stillBroken(ctx: HookContext, data: string, restarting: boolean): Promise<string[]> {
+  const first = leftBroken(data, restarting);
+  if (first.length === 0) return [];
+  await ctx.sleep(10_000);
+  const second = leftBroken(data, restarting);
+  return first.filter((path) => second.includes(path));
+}
+
 function dataFolder(ctx: HookContext): string | undefined {
   const data =
     ctx.mounts.find((m) => m.containerPath === "/var/lib/opencloud") ??
@@ -457,7 +466,7 @@ async function repairFailedStart(ctx: HookContext, url: string): Promise<Repair 
   const values = await whenReady(ctx, () => ctx.getAppValues!());
   const saved = (values.opencloud as { admin_password?: unknown } | undefined)?.admin_password;
   const blank = typeof saved === "string" && isBlank(saved) && !!ctx.updateAppValues;
-  const broken = data ? leftBroken(data, blank) : [];
+  const broken = data ? await stillBroken(ctx, data, blank) : [];
   // Without those files OpenCloud's next start is the clean one the stopped repair was making
   if (!blank && broken.length === 0) return released ? { firstStart: !hasIdpUser(data!) } : undefined;
   if (!data && saved === "") ctx.fail("HexOS couldn't find OpenCloud's data folder, so OpenCloud was left as it is. Run Pre-configure OpenCloud to try again.");
@@ -479,10 +488,21 @@ export async function configure(ctx: HookContext): Promise<void> {
   }
   const replaced = repair?.replaced;
   const notUp = "OpenCloud didn't start in time. Open OpenCloud in HexOS and run Pre-configure OpenCloud to try again.";
-  let up = await waitForOpenCloud(ctx, `https://${ctx.host}:${ctx.port}`, 8);
+  let up = await waitForOpenCloud(ctx, `https://${ctx.host}:${ctx.port}`, repair ? 4 : 8);
+  // The start right after the repair's restart can die as well and leave its files broken again, so they go aside once more
+  const data = dataFolder(ctx);
+  if ("last" in up && repair && data && ctx.restartApp) {
+    const again = await stillBroken(ctx, data, true);
+    if (again.length > 0) {
+      ctx.log("OpenCloud's repaired start failed as well, so what it left goes aside too");
+      await startClean(ctx, data, again, undefined, false);
+      repair.firstStart ||= !hasIdpUser(data);
+    }
+    up = await waitForOpenCloud(ctx, `https://${ctx.host}:${ctx.port}`, 4);
+  }
   if ("last" in up) ctx.fail(notUp, [{ label: "Last answer", value: up.last }]);
   // The repaired start can die while it makes the accounts too, which leaves them without OpenCloud's own sign-in user
-  if (repair && (await repairAccounts(ctx, `https://${ctx.host}:${ctx.port}`, dataFolder(ctx)))) {
+  if (repair && (await repairAccounts(ctx, `https://${ctx.host}:${ctx.port}`, data))) {
     repair.firstStart = true;
     up = await waitForOpenCloud(ctx, `https://${ctx.host}:${ctx.port}`, 8);
     if ("last" in up) ctx.fail(notUp, [{ label: "Last answer", value: up.last }]);

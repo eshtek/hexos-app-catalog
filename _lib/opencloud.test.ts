@@ -126,7 +126,7 @@ function fakeOpenCloud(
   refuseDelete = false,
   folders: false | FolderState = false,
 ) {
-  const brokenFirstStart = folders === "broken" || folders === "row87";
+  const brokenFirstStart = folders === "broken" || folders === "row87" || folders === "row86";
   // Files OpenCloud can't load keep it from starting until they're made again, whoever's accounts it has
   const brokenFiles = folders === "dead-certificate";
   const data = mkdtempSync(join(tmpdir(), "opencloud-data-"));
@@ -282,9 +282,10 @@ function certificate() {
  * - broken: what a first start that died on a blank password leaves (row 88 on 25.10.8)
  * - row87: that, then a password and another start that died: a certificate with an empty key (row 87)
  * - no-idp-user: OpenCloud answers, but its accounts were made without its own sign-in user (row 87, after the proxy was moved by hand)
+ * - row86: a blank first start that left an empty certificate and no key (row 86 on TrueNAS 27), then a password
  * - dead-certificate: a working install whose certificate's key is empty
  */
-type FolderState = "broken" | "healthy" | "row87" | "no-idp-user" | "dead-certificate";
+type FolderState = "broken" | "healthy" | "row87" | "row86" | "no-idp-user" | "dead-certificate";
 
 /**
  * The data folder as OpenCloud 9.2 leaves it, reduced to what tells the states apart (read off real ones):
@@ -299,13 +300,14 @@ function writeFolders(data: string, state: FolderState, parts = ["search", "idm"
     writeFileSync(join(data, path), bytes);
   };
   const bolt = (text: string) => Buffer.concat([Buffer.alloc(4096), Buffer.from(text), Buffer.alloc(4096)]);
-  const started = state !== "broken" && state !== "row87";
+  const started = state !== "broken" && state !== "row87" && state !== "row86";
   if (parts.includes("search")) {
     write("search/bleve-v5/index_meta.json", '{"storage":"boltdb","index_type":"scorch"}\0\0\0\0');
     write("search/bleve-v5/store/root.bolt", bolt(started ? '_mapping{"default_mapping":{}}' : "internal"));
   }
-  if (parts.includes("idm")) write("idm/idm.boltdb", bolt(started && state !== "no-idp-user" ? `dn2id${IDP_USER}uid=admin,ou=users,o=libregraph-idm` : "dn2id"));
-  if (parts.includes("proxy") && state !== "broken") {
+  if (parts.includes("idm") && state !== "row86") write("idm/idm.boltdb", bolt(started && state !== "no-idp-user" ? `dn2id${IDP_USER}uid=admin,ou=users,o=libregraph-idm` : "dn2id"));
+  if (parts.includes("proxy") && state === "row86") write("proxy/server.crt", "");
+  if (parts.includes("proxy") && state !== "broken" && state !== "row86") {
     write("proxy/server.crt", certificate().cert);
     write("proxy/server.key", state === "row87" || state === "dead-certificate" ? "" : certificate().key);
   }
@@ -486,6 +488,66 @@ describe("the sign-in", () => {
     expect(box.updates).toEqual([]);
     expect(box.restarts).toEqual(["restart"]);
     expect(box.accounts).toEqual({ anna: "a-long-password" });
+  });
+  test("row 86: an empty certificate with no key goes aside with the search index in the same pass, before the one restart", async () => {
+    const box = fakeOpenCloud({}, owner, undefined, "generated-chart-password", false, "row86");
+    await configure(box.ctx);
+    expect(movedAside(box.data).map((path) => path.replace(/\.broken-\d{8}T\d{6}Z$/, ".broken"))).toEqual(["proxy/server.crt.broken", "search.broken"]);
+    expect(box.restarts).toEqual(["restart"]);
+    expect(box.accounts).toEqual({ anna: "a-long-password" });
+  });
+  test("a repaired start that dies too and leaves broken files gets them moved aside once more", async () => {
+    const box = fakeOpenCloud({}, owner, undefined, "generated-chart-password", false, "row87");
+    const fakeFetch = globalThis.fetch;
+    let poisoned = false;
+    globalThis.fetch = (async (input: string, init?: RequestInit) => {
+      const probe = String(input).endsWith("/.well-known/openid-configuration");
+      if (probe && box.restarts.length === 1) {
+        if (!poisoned && existsSync(join(box.data, "proxy", "server.key"))) {
+          // Killed while it made its files: an empty certificate, no key, an index without its mapping, accounts without the idp user
+          poisoned = true;
+          writeFileSync(join(box.data, "proxy", "server.crt"), "");
+          rmSync(join(box.data, "proxy", "server.key"));
+          writeFileSync(join(box.data, "search", "bleve-v5", "store", "root.bolt"), "internal");
+          writeFileSync(join(box.data, "idm", "idm.boltdb"), "dn2id");
+          delete box.accounts.admin;
+          setSystemTime(new Date(realNow() + 600_000));
+        }
+        if (poisoned) return new Response(null, { status: 502 });
+      }
+      return fakeFetch(input, init);
+    }) as typeof fetch;
+    try {
+      await configure(box.ctx);
+    } finally {
+      setSystemTime();
+    }
+    expect(poisoned).toBe(true);
+    expect(box.restarts).toEqual(["restart", "restart"]);
+    const moved = movedAside(box.data).map((path) => path.replace(/\.broken-\d{8}T\d{6}Z$/, ".broken"));
+    expect(moved.filter((path) => path === "search.broken")).toHaveLength(2);
+    expect(moved.filter((path) => path === "idm.broken")).toHaveLength(2);
+    expect(moved.filter((path) => path === "proxy/server.crt.broken")).toHaveLength(2);
+    expect(box.accounts).toEqual({ anna: "a-long-password" });
+  });
+  test("a key OpenCloud is still writing when the hook looks is left alone", async () => {
+    const box = fakeOpenCloud({ anna: "a-long-password" }, owner, undefined, "generated-chart-password", false, "healthy");
+    const key = readFileSync(join(box.data, "proxy", "server.key"));
+    writeFileSync(join(box.data, "proxy", "server.key"), "");
+    const ctx = box.ctx as unknown as { sleep: (ms: number) => Promise<void> };
+    const sleep = ctx.sleep;
+    let sleeps = 0;
+    // Down for the minute, then the key is written during the hook's second look
+    ctx.sleep = async (ms) => {
+      await sleep(ms);
+      if (++sleeps === 6) writeFileSync(join(box.data, "proxy", "server.key"), key);
+    };
+    const fakeFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: string, init?: RequestInit) =>
+      String(input).endsWith("/.well-known/openid-configuration") && sleeps < 6 ? new Response(null, { status: 502 }) : fakeFetch(input, init)) as typeof fetch;
+    await configure(box.ctx);
+    expect(movedAside(box.data)).toEqual([]);
+    expect(box.restarts).toEqual([]);
   });
   test("a certificate that doesn't load on an install with its accounts: only the certificate goes aside", async () => {
     const box = fakeOpenCloud({ anna: "a-long-password" }, owner, undefined, "generated-chart-password", false, "dead-certificate");
