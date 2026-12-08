@@ -1,4 +1,6 @@
 // Type imports only: each script is compiled standalone, so runtime imports of sibling files wouldn't resolve.
+import { existsSync, lstatSync, renameSync, rmSync, writeFileSync } from "node:fs";
+
 import type { HookContext, HookInputDeclaration } from "../_lib/hook_context";
 
 /**
@@ -203,19 +205,75 @@ async function answers(url: string): Promise<boolean> {
   }
 }
 
+/** A minute without an answer, so a restart of a working OpenCloud isn't taken for one that never started. */
+async function neverAnswers(ctx: HookContext, url: string): Promise<boolean> {
+  for (let probe = 0; probe < 6; probe++) {
+    if (probe > 0) await ctx.sleep(10_000);
+    if (await answers(url)) return false;
+  }
+  return true;
+}
+
+/**
+ * The failed first start leaves a search index with an empty mapping and accounts without OpenCloud's
+ * own sign-in user, and OpenCloud dies on both. Each is renamed, never deleted, and the empty file returned
+ * for it holds its place so the restarting container can't make it again on the blank password.
+ */
+function moveAsideFirstStart(ctx: HookContext): string[] {
+  const data =
+    ctx.mounts.find((m) => m.containerPath === "/var/lib/opencloud") ??
+    ctx.mounts.find((m) => m.hostPath.replace(/\/+$/, "").endsWith("/opencloud/data"));
+  if (!data) ctx.fail("HexOS couldn't find OpenCloud's data folder, so OpenCloud was left as it is. Run Pre-configure OpenCloud to try again.");
+  const stamp = new Date().toISOString().replace(/[-:]|\.\d+/g, "");
+  const held: string[] = [];
+  try {
+    for (const name of ["search", "idm"]) {
+      const path = `${data.localPath}/${name}`;
+      if (existsSync(path)) {
+        renameSync(path, `${path}.broken-${stamp}`);
+        ctx.log(`Moved OpenCloud's ${name} folder from its failed first start aside`);
+      }
+      writeFileSync(path, "", { flag: "wx" });
+      held.push(path);
+    }
+  } catch (error) {
+    releasePlaces(held);
+    ctx.fail("HexOS couldn't move OpenCloud's failed first start aside, so its password was left as it is. Run Pre-configure OpenCloud to try again.", [
+      { label: "Error", value: (error as Error).message },
+    ]);
+  }
+  return held;
+}
+
+/** Removes the empty files that held the moved folders' places, and nothing else. */
+function releasePlaces(held: string[]): void {
+  for (const path of held) {
+    const stat = lstatSync(path, { throwIfNoEntry: false });
+    if (stat?.isFile() && stat.size === 0) rmSync(path);
+  }
+}
+
 /**
  * OpenCloud won't start on a blank chart password, which script 1.0.4 left on chart 1.2.66 and later,
- * so one that never started gets a random one. Returns the value it replaced.
+ * so one that never started gets a random one, and an empty one a clean first start. Returns the value it replaced.
  */
 async function fillBlankAdminPassword(ctx: HookContext, url: string): Promise<string | undefined> {
   if (!ctx.getAppValues || !ctx.updateAppValues) return undefined;
   const values = await whenReady(ctx, () => ctx.getAppValues!());
   const blank = (values.opencloud as { admin_password?: unknown } | undefined)?.admin_password;
-  if (typeof blank !== "string" || !isBlank(blank) || (await answers(url))) return undefined;
-  await ctx.updateAppValues((next) => {
-    const opencloud = next.opencloud as { admin_password?: unknown } | undefined;
-    if (opencloud && isBlank(opencloud.admin_password)) opencloud.admin_password = randomPassword();
-  });
+  if (typeof blank !== "string" || !isBlank(blank) || !(await neverAnswers(ctx, url))) return undefined;
+  // Only an empty value surely never started: OpenCloud may have started with whitespace and made accounts
+  const held = blank === "" ? moveAsideFirstStart(ctx) : [];
+  let changed: boolean;
+  try {
+    changed = await ctx.updateAppValues((next) => {
+      const opencloud = next.opencloud as { admin_password?: unknown } | undefined;
+      if (opencloud && isBlank(opencloud.admin_password)) opencloud.admin_password = randomPassword();
+    });
+  } finally {
+    releasePlaces(held);
+  }
+  if (!changed) return undefined;
   ctx.log("Gave OpenCloud the first admin password its settings were missing");
   return blank;
 }
