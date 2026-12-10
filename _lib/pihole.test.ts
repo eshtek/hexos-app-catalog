@@ -188,12 +188,30 @@ test("the server's connection is the one that holds its address", () => {
 
 test("the file names the server's connection, so Pi-hole follows it to a new address", () => {
   expect(listenFile("enp6s18", BOX)).toBe(
-    ["# Kept by HexOS. Pi-hole answers DNS on this server's own address and nowhere else.", "interface=enp6s18", "bind-dynamic", ""].join("\n"),
+    [
+      "# Kept by HexOS. Pi-hole answers DNS on this server's own address and its VM connection, and nowhere else.",
+      "interface=enp6s18",
+      "interface=mac-hexos-shim",
+      "bind-dynamic",
+      "",
+    ].join("\n"),
   );
 });
 
 test("a server whose connection has no name gets its address and Pi-hole's own loopback instead", () => {
-  expect(listenFile(undefined, BOX)?.split("\n").slice(1)).toEqual([`listen-address=${BOX}`, "listen-address=127.0.0.1", "bind-dynamic", ""]);
+  expect(listenFile(undefined, BOX)?.split("\n").slice(1)).toEqual([`listen-address=${BOX}`, "listen-address=127.0.0.1", "interface=mac-hexos-shim", "bind-dynamic", ""]);
+});
+
+// A VM on a server with no bridge can't reach the server's own address. It asks at HexOS's VM
+// connection instead, and Pi-hole drops a question that arrives on a connection the file doesn't name.
+test("either way Pi-hole answers the server's VMs at its VM connection", () => {
+  for (const file of [listenFile("enp6s18", BOX), listenFile(undefined, BOX), listenFile("br0", BOX)]) {
+    expect(file!.split("\n")).toContain("interface=mac-hexos-shim");
+  }
+});
+
+test("the VM connection is never taken for the server's own", () => {
+  expect(listenFile("mac-hexos-shim", BOX)).toBe(listenFile(undefined, BOX));
 });
 
 test("either way Pi-hole binds address by address, never every address at once", () => {

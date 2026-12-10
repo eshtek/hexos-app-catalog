@@ -25,6 +25,12 @@ import type { ContextMount, HookContext } from "../_lib/hook_context";
  * look up the names of the devices it shows. A server whose connection can't be named gets its
  * address in the file instead. Enable Anywhere for Pi-hole puts the file right again when it runs.
  *
+ * The file names HexOS's VM connection too (`mac-hexos-shim`). A VM on a server with no bridge
+ * can't reach the server's own address, so it reaches the server at that connection's address
+ * instead, and its questions arrive there. Pi-hole drops a question that arrives on a connection
+ * the file doesn't name. `bind-dynamic` lets the line stand on a server that has no VMs, and Pi-hole
+ * starts answering there once the connection appears. Only the server's VMs can send to it.
+ *
  * Enable Anywhere for Pi-hole keeps three dnsmasq lines per Anywhere name the box answers on
  * the standard web ports, the same three HexOS's own DNS service writes. `host-record` answers the
  * name with the box's address. `local` makes Pi-hole answer every other record type for the name
@@ -43,6 +49,8 @@ import type { ContextMount, HookContext } from "../_lib/hook_context";
 const DOCKER_SOCKET = "/var/run/docker.sock";
 const SETTING = "misc.dnsmasq_lines";
 const LISTEN_FILE = "hexos-listen.conf";
+/** The connection HexOS gives the server for its VMs (VM_SHIM_LINK in HexOS's vmShim.ts). */
+const VM_CONNECTION = "mac-hexos-shim";
 /** The apps user, which the script makes Pi-hole's own (PIHOLE_UID). */
 const APPS_ID = 568;
 /** What Linux allows in a connection's name, so one can never end its line early. */
@@ -64,13 +72,15 @@ export function interfaceOf(interfaces: Record<string, Array<{ address: string }
 }
 
 /**
- * The file that keeps Pi-hole's DNS off every address but the server's own: by the connection's
- * name when there is one, by the address otherwise. Undefined when neither can be written safely.
+ * The file that keeps Pi-hole's DNS off every address but the server's own and its VM connection's:
+ * by the connection's name when there is one, by the address otherwise. Undefined when neither can
+ * be written safely.
  */
 export function listenFile(name: string | undefined, address: string | undefined): string | undefined {
-  const head = "# Kept by HexOS. Pi-hole answers DNS on this server's own address and nowhere else.";
-  if (name && INTERFACE.test(name) && name !== "lo") return [head, `interface=${name}`, "bind-dynamic", ""].join("\n");
-  if (address && isIP(address)) return [head, `listen-address=${address}`, "listen-address=127.0.0.1", "bind-dynamic", ""].join("\n");
+  const head = "# Kept by HexOS. Pi-hole answers DNS on this server's own address and its VM connection, and nowhere else.";
+  const vms = `interface=${VM_CONNECTION}`;
+  if (name && INTERFACE.test(name) && name !== "lo" && name !== VM_CONNECTION) return [head, `interface=${name}`, vms, "bind-dynamic", ""].join("\n");
+  if (address && isIP(address)) return [head, `listen-address=${address}`, "listen-address=127.0.0.1", vms, "bind-dynamic", ""].join("\n");
   return undefined;
 }
 
