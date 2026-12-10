@@ -19,16 +19,15 @@
     "sources": ["https://github.com/jammsen/docker-sons-of-the-forest-dedicated-server"]
   },
   "script": {
-    "version": "1.0.0",
-    "changeLog": "Initial curation: a Sons of the Forest server that players find by name in the game's server list, one folder and set of ports per copy"
+    "version": "1.1.0",
+    "changeLog": "Runs on the server's own network with the game's own ports, so players can find it in the game's server list. One server per box, with at least 12 GB of memory"
   },
   "requirements": {
     "locations": ["ApplicationsPerformance"],
-    "specifications": ["2CORE", "8GBRAM", "15GB"],
+    "specifications": ["2CORE", "12GBRAM", "15GB"],
     "permissions": ["READ_WRITE_LOCATIONS"],
     "ports": [8766, 27016, 9700],
-    "game_port": 8766,
-    "instances": "many"
+    "game_port": 8766
   },
   "ensure_directories_exists": [
     {
@@ -64,12 +63,7 @@
       { "name": "PUID", "value": "568" },
       { "name": "PGID", "value": "568" }
     ],
-    "host_network": false,
-    "ports": [
-      { "bind_mode": "published", "port_number": "$PORT(8766)", "container_port": 8766, "protocol": "udp", "host_ips": [] },
-      { "bind_mode": "published", "port_number": "$PORT(27016)", "container_port": 27016, "protocol": "udp", "host_ips": [] },
-      { "bind_mode": "published", "port_number": "$PORT(9700)", "container_port": 9700, "protocol": "udp", "host_ips": [] }
-    ],
+    "host_network": true,
     "storage": [
       {
         "type": "host_path",
@@ -90,7 +84,7 @@
       "enable_resource_limits": true,
       "limits": {
         "cpus": "$CPUS(50%, 2)",
-        "memory": "$MEMORY(50%, 8192)"
+        "memory": "$MEMORY(50%, 12288)"
       }
     }
   }
