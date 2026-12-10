@@ -40,6 +40,7 @@ Install scripts are JSON configurations that automate app deployment on HexOS â€
 | [FreshRSS](freshrss.json) | RSS feed reader |
 | [Handbrake](handbrake.json) | Video transcoder |
 | [Home Assistant](home-assistant.json) | Home automation platform |
+| [Homepage](homepage.json) | A customizable start page and dashboard for your other apps |
 | [Hytale](hytale.json) | Sandbox adventure game server |
 | [Immich](immich.json) | Self-hosted photo & video management |
 | [Jellyfin](jellyfin.json) | Free media server |
