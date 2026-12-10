@@ -176,56 +176,97 @@ describe("a slow first start on hard drives", () => {
     expect(now()).toBeLessThan(RIPPER_START_WAIT_MS + MINUTE);
   });
 
-  test("the setup step waits out the first start of the install and of its own restart", async () => {
+  /**
+   * Runs the setup step against a ripper that answers 15 minutes after each new container is made.
+   * `setupComplete` answers the ripper's own setup-complete request; the dashboard refuses every connection.
+   */
+  const runConfigure = async (setupComplete: () => Response) => {
     const dir = mkdtempSync(join(tmpdir(), "arm-configure-"));
     mkdirSync(join(dir, "config"));
     mkdirSync(join(dir, "makemkv"));
     writeFileSync(join(dir, "config", "arm.yaml"), 'SKIP_TRANSCODE: false\nRIPMETHOD: "backup"\nOMDB_API_KEY: ""\n');
     const chown = spyOn(fs, "chownSync").mockImplementation(() => undefined);
     setSystemTime(new Date("2026-12-10T12:00:00Z"));
-    // Each new ripper container answers 15 minutes after it is made
     let readyAt = Date.now() + 15 * MINUTE;
     let restarts = 0;
     const reached: string[] = [];
+    const setupRequests: string[] = [];
     const respond = spyOn(globalThis, "fetch").mockImplementation((async (input: string | URL) => {
       const url = String(input);
+      if (url.startsWith("http://dashboard:8888")) throw new Error("connection refused");
       if (url.endsWith("/api/v1/system/info")) {
         if (Date.now() < readyAt) throw new Error("connection refused");
         return Response.json({});
+      }
+      if (url.endsWith("/setup/complete")) {
+        setupRequests.push(url);
+        return setupComplete();
       }
       if (url.endsWith("/exec")) return Response.json({ Id: "exec-1" });
       if (url.endsWith("/notifications/channels")) return Response.json([]);
       return new Response("");
     }) as unknown as typeof fetch);
+    const ctx = {
+      baseUrl: "http://dashboard:8888",
+      mounts: [
+        { hostPath: "/mnt/pool/ripping-machine/config", containerPath: "/etc/arm/config", localPath: join(dir, "config") },
+        { hostPath: "/mnt/pool/ripping-machine/makemkv", containerPath: "/home/arm/.MakeMKV", localPath: join(dir, "makemkv") },
+      ],
+      registerCheckpoints: async () => undefined,
+      emitCheckpoint: async (id: string) => void reached.push(id),
+      fail: (message: string): never => {
+        throw new Error(message);
+      },
+      getAppValues: async () => ({}),
+      sleep: async (ms: number) => setSystemTime(new Date(Date.now() + ms)),
+      appContainers: async () => [{ id: "ripper-1", service: "ripper", state: "running", addresses: ["10.0.0.9"] }],
+      restartApp: async () => {
+        restarts++;
+        readyAt = Date.now() + 15 * MINUTE;
+      },
+    };
     try {
-      const ctx = {
-        baseUrl: "http://dashboard:8888",
-        mounts: [
-          { hostPath: "/mnt/pool/ripping-machine/config", containerPath: "/etc/arm/config", localPath: join(dir, "config") },
-          { hostPath: "/mnt/pool/ripping-machine/makemkv", containerPath: "/home/arm/.MakeMKV", localPath: join(dir, "makemkv") },
-        ],
-        registerCheckpoints: async () => undefined,
-        emitCheckpoint: async (id: string) => void reached.push(id),
-        fail: (message: string): never => {
-          throw new Error(message);
-        },
-        getAppValues: async () => ({}),
-        sleep: async (ms: number) => setSystemTime(new Date(Date.now() + ms)),
-        appContainers: async () => [{ id: "ripper-1", service: "ripper", state: "running", addresses: ["10.0.0.9"] }],
-        restartApp: async () => {
-          restarts++;
-          readyAt = Date.now() + 15 * MINUTE;
-        },
-      };
-      await configure(ctx as unknown as Parameters<typeof configure>[0]);
-      expect(restarts).toBe(1);
-      expect(reached).toEqual(["start", "settings", "drives", "handoff"]);
+      const error = await configure(ctx as unknown as Parameters<typeof configure>[0]).then(
+        () => undefined,
+        (failure: Error) => failure.message,
+      );
+      return { error, restarts, reached, setupRequests };
     } finally {
       respond.mockRestore();
       chown.mockRestore();
       setSystemTime();
       rmSync(dir, { recursive: true, force: true });
     }
+  };
+
+  test("the setup step waits out the first start of the install and of its own restart", async () => {
+    const run = await runConfigure(() => Response.json({ success: true }));
+    expect(run.error).toBeUndefined();
+    expect(run.restarts).toBe(1);
+    expect(run.reached).toEqual(["start", "settings", "drives", "handoff"]);
+  });
+
+  // The dashboard starts only after the ripper answers, so it may still refuse connections here
+  test("setup is marked done on the ripper itself, while the dashboard is still starting", async () => {
+    const run = await runConfigure(() => Response.json({ success: true }));
+    expect(run.setupRequests).toEqual(["http://10.0.0.9:8080/api/v1/setup/complete"]);
+  });
+
+  test("a ripper that can't record setup yet is asked again", async () => {
+    let calls = 0;
+    const run = await runConfigure(() =>
+      ++calls < 3 ? Response.json({ success: false }, { status: 500 }) : Response.json({ success: true }),
+    );
+    expect(run.error).toBeUndefined();
+    expect(run.setupRequests).toHaveLength(3);
+    expect(run.reached).toContain("handoff");
+  });
+
+  test("a ripper that never records setup fails the step before the handoff", async () => {
+    const run = await runConfigure(() => Response.json({ success: false }, { status: 500 }));
+    expect(run.error).toContain("setup wizard");
+    expect(run.setupRequests).toHaveLength(10);
+    expect(run.reached).not.toContain("handoff");
   });
 
   test("the setup step's timeout covers the install's wait and the restart's", () => {

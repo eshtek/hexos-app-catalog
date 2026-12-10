@@ -690,8 +690,11 @@ export async function configure(ctx: HookContext) {
     if (!ripper) ctx.fail(NOT_STARTED);
   }
 
-  // The dashboard holds every visitor at its setup wizard until it is told setup is done
-  await fetch(`${ctx.baseUrl}/api/setup/complete`, { method: "POST", signal: AbortSignal.timeout(15000) }).catch(() => undefined);
+  // The dashboard holds every visitor at its setup wizard until the ripper records that setup is done.
+  // The dashboard only passes that request on to the ripper, and it starts after the ripper answers, so
+  // the hook tells the ripper itself.
+  if (!(await setupMarkedComplete(ctx, ripper)))
+    ctx.fail("Automatic Ripping Machine didn't record that its setup is done, so its Web UI would still show the setup wizard. Run this again.");
 
   const channels = await ripperJson<Array<{ name?: string }>>(ripper, "/notifications/channels").catch(() => []);
   if (!channels.some((channel) => channel.name === CHANNEL)) {
@@ -726,6 +729,17 @@ export async function untilRipperAnswers(
     await ctx.sleep(RIPPER_POLL_MS);
   }
 }
+
+/** Asks the ripper to record that setup is done, a few times while its database settles. True once it has. */
+async function setupMarkedComplete(ctx: Pick<HookContext, "sleep">, ripper: string): Promise<boolean> {
+  for (let attempt = 1; ; attempt++) {
+    const response = await fetch(`${ripper}/api/v1/setup/complete`, { method: "POST", signal: AbortSignal.timeout(5000) }).catch(() => undefined);
+    if (response?.ok) return true;
+    if (attempt >= SETUP_ATTEMPTS) return false;
+    await ctx.sleep(RIPPER_POLL_MS);
+  }
+}
+const SETUP_ATTEMPTS = 10;
 
 /** The ripper's own address: it publishes no port, and HexOS reaches a container on the app's network. */
 async function ripperUrl(ctx: HookContext): Promise<string | undefined> {
