@@ -27,6 +27,7 @@
     "specifications": ["2CORE", "12GBRAM", "15GB"],
     "permissions": ["READ_WRITE_LOCATIONS"],
     "ports": [8766, 27016, 9700],
+    "reserved_ports": [8766, 27016, 9700],
     "game_port": 8766
   },
   "ensure_directories_exists": [

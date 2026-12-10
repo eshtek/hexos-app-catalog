@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import sons from "../sons-of-the-forest.json";
+import { reservedPorts } from "./ports";
 
 // The image's own dedicatedserver.cfg: GamePort, QueryPort and BlobSyncPort. The game client looks
 // for a server on its query port, 27016, so these can't move.
@@ -18,6 +19,12 @@ test("the server keeps the game's own ports, so one copy runs on a server", () =
   expect(requirements.game_port).toBe(8766);
   expect(JSON.stringify(sons)).not.toContain("$PORT(");
   expect(requirements.instances).toBeUndefined();
+});
+
+// TrueNAS lists no ports for an app on the host's network, so HexOS holds a stopped server's ports
+// only through reserved_ports. Without them, another install could take 27016 while it's stopped.
+test("HexOS holds the game's ports while the server is stopped", () => {
+  expect(reservedPorts(sons)).toEqual(GAME_PORTS);
 });
 
 test("the server gets at least 12 GB of memory", () => {
