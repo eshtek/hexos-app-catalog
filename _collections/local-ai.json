@@ -39,15 +39,15 @@
     "tiers": [
       {
         "id": "good",
-        "title": "Good"
+        "title": "Fast"
       },
       {
         "id": "better",
-        "title": "Better"
+        "title": "Balanced"
       },
       {
         "id": "best",
-        "title": "Best"
+        "title": "Intelligent"
       }
     ],
     "rank": [
