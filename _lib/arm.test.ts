@@ -1,11 +1,24 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, setSystemTime, spyOn, test } from "bun:test";
+import * as fs from "node:fs";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { AFTER_RIP_PY, applySettings, drivesWithoutSdf, OMDB_KEY_ENV, omdbKeyFromValues, wantedSettings, withSdfStop } from "../arm/configure";
+import {
+  AFTER_RIP_PY,
+  applySettings,
+  configure,
+  drivesWithoutSdf,
+  OMDB_KEY_ENV,
+  omdbKeyFromValues,
+  RIPPER_START_WAIT_MS,
+  untilRipperAnswers,
+  wantedSettings,
+  withSdfStop,
+} from "../arm/configure";
 import { downloadsAs, libraryAs, seenAt, unshadowedDownloads, radarr } from "../arm/connect_manager";
 import { composeForTrueNAS, composeScriptProblems } from "./compose";
+import { healthGatedServices } from "./compose_health";
 
 const read = (name: string) => JSON.parse(readFileSync(new URL(`../${name}`, import.meta.url), "utf-8"));
 const script = read("ripping-machine.json");
@@ -131,6 +144,118 @@ describe("Automatic Ripping Machine's script", () => {
 
   test("the hook's copy of the after-rip script is the file beside it", () => {
     expect(AFTER_RIP_PY).toBe(readFileSync(new URL("../arm/after_rip.py", import.meta.url), "utf-8"));
+  });
+});
+
+// The ripper's image changes the owner of every file under /opt/arm when a new container starts. On a
+// busy hard-drive pool that took 12 minutes in a 2026-11-30 report, past any health check compose
+// could wait for inside TrueNAS's 20-minute limit on a compose start.
+describe("a slow first start on hard drives", () => {
+  const MINUTE = 60 * 1000;
+  const clock = () => {
+    let at = 0;
+    return { now: () => at, ctx: { sleep: async (ms: number) => void (at += ms) } };
+  };
+
+  test("the install's compose start waits for no service's health", () => {
+    expect(healthGatedServices(script.app_values)).toEqual([]);
+    expect(script.app_values.services.dashboard.depends_on.ripper.condition).toBe("service_started");
+  });
+
+  test("the setup step waits for a ripper that answers 15 minutes in", async () => {
+    const { now, ctx } = clock();
+    const url = await untilRipperAnswers(ctx, async () => (now() >= 15 * MINUTE ? "http://ripper:8080" : undefined), now);
+    expect(url).toBe("http://ripper:8080");
+  });
+
+  test("a ripper that never answers still fails the step, after 20 minutes", async () => {
+    const { now, ctx } = clock();
+    const url = await untilRipperAnswers(ctx, async () => undefined, now);
+    expect(url).toBeUndefined();
+    expect(now()).toBeGreaterThanOrEqual(RIPPER_START_WAIT_MS);
+    expect(now()).toBeLessThan(RIPPER_START_WAIT_MS + MINUTE);
+  });
+
+  test("the setup step waits out the first start of the install and of its own restart", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "arm-configure-"));
+    mkdirSync(join(dir, "config"));
+    mkdirSync(join(dir, "makemkv"));
+    writeFileSync(join(dir, "config", "arm.yaml"), 'SKIP_TRANSCODE: false\nRIPMETHOD: "backup"\nOMDB_API_KEY: ""\n');
+    const chown = spyOn(fs, "chownSync").mockImplementation(() => undefined);
+    setSystemTime(new Date("2026-12-10T12:00:00Z"));
+    // Each new ripper container answers 15 minutes after it is made
+    let readyAt = Date.now() + 15 * MINUTE;
+    let restarts = 0;
+    const reached: string[] = [];
+    const respond = spyOn(globalThis, "fetch").mockImplementation((async (input: string | URL) => {
+      const url = String(input);
+      if (url.endsWith("/api/v1/system/info")) {
+        if (Date.now() < readyAt) throw new Error("connection refused");
+        return Response.json({});
+      }
+      if (url.endsWith("/exec")) return Response.json({ Id: "exec-1" });
+      if (url.endsWith("/notifications/channels")) return Response.json([]);
+      return new Response("");
+    }) as unknown as typeof fetch);
+    try {
+      const ctx = {
+        baseUrl: "http://dashboard:8888",
+        mounts: [
+          { hostPath: "/mnt/pool/ripping-machine/config", containerPath: "/etc/arm/config", localPath: join(dir, "config") },
+          { hostPath: "/mnt/pool/ripping-machine/makemkv", containerPath: "/home/arm/.MakeMKV", localPath: join(dir, "makemkv") },
+        ],
+        registerCheckpoints: async () => undefined,
+        emitCheckpoint: async (id: string) => void reached.push(id),
+        fail: (message: string): never => {
+          throw new Error(message);
+        },
+        getAppValues: async () => ({}),
+        sleep: async (ms: number) => setSystemTime(new Date(Date.now() + ms)),
+        appContainers: async () => [{ id: "ripper-1", service: "ripper", state: "running", addresses: ["10.0.0.9"] }],
+        restartApp: async () => {
+          restarts++;
+          readyAt = Date.now() + 15 * MINUTE;
+        },
+      };
+      await configure(ctx as unknown as Parameters<typeof configure>[0]);
+      expect(restarts).toBe(1);
+      expect(reached).toEqual(["start", "settings", "drives", "handoff"]);
+    } finally {
+      respond.mockRestore();
+      chown.mockRestore();
+      setSystemTime();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("the setup step's timeout covers the install's wait and the restart's", () => {
+    const hook = script.hooks.find((candidate: { id: string }) => candidate.id === "configure-arm");
+    // Two waits for a new ripper, MakeMKV's drive scan (up to about 5 minutes), and the requests between
+    expect(hook.timeout * 1000).toBeGreaterThanOrEqual(2 * RIPPER_START_WAIT_MS + 5 * MINUTE);
+  });
+
+  test("the dashboard starts only once the ripper answers", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "arm-dashboard-wait-"));
+    const probe = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });
+    const port = probe.port;
+    probe.stop(true);
+    let ripper: { stop(closeActiveConnections?: boolean): void } | undefined;
+    try {
+      writeFileSync(join(dir, "uvicorn"), '#!/bin/sh\necho "$@"\n', { mode: 0o700 });
+      const [python, flag, code]: string[] = script.app_values.services.dashboard.command;
+      const run = Bun.spawn(
+        [python, flag, code.replace("('ripper', 8080)", `('127.0.0.1', ${port})`).replace("time.sleep(5)", "time.sleep(0.1)")],
+        { env: { ...process.env, PATH: `${dir}:${process.env.PATH}` }, stdout: "pipe" },
+      );
+      await Bun.sleep(500);
+      expect(run.exitCode).toBeNull();
+      ripper = Bun.listen({ hostname: "127.0.0.1", port, socket: { data() {} } });
+      expect(await run.exited).toBe(0);
+      expect((await new Response(run.stdout).text()).trim()).toBe("backend.main:app --host 0.0.0.0 --port 8888");
+    } finally {
+      ripper?.stop(true);
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 

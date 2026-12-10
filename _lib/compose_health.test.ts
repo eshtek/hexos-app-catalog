@@ -93,6 +93,5 @@ describe("the catalog's own version-7 scripts", () => {
   test("Automatic Ripping Machine's ripper waits 10 minutes before its check counts", () => {
     const arm = read("ripping-machine.json");
     expect(arm.app_values.services.ripper.healthcheck).toEqual({ start_period: "10m" });
-    expect(arm.app_values.services.dashboard.depends_on.ripper.condition).toBe("service_healthy");
   });
 });
