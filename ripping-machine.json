@@ -12,8 +12,8 @@
     "sources": ["https://github.com/uprightbass360/automatic-ripping-machine-neu", "https://github.com/uprightbass360/automatic-ripping-machine-ui"]
   },
   "script": {
-    "version": "1.0.4",
-    "changeLog": "Keeps long disc rips running after the disc insertion event finishes"
+    "version": "1.0.5",
+    "changeLog": "Installs on busy hard drives, where the ripper's first start can take more than 10 minutes"
   },
   "installation_questions": [
     {
@@ -80,6 +80,11 @@
       "dashboard": {
         "image": "uprightbass360/arm-ui:19.1.1@sha256:7e622232f7846f12823b2d7bdab671fff1a7eefbc33ba40824384f0fe3677f08",
         "restart": "unless-stopped",
+        "command": [
+          "python3",
+          "-c",
+          "import os, signal, socket, sys, time\nsignal.signal(signal.SIGTERM, lambda *_: sys.exit(0))\nwhile True:\n    try:\n        socket.create_connection(('ripper', 8080), 5).close()\n        break\n    except OSError:\n        time.sleep(5)\nos.execvp('uvicorn', ['uvicorn', 'backend.main:app', '--host', '0.0.0.0', '--port', '8888'])"
+        ],
         "environment": {
           "ARM_UI_ARM_URL": "http://ripper:8080",
           "ARM_UI_TRANSCODER_ENABLED": "false",
@@ -88,7 +93,7 @@
         },
         "volumes": ["$LOCATION(ApplicationsPerformance)/ripping-machine/dashboard:/data"],
         "ports": [{ "target": 8888, "published": "$PORT(30173)" }],
-        "depends_on": { "ripper": { "condition": "service_healthy" } }
+        "depends_on": { "ripper": { "condition": "service_started" } }
       }
     },
     "x-portals": [{ "name": "Web UI", "scheme": "http", "host": "0.0.0.0", "port": "$PORT(30173)", "path": "/" }]
@@ -114,7 +119,7 @@
       "optional": true,
       "script": "arm/configure.ts",
       "entrypoint": "configure",
-      "timeout": 900,
+      "timeout": 2700,
       "retries": 0
     }
   ]
