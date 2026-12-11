@@ -474,14 +474,35 @@ describe.skipIf(!python)("the after-rip script", () => {
       ["HDR10", "2020-02-01", 1920, "smpte2084", false],
       ["HLG", "2020-02-01", 1920, "arib-std-b67", false],
       ["HDR light level", "2020-02-01", 1920, "unknown", false],
+      ["3D profile", "2020-02-01", 1920, "bt709", false],
+      ["3D side data", "2020-02-01", 1920, "bt709", false],
+      ["3D tag", "2020-02-01", 1920, "bt709", false],
+      ["second long title", "2020-02-01", 1920, "bt709", false],
+      ["repeated hour", "2026-11-01T01:10:00", 1920, "bt709", false],
     ] as const)("%s respects the job-start choice and keeps the original on failure", async (_case, start, width, transfer, attempted) => {
       const path = rip("completed/movies/Disc", { "main.mkv": 100 });
       // A disc can carry HDR light levels while its transfer reads as unknown
-      const sideData = _case === "HDR light level" ? { side_data_list: [{ side_data_type: "Content light level metadata" }] } : {};
-      const stream = { codec_type: "video", codec_name: "h264", width, height: 1080, pix_fmt: "yuv420p", color_transfer: transfer, ...sideData };
-      describeFile(join(path, "main.mkv"), { seconds: 700, streams: [stream] });
+      // A 3D disc's second eye rides inside its one video track, and shows only as one of these marks
+      const marks: Record<string, object> = {
+        "HDR light level": { side_data_list: [{ side_data_type: "Content light level metadata" }] },
+        "3D profile": { profile: "Stereo High" },
+        "3D side data": { side_data_list: [{ side_data_type: "Stereo 3D" }] },
+        "3D tag": { tags: { stereo_mode: "block_lr" } },
+      };
+      const stream = { codec_type: "video", codec_name: "h264", width, height: 1080, pix_fmt: "yuv420p", color_transfer: transfer, ...marks[_case] };
+      describeFile(join(path, "main.mkv"), { seconds: 7000, streams: [stream] });
+      if (_case === "second long title") {
+        // A long documentary beside the movie: the larger file may not be the feature
+        writeFileSync(join(path, "other.mkv"), "x".repeat(60));
+        describeFile(join(path, "other.mkv"), { seconds: 3000, streams: [stream] });
+      }
       writeFileSync(join(root, "links", "movie-quality-1577836800000-smaller"), "");
-      writeFileSync(join(root, "links", "movie-quality-1609459200000-original"), "");
+      if (_case === "repeated hour") {
+        // The owner went back to Original at the first 1:50 AM. The rip began at the second 1:10 AM,
+        // which the job's local start time can't tell from the first.
+        env.TZ = "America/Chicago";
+        writeFileSync(join(root, "links", `movie-quality-${Date.UTC(2026, 10, 1, 6, 50)}-original`), "");
+      } else writeFileSync(join(root, "links", "movie-quality-1609459200000-original"), "");
       const record = join(root, "attempted");
       writeFileSync(join(root, "bin", "ffmpeg"), `#!/bin/sh\ntouch "${record}"\nexit 1\n`, { mode: 0o755 });
       job = { status: "success", path, title: "Example", year: "2020", start_time: start, video_type: "movie", disctype: "bluray" };

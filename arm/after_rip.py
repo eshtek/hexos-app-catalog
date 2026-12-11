@@ -393,22 +393,30 @@ def remove_if_empty(folder):
 # --- a movie ---------------------------------------------------------------------------------
 
 
+# A title this long beside the largest one could be the feature itself: another cut, or a long documentary
+RIVAL_SECONDS = 40 * 60
+
+
 def smaller_for_job(job, item):
     """ARM records the local start time for optical, ISO and folder jobs."""
     try:
-        started = datetime.datetime.fromisoformat(job["start_time"]).timestamp()
+        moment = datetime.datetime.fromisoformat(job["start_time"])
+        # The hour a clock change repeats names two instants. Both must agree, or the original is kept.
+        starts = sorted({moment.replace(fold=fold).timestamp() for fold in (0, 1)})
         source = item["path"]
         completed = os.path.realpath(COMPLETED)
         if (os.path.realpath(source) != os.path.abspath(source)
                 or os.path.commonpath([completed, source]) != completed
-                or os.stat(source).st_mtime < started):
+                or os.stat(source).st_mtime < starts[0]):
             return False
-        choices = [name for name in os.listdir(LINKS)
-                   if re.fullmatch(r"movie-quality-\d{13}-(original|smaller)", name)
-                   and int(name.split("-")[2]) / 1000 <= started]
+        names = [name for name in os.listdir(LINKS) if re.fullmatch(r"movie-quality-\d{13}-(original|smaller)", name)]
     except (KeyError, TypeError, ValueError, OSError, OverflowError):
         return False
-    return bool(choices) and max(choices).endswith("-smaller")
+    for started in starts:
+        choices = [name for name in names if int(name.split("-")[2]) / 1000 <= started]
+        if not choices or not max(choices).endswith("-smaller"):
+            return False
+    return True
 
 
 def can_compress(item, disctype):
@@ -421,8 +429,12 @@ def can_compress(item, disctype):
             and video.get("pix_fmt") in ("yuv420p", "yuvj420p")
             and video.get("color_primaries") != "bt2020"
             and video.get("color_transfer") in (None, "unknown", "bt709", "bt470bg", "smpte170m", "bt470m", "gamma22", "gamma28")
+            # A 3D disc keeps its second eye inside the one video track, and an encode would drop it
+            and not re.search("stereo|multiview", str(video.get("profile")), re.I)
+            and "stereo_mode" not in (video.get("tags") or {})
             and not any("Dolby Vision" in str(side) or "DOVI" in str(side)
                         or "Mastering display" in str(side) or "Content light level" in str(side)
+                        or "Stereo" in str(side)
                         for side in video.get("side_data_list", [])))
 
 
@@ -503,16 +515,22 @@ def smaller_movie(item, title, year, disctype):
             log("Kept original quality: the encoded streams, chapters or duration differed")
             return None
         # On the pool before it gets a name, and long before the original is removed.
+        os.fchmod(fd, os.stat(original).st_mode & 0o777)
         os.fsync(fd)
         tags = tags_of(encoded, disctype, encoded=True)
         name = release_name(title, year, tags)
         folder = new_folder("movies", name)
-        os.fchmod(fd, os.stat(original).st_mode & 0o777)
         destination = os.open(folder, os.O_DIRECTORY | os.O_NOFOLLOW)
         try:
             os.link(output, name + ".mkv", dst_dir_fd=destination, follow_symlinks=True)
             try:
                 os.fsync(destination)
+                # The release folder's own name lives in the folder above it
+                parent = os.open(movies, os.O_DIRECTORY)
+                try:
+                    os.fsync(parent)
+                finally:
+                    os.close(parent)
             except OSError as error:
                 raise Held("the smaller file is in %s, but the server could not confirm it is saved: %s" % (folder, error))
         finally:
@@ -546,7 +564,11 @@ def place_movie(job):
         title, year = movie["title"], movie.get("year")
 
     smaller = None
-    if can_compress(main, job.get("disctype")) and smaller_for_job(job, main):
+    # A second long title can be the real movie, so neither is compressed
+    rivals = [item for item in files if item is not main and item["seconds"] >= RIVAL_SECONDS]
+    if rivals and smaller_for_job(job, main):
+        log("Kept original quality: the disc has more than one long title")
+    elif can_compress(main, job.get("disctype")) and smaller_for_job(job, main):
         try:
             smaller = smaller_movie(main, title, year, job["disctype"])
         except (OSError, ValueError, subprocess.SubprocessError) as error:
