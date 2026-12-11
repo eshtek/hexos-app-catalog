@@ -12,8 +12,8 @@
     "sources": ["https://github.com/uprightbass360/automatic-ripping-machine-neu", "https://github.com/uprightbass360/automatic-ripping-machine-ui"]
   },
   "script": {
-    "version": "1.0.4",
-    "changeLog": "Keeps long disc rips running after the disc insertion event finishes"
+    "version": "1.0.5",
+    "changeLog": "Lets you move the app's folders to another place on your server"
   },
   "installation_questions": [
     {
@@ -117,5 +117,6 @@
       "timeout": 900,
       "retries": 0
     }
-  ]
+  ],
+  "clean_stop_exit_codes": { "ripper": [2] }
 }
