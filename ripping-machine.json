@@ -12,8 +12,8 @@
     "sources": ["https://github.com/uprightbass360/automatic-ripping-machine-neu", "https://github.com/uprightbass360/automatic-ripping-machine-ui"]
   },
   "script": {
-    "version": "1.0.4",
-    "changeLog": "Keeps long disc rips running after the disc insertion event finishes"
+    "version": "1.0.6",
+    "changeLog": "Adds a file size choice for future DVD and HD movies"
   },
   "installation_questions": [
     {
@@ -107,7 +107,7 @@
       "id": "configure-arm",
       "title": "Pre-configure Automatic Ripping Machine",
       "description": "Setting up Automatic Ripping Machine",
-      "summary": "Sets rips to keep the disc's quality and go to Radarr and Sonarr. Run it again after you add a disc drive. It keeps your other settings.",
+      "summary": "Sets up disc ripping and the handoff to Radarr and Sonarr. Run it again after you add a disc drive. It keeps your other settings.",
       "events": ["onAfterInstall", "userAction"],
       "rerun": "converge",
       "surfaces": ["card"],
@@ -116,6 +116,19 @@
       "entrypoint": "configure",
       "timeout": 900,
       "retries": 0
+    },
+    {
+      "id": "movie-file-size",
+      "title": "Movie file size",
+      "description": "Choose the file size for future movies",
+      "summary": "Choose original quality or smaller files for DVD and HD movies.",
+      "events": ["userAction"],
+      "rerun": "converge",
+      "surfaces": ["card"],
+      "conditions": [{ "role": "availability", "type": "appRunning", "app": "ripping-machine" }],
+      "script": "arm/configure.ts",
+      "entrypoint": "movieFileSize",
+      "timeout": 900
     }
   ]
 }
