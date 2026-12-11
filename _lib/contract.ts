@@ -45,6 +45,9 @@ export const HOOK_EVENTS = [
 /** Install-script versions the backend still parses (appsInstallScriptSchema). 7 is an app with several containers (compose.ts). */
 export const SUPPORTED_VERSIONS = [4, 5, 6, 7] as const;
 
+/** The most exit codes one service can declare in clean_stop_exit_codes (cleanStopExitCodes.ts). */
+export const CLEAN_STOP_EXIT_CODES_MAX = 8;
+
 /** Macros taking parenthesised arguments. */
 export const CALL_MACROS = [
   "IF",

@@ -10,6 +10,7 @@ import { healthGateProblems } from "./compose_health";
 import { readdirSync, readFileSync, existsSync, statSync } from "node:fs";
 import {
   BARE_MACROS,
+  CLEAN_STOP_EXIT_CODES_MAX,
   CALL_MACROS,
   HOOK_CONDITION_ROLES,
   HOOK_CONDITION_TYPES,
@@ -540,6 +541,31 @@ function validate(file: string, script: Record<string, unknown>) {
         err(file, `generated_sign_in.change_hook names no hook: ${String(changeHook)}`);
       } else if (isObject(hook) && !(Array.isArray(hook.surfaces) && hook.surfaces.includes("settings"))) {
         err(file, `generated_sign_in.change_hook "${String(changeHook)}" must have the settings surface`);
+      }
+    }
+  }
+
+  // --- clean_stop_exit_codes: the codes a service's image returns after a completed stop ---
+  // App Folders on the box ignores a declaration it can't read whole, and the app then needs exit 0.
+  if (script.clean_stop_exit_codes !== undefined) {
+    const declared = script.clean_stop_exit_codes;
+    const services = version === 7 && isObject(script.app_values) && isObject(script.app_values.services)
+      ? new Set(Object.keys(script.app_values.services))
+      : null;
+    if (!isObject(declared) || Object.keys(declared).length === 0) {
+      err(file, "clean_stop_exit_codes must be an object of service names to exit codes");
+    } else {
+      for (const [service, codes] of Object.entries(declared)) {
+        const where = `clean_stop_exit_codes.${service}`;
+        if (!service) err(file, "clean_stop_exit_codes: a service name is empty");
+        if (services && !services.has(service)) err(file, `${where}: no service of that name in app_values.services`);
+        if (!Array.isArray(codes) || codes.length === 0 || codes.length > CLEAN_STOP_EXIT_CODES_MAX) {
+          err(file, `${where}: must list 1 to ${CLEAN_STOP_EXIT_CODES_MAX} exit codes`);
+        } else if (codes.some((code) => typeof code !== "number" || !Number.isInteger(code) || code < 1 || code > 255)) {
+          err(file, `${where}: exit codes are whole numbers from 1 to 255 (0 is always clean)`);
+        } else if (new Set(codes).size !== codes.length) {
+          err(file, `${where}: an exit code is listed twice`);
+        }
       }
     }
   }
