@@ -1,4 +1,4 @@
-import { chownSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chownSync, closeSync, constants, existsSync, fchownSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 
 import type { ContextMount, HookContext } from "../_lib/hook_context";
 
@@ -39,6 +39,8 @@ Nothing is deleted and nothing is overwritten here. A rip that can't be placed f
 title Radarr can't confirm, episodes too alike in length to tell apart) stays in Downloads under
 a clear name, and the log says why.
 """
+import datetime
+import fcntl
 import json
 import os
 import re
@@ -113,7 +115,7 @@ def audio_tag(stream, atmos=False):
     return ".".join(part for part in (name, channels) if part)
 
 
-def media_tags(streams, disctype, dv=False, atmos=False):
+def media_tags(streams, disctype, dv=False, atmos=False, encoded=False):
     """What a release name says about a rip, in the order release names use: an untouched copy of the disc."""
     video = next((stream for stream in streams if stream.get("codec_type") == "video"), {})
     audio = next((stream for stream in streams if stream.get("codec_type") == "audio"), None)
@@ -125,7 +127,8 @@ def media_tags(streams, disctype, dv=False, atmos=False):
         tags += ["DVD"]
     else:
         tags += ["1080p" if width >= 1900 or height >= 1000 else "720p", "BluRay"]
-    tags.append("REMUX")
+    if not encoded:
+        tags.append("REMUX")
     transfer = video.get("color_transfer")
     if dv:
         tags.append("DV")
@@ -159,11 +162,11 @@ def release_name(title, year, tags, episode=""):
     return ".".join(part for part in parts + list(tags) if part) + "-" + RELEASE_GROUP
 
 
-def probe(path):
+def probe(path, pass_fds=()):
     """A rip's streams and tags, as ffprobe and the file's own bytes give them."""
     out = subprocess.run(
-        ["ffprobe", "-v", "error", "-show_format", "-show_streams", "-of", "json", path],
-        capture_output=True, text=True, timeout=300, check=False,
+        ["ffprobe", "-v", "error", "-show_format", "-show_streams", "-show_chapters", "-of", "json", path],
+        capture_output=True, text=True, timeout=300, check=False, pass_fds=pass_fds,
     ).stdout
     info = json.loads(out or "{}")
     streams = info.get("streams") or []
@@ -174,6 +177,7 @@ def probe(path):
         "path": path,
         "bytes": os.path.getsize(path),
         "streams": streams,
+        "chapters": info.get("chapters") or [],
         "title": ((info.get("format") or {}).get("tags") or {}).get("title") or "",
         "seconds": float((info.get("format") or {}).get("duration") or 0),
         "dv": dolby_vision(data[: 4 * 1024 * 1024]),
@@ -181,8 +185,8 @@ def probe(path):
     }
 
 
-def tags_of(found, disctype):
-    return media_tags(found["streams"], disctype, found["dv"], found["atmos"])
+def tags_of(found, disctype, encoded=False):
+    return media_tags(found["streams"], disctype, found["dv"], found["atmos"], encoded)
 
 
 # --- which movie, which episodes -------------------------------------------------------------
@@ -394,12 +398,15 @@ def run_command(link, name, path):
 def new_folder(kind, name):
     """A folder for a named rip beside ARM's own, never one that is there already."""
     base = os.path.join(COMPLETED, kind)
-    target, at = os.path.join(base, name), 1
-    while os.path.lexists(target):
-        at += 1
-        target = os.path.join(base, "%s.%d" % (name, at))
-    os.makedirs(target)
-    return target
+    os.makedirs(base, exist_ok=True)
+    at = 1
+    while True:
+        target = os.path.join(base, name if at == 1 else "%s.%d" % (name, at))
+        try:
+            os.mkdir(target)
+            return target
+        except FileExistsError:
+            at += 1
 
 
 def remove_if_empty(folder):
@@ -411,6 +418,117 @@ def remove_if_empty(folder):
 
 
 # --- a movie ---------------------------------------------------------------------------------
+
+
+def smaller_for_job(job, item):
+    """ARM records the local start time for optical, ISO and folder jobs."""
+    try:
+        started = datetime.datetime.fromisoformat(job["start_time"]).timestamp()
+        source = item["path"]
+        completed = os.path.realpath(COMPLETED)
+        if (os.path.realpath(source) != os.path.abspath(source)
+                or os.path.commonpath([completed, source]) != completed
+                or os.stat(source).st_mtime < started):
+            return False
+        choices = [name for name in os.listdir(LINKS)
+                   if re.fullmatch(r"movie-quality-\d{13}-(original|smaller)", name)
+                   and int(name.split("-")[2]) / 1000 <= started]
+    except (KeyError, TypeError, ValueError, OSError, OverflowError):
+        return False
+    return bool(choices) and max(choices).endswith("-smaller")
+
+
+def can_compress(item, disctype):
+    videos = [stream for stream in item["streams"] if stream.get("codec_type") == "video"]
+    if len(videos) != 1 or disctype not in ("dvd", "bluray") or item["dv"] or not item["seconds"]:
+        return False
+    video = videos[0]
+    return (item["path"].lower().endswith(".mkv")
+            and 0 < video.get("width", 0) <= 1920 and 0 < video.get("height", 0) <= 1080
+            and video.get("pix_fmt") in ("yuv420p", "yuvj420p")
+            and video.get("color_primaries") != "bt2020"
+            and video.get("color_transfer") in (None, "unknown", "bt709", "bt470bg", "smpte170m", "bt470m", "gamma22", "gamma28")
+            and not any("Dolby Vision" in str(side) or "DOVI" in str(side)
+                        or "Mastering display" in str(side) for side in video.get("side_data_list", [])))
+
+
+def stream_layout(item):
+    return [(stream.get("codec_type"), stream.get("codec_name") if stream.get("codec_type") != "video" else None,
+             stream.get("width"), stream.get("height"), stream.get("channels"),
+             (stream.get("tags") or {}).get("language"), stream.get("disposition"))
+            for stream in item["streams"]]
+
+
+def chapter_layout(item):
+    return [(chapter.get("start_time"), chapter.get("end_time"), chapter.get("tags")) for chapter in item["chapters"]]
+
+
+def smaller_movie(item, title, year, disctype):
+    """Keep the original in ARM's job folder until the smaller release is complete."""
+    original = item["path"]
+
+    def identity():
+        stat = os.stat(original, follow_symlinks=False)
+        return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
+
+    before = identity()
+    movies = os.path.join(COMPLETED, "movies")
+    os.makedirs(movies, exist_ok=True)
+    dispositions = []
+    for index, stream in enumerate(item["streams"]):
+        flags = "+".join(name for name, set_flag in stream.get("disposition", {}).items() if set_flag)
+        dispositions.extend(["-disposition:%d" % index, flags or "0"])
+    # A stopped container leaves the original rip and no partial movie on the pool.
+    if not hasattr(os, "O_TMPFILE"):
+        return None
+    with os.fdopen(os.open(movies, os.O_TMPFILE | os.O_RDWR, 0o600), "w+b") as temporary:
+        fd = temporary.fileno()
+        output = "/proc/self/fd/" + str(fd)
+        # The directory lock limits encodes to one per ARM install, including servers with several drives.
+        lock = os.open(LINKS, os.O_DIRECTORY)
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            # Bound the output even when the source is already compact. Leave space for other rips.
+            budget = min(item["bytes"], shutil.disk_usage(movies).free - 64 * 1024 * 1024)
+            if budget <= 0:
+                log("Kept original quality: insufficient working space")
+                return None
+            result = subprocess.run([
+                "nice", "-n", "10", "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-xerror",
+                "-threads", "2", "-i", original, "-map", "0", "-map_metadata", "0", "-map_chapters", "0",
+                "-c", "copy", "-c:v:0", "libx264", "-filter_threads", "1", "-vf", "yadif=deint=interlaced",
+                "-threads:v:0", "2", "-preset", "fast", "-crf", "23", "-fs", str(budget),
+                *dispositions, "-default_mode", "passthrough", "-f", "matroska", "-y", output,
+            ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, pass_fds=(fd,))
+        finally:
+            os.close(lock)
+        if before != identity():
+            raise Held("the original movie changed during encoding")
+        if result.returncode or not 0 < os.fstat(fd).st_size < budget:
+            log("Kept original quality: encoding failed or the original was already smaller")
+            return None
+        encoded = probe(output, pass_fds=(fd,))
+        if (not any(s.get("codec_type") == "video" and s.get("codec_name") == "h264" for s in encoded["streams"])
+                or stream_layout(encoded) != stream_layout(item) or abs(encoded["seconds"] - item["seconds"]) > 0.25
+                or chapter_layout(encoded) != chapter_layout(item)):
+            log("Kept original quality: the encoded streams, chapters or duration differed")
+            return None
+        tags = tags_of(encoded, disctype, encoded=True)
+        name = release_name(title, year, tags)
+        folder = new_folder("movies", name)
+        os.fchmod(fd, os.stat(original).st_mode & 0o777)
+        destination = os.open(folder, os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            os.link(output, name + ".mkv", dst_dir_fd=destination, follow_symlinks=True)
+        finally:
+            os.close(destination)
+        if before != identity():
+            raise Held("the original movie changed before handoff")
+        try:
+            os.unlink(original)
+        except OSError as error:
+            raise Held("the smaller file is ready in %s, but the original could not be removed: %s" % (folder, error))
+        return name, folder
 
 
 def place_movie(job):
@@ -432,9 +550,18 @@ def place_movie(job):
             raise Held("Radarr couldn't confirm which movie %r is" % (main["title"] or title))
         title, year = movie["title"], movie.get("year")
 
-    name = release_name(title, year, tags_of(main, job.get("disctype")))
-    folder = new_folder("movies", name)
-    os.rename(main["path"], os.path.join(folder, name + os.path.splitext(main["path"])[1]))
+    smaller = None
+    if can_compress(main, job.get("disctype")) and smaller_for_job(job, main):
+        try:
+            smaller = smaller_movie(main, title, year, job["disctype"])
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            log("Kept original quality: %s" % error)
+    if smaller:
+        name, folder = smaller
+    else:
+        name = release_name(title, year, tags_of(main, job.get("disctype")))
+        folder = new_folder("movies", name)
+        os.rename(main["path"], os.path.join(folder, name + os.path.splitext(main["path"])[1]))
     log("Named %s" % name)
     if not link:
         return
@@ -564,7 +691,7 @@ export const AFTER_RIP_SH = `#!/bin/bash
 setsid nohup python3 ${CONFIG_PATH}/hexos/after_rip.py >/dev/null 2>&1 &
 `;
 
-/** What HexOS sets in arm.yaml. A rip is kept as the disc has it: a transcode takes hours and drops a UHD disc's HDR. */
+/** What HexOS sets in arm.yaml. ARM finishes the original rip before the HexOS handoff applies the movie setting. */
 export const wantedSettings = (omdbKey: string): Record<string, string | boolean> => ({
   SKIP_TRANSCODE: true,
   RIPMETHOD: "mkv",
@@ -627,6 +754,67 @@ const writeForArm = (path: string, text: string, mode: number) => {
   chownSync(path, APPS_UID, APPS_UID);
 };
 
+// A running notification can be starting Python while a setup action refreshes its script.
+function installHandoff(folder: string) {
+  const script = folder + "/after_rip.py";
+  try {
+    const existing = openSync(script, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    try {
+      const stat = fstatSync(existing);
+      if (stat.isFile() && stat.size === Buffer.byteLength(AFTER_RIP_PY) && readFileSync(existing, "utf8") === AFTER_RIP_PY) return;
+    } finally {
+      closeSync(existing);
+    }
+  } catch (error) {
+    if (!["ENOENT", "ELOOP"].includes((error as NodeJS.ErrnoException).code ?? "")) throw error;
+  }
+  const temporary = folder + "/.after-rip-" + crypto.randomUUID();
+  const fd = openSync(temporary, "wx", 0o640);
+  try {
+    writeFileSync(fd, AFTER_RIP_PY);
+    fchownSync(fd, APPS_UID, APPS_UID);
+    renameSync(temporary, script);
+  } finally {
+    closeSync(fd);
+    rmSync(temporary, { force: true });
+  }
+}
+
+export async function movieFileSize(ctx: HookContext) {
+  const config = mountAt(ctx.mounts, CONFIG_PATH, /\/ripping-machine(-\d+)?\/config$/);
+  if (!config || !existsSync(config.localPath + "/hexos/after-rip.sh")) {
+    ctx.fail("Run Pre-configure Automatic Ripping Machine first, then choose Movie file size.");
+  }
+  const fd = openSync(config.localPath + "/hexos", constants.O_DIRECTORY | constants.O_NOFOLLOW);
+  try {
+    const folder = "/proc/self/fd/" + fd;
+    const latest = () => readdirSync(folder).filter(name => /^movie-quality-\d{13}-(original|smaller)$/.test(name)).sort().at(-1);
+    const current = latest()?.endsWith("-smaller") ? "smaller" : "original";
+    const answers = await ctx.askForInputs([{ id: "quality", type: "question", question: {
+      key: "quality", type: "select", question: "Movie file size", required: true, default: current,
+      description: "Smaller files take longer to finish. UHD and HDR movies keep their original quality.",
+      options: [{ text: "Original quality", value: "original" }, { text: "Smaller files", value: "smaller" }],
+    } }]);
+    const choice = answers.quality;
+    if (choice !== "original" && choice !== "smaller") ctx.fail("Choose a movie file size.");
+    // An existing 1.0.4 install has the notification but its Python script predates this choice.
+    installHandoff(folder);
+    // Immutable revisions let two overlapping rips finish with the choices in effect at their starts.
+    const last = latest();
+    if ((last?.endsWith("-smaller") ? "smaller" : "original") !== choice) {
+      const effective = Math.max(Date.now() + 1, Number(last?.split("-")[2] ?? 0) + 1);
+      try {
+        closeSync(openSync(folder + "/movie-quality-" + effective + "-" + choice, "wx", 0o640));
+      } catch (error) {
+        // Another submission of the same choice can create the same revision in this millisecond.
+        if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      }
+    }
+  } finally {
+    closeSync(fd);
+  }
+}
+
 export async function configure(ctx: HookContext) {
   await ctx.registerCheckpoints([
     { id: "start", message: "Automatic Ripping Machine started" },
@@ -655,7 +843,7 @@ export async function configure(ctx: HookContext) {
   const folder = `${config.localPath}/hexos`;
   mkdirSync(folder, { recursive: true, mode: 0o750 });
   chownSync(folder, APPS_UID, APPS_UID);
-  writeForArm(`${folder}/after_rip.py`, AFTER_RIP_PY, 0o640);
+  installHandoff(folder);
   writeForArm(`${folder}/after-rip.sh`, AFTER_RIP_SH, 0o750);
 
   const current = readFileSync(path, "utf-8");

@@ -3,7 +3,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { AFTER_RIP_PY, applySettings, drivesWithoutSdf, OMDB_KEY_ENV, omdbKeyFromValues, wantedSettings, withSdfStop } from "../arm/configure";
+import { AFTER_RIP_PY, applySettings, drivesWithoutSdf, movieFileSize, OMDB_KEY_ENV, omdbKeyFromValues, wantedSettings, withSdfStop } from "../arm/configure";
 import { downloadsAs, libraryAs, seenAt, unshadowedDownloads, radarr } from "../arm/connect_manager";
 import { composeForTrueNAS, composeScriptProblems } from "./compose";
 
@@ -21,6 +21,43 @@ describe("Automatic Ripping Machine's settings", () => {
     expect(next).toContain("# Skip transcoding\n");
     expect(next).toContain("MAINFEATURE: false\n");
     expect(applySettings(next, wantedSettings("abc12345"))).toBe(next);
+  });
+
+  test("existing installs can choose a size, reopen the choice, cancel, and revert without a restart", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "arm-quality-"));
+    const folder = join(dir, "hexos");
+    try {
+      mkdirSync(folder);
+      writeFileSync(join(folder, "after-rip.sh"), "existing notification");
+      writeFileSync(join(folder, "after_rip.py"), AFTER_RIP_PY);
+      writeFileSync(join(dir, "arm.yaml"), ARM_YAML);
+      let answer: string | undefined = "smaller";
+      const defaults: unknown[] = [];
+      const context = {
+        mounts: [{ containerPath: "/etc/arm/config", localPath: dir }],
+        askForInputs: async (inputs: { question: { default: unknown } }[]) => {
+          defaults.push(inputs[0].question.default);
+          if (!answer) throw new Error("cancelled");
+          return { quality: answer };
+        },
+      } as unknown as Parameters<typeof movieFileSize>[0];
+      expect(script.installation_questions.map((q: { key: string }) => q.key)).toEqual(["omdb_api_key"]);
+      expect(script.hooks.find((h: { id: string }) => h.id === "movie-file-size")).toMatchObject({
+        events: ["userAction"], surfaces: ["card"], entrypoint: "movieFileSize",
+      });
+      await movieFileSize(context);
+      await movieFileSize(context);
+      answer = undefined;
+      await expect(movieFileSize(context)).rejects.toThrow("cancelled");
+      answer = "original";
+      await movieFileSize(context);
+      expect(defaults).toEqual(["original", "smaller", "smaller", "smaller"]);
+      const changes = readdirSync(folder).filter(name => name.startsWith("movie-quality-")).sort();
+      expect(changes.map(name => name.split("-").at(-1))).toEqual(["smaller", "original"]);
+      expect(readFileSync(join(dir, "arm.yaml"), "utf-8")).toBe(ARM_YAML);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   test("an empty answer leaves a key the owner typed in ARM itself", () => {
@@ -364,7 +401,7 @@ describe.skipIf(!python)("the after-rip script", () => {
       // ffprobe answers from a file beside each video: its length, and the title the disc gave it
       writeFileSync(
         join(root, "bin", "ffprobe"),
-        `#!${python}\nimport json, sys\npath = sys.argv[-1]\ntry:\n    meta = json.load(open(path + ".json"))\nexcept OSError:\n    meta = {}\nprint(json.dumps({"streams": meta.get("streams", []), "format": {"duration": str(meta.get("seconds", 0)), "tags": {"title": meta.get("title", "")}}}))\n`,
+        `#!${python}\nimport json, sys\npath = sys.argv[-1]\ntry:\n    meta = json.load(open(${JSON.stringify(join(root, "encoded.json"))} if path.startswith("/proc/self/fd/") else path + ".json"))\nexcept OSError:\n    meta = {}\nprint(json.dumps({"streams": meta.get("streams", []), "format": {"duration": str(meta.get("seconds", 0)), "tags": {"title": meta.get("title", "")}}}))\n`,
       );
       chmodSync(join(root, "bin", "ffprobe"), 0o755);
       server = Bun.serve({
@@ -414,6 +451,75 @@ describe.skipIf(!python)("the after-rip script", () => {
     const link = (name: string, more: Record<string, unknown> = {}) =>
       writeFileSync(join(root, "links", `${name}.json`), JSON.stringify({ url: `http://127.0.0.1:${server.port}`, apiKey: "secret", downloads: { arm: root, manager: "/downloads/arm" }, rootFolder: "/library", ...more }));
     const describeFile = (path: string, meta: Record<string, unknown>) => writeFileSync(`${path}.json`, JSON.stringify(meta));
+
+    test.each([
+      ["eligible SDR", "2020-02-01", 1920, "bt709", true],
+      ["already ripping", "2019-10-01", 1920, "bt709", false],
+      ["after reversal", "2021-05-01", 1920, "bt709", false],
+      ["missing start", "", 1920, "bt709", false],
+      ["UHD", "2020-02-01", 3840, "bt709", false],
+      ["HDR10", "2020-02-01", 1920, "smpte2084", false],
+      ["HLG", "2020-02-01", 1920, "arib-std-b67", false],
+    ] as const)("%s respects the job-start choice and keeps the original on failure", async (_case, start, width, transfer, attempted) => {
+      const path = rip("completed/movies/Disc", { "main.mkv": 100 });
+      const stream = { codec_type: "video", codec_name: "h264", width, height: 1080, pix_fmt: "yuv420p", color_transfer: transfer };
+      describeFile(join(path, "main.mkv"), { seconds: 700, streams: [stream] });
+      writeFileSync(join(root, "links", "movie-quality-1577836800000-smaller"), "");
+      writeFileSync(join(root, "links", "movie-quality-1609459200000-original"), "");
+      const record = join(root, "attempted");
+      writeFileSync(join(root, "bin", "ffmpeg"), `#!/bin/sh\ntouch "${record}"\nexit 1\n`, { mode: 0o755 });
+      job = { status: "success", path, title: "Example", year: "2020", start_time: start, video_type: "movie", disctype: "bluray" };
+      expect(await run()).toBe(0);
+      expect(existsSync(record)).toBe(attempted);
+      const movies = join(root, "completed", "movies");
+      const release = readdirSync(movies).find(name => name.includes(".REMUX."))!;
+      expect(readFileSync(join(movies, release, release + ".mkv"), "utf8")).toBe("x".repeat(100));
+      expect(readdirSync(movies).some(name => name.startsWith(".encoding-"))).toBe(false);
+    });
+
+    test("a stopped handoff releases its partial encode and keeps the original movie", () => {
+      const path = rip("completed/movies/Disc", { "main.mkv": 100 });
+      const run = Bun.spawnSync([python as string, "-c", [
+        "import importlib.util, os, sys",
+        "from pathlib import Path",
+        "spec = importlib.util.spec_from_file_location('handoff', sys.argv[1])",
+        "handoff = importlib.util.module_from_spec(spec)",
+        "spec.loader.exec_module(handoff)",
+        "def interrupt(command, **kwargs):",
+        "    Path(command[-1]).write_bytes(b'partial')",
+        "    os._exit(17)",
+        "handoff.subprocess.run = interrupt",
+        "handoff.smaller_movie({'path': sys.argv[2], 'bytes': 100, 'streams': []}, 'Movie', 2020, 'dvd')",
+      ].join("\n"), file, join(path, "main.mkv")], { env: { ...process.env, ...env } });
+      expect(run.exitCode).toBe(17);
+      expect(readFileSync(join(path, "main.mkv"), "utf8")).toBe("x".repeat(100));
+      expect(readdirSync(join(root, "completed", "movies"))).toEqual(["Disc"]);
+    });
+
+    test.each(["smaller", "grew", "lost-audio"] as const)("the handoff verifies a %s encode before using it", async (outcome) => {
+      const path = rip("completed/movies/Disc", { "main.mkv": 100 });
+      const video = { codec_type: "video", codec_name: "mpeg2video", width: 720, height: 480, pix_fmt: "yuv420p", disposition: { default: 0 } };
+      const audio = { codec_type: "audio", codec_name: "ac3", channels: 2, disposition: { default: 1 } };
+      describeFile(join(path, "main.mkv"), { seconds: 120, streams: [video, audio] });
+      writeFileSync(join(root, "links", "movie-quality-1577836800000-smaller"), "");
+      const output = { seconds: 120, streams: [{ ...video, codec_name: "h264" }, ...(outcome === "lost-audio" ? [] : [audio])] };
+      writeFileSync(join(root, "bin", "ffmpeg"), [
+        `#!${python}`, "import os, sys", "from pathlib import Path", "args = sys.argv[1:]",
+        "assert os.stat(args[-1]).st_nlink == 0",
+        // MakeMKV's DVD video had no default flag. The pinned Matroska muxer would otherwise invent one.
+        "assert args[args.index('-default_mode') + 1] == 'passthrough'",
+        "assert args[args.index('-disposition:0') + 1] == '0'",
+        "assert args[args.index('-disposition:1') + 1] == 'default'",
+        `Path(args[-1]).write_bytes(b'y' * ${outcome === "grew" ? 110 : 50})`,
+        `Path(${JSON.stringify(join(root, "encoded.json"))}).write_text(${JSON.stringify(JSON.stringify(output))})`,
+      ].join("\n"), { mode: 0o755 });
+      job = { status: "success", path, title: "Example", start_time: "2020-02-01", video_type: "movie", disctype: "dvd" };
+      expect(await run()).toBe(0);
+      const movies = join(root, "completed", "movies");
+      const release = readdirSync(movies).find(name => name.endsWith("-MyOwnMedia"))!;
+      expect(release.includes(".REMUX.")).toBe(outcome !== "smaller");
+      expect(readFileSync(join(movies, release, release + ".mkv"), "utf8")).toBe(outcome === "smaller" ? "y".repeat(50) : "x".repeat(100));
+    });
 
     test("a movie ARM named wrongly is named by the disc's own title, and Radarr is told to import its folder", async () => {
       const path = rip("completed/movies/Interstellar Civil War (2017)", { "A1_t00.mkv": 50 });
