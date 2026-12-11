@@ -50,6 +50,11 @@ describe("Strata's script", () => {
     expect(readFileSync(new URL("../strata-ai/icon.png", import.meta.url)).length).toBeGreaterThan(1000);
   });
 
+  test("keeps a saved launch per model size, since Strata refuses to start one size on another's", () => {
+    expect(service.environment.PRESET).toBe("hexos-$QUESTION(pack)");
+    expect(service.environment.MODEL).toBe("$QUESTION(pack)");
+  });
+
   test("keeps its key out of its questions, and serves on the port its requirements pin", () => {
     expect(service.environment.API_KEY).toBe("$SECRET(api_key, 48)");
     expect(service.ports).toEqual([{ target: 8080, published: `$PORT(${script.requirements.ports[0]})` }]);
