@@ -3,7 +3,7 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { HookContext } from "./hook_context";
-import { connect as connectOllama } from "../open-webui/connect_ollama";
+import { connect as connectOllama, connectStrata } from "../open-webui/connect_ollama";
 import { openWebui as connectSearxng } from "../searxng/connect";
 
 // Open WebUI's link to Ollama and SearXNG's link to Open WebUI against a fake Open WebUI, read at
@@ -45,6 +45,17 @@ interface Options {
   owner?: { email: string; password: string } | "skip" | "none";
   /** The context Ollama runs at, as the box reads it. */
   contextLength?: number;
+  /** Open WebUI's OpenAI connections before the run. */
+  openai?: OpenAiConfig;
+  /** What HexOS reads of Strata, null when it isn't installed. */
+  strata?: { url: string; apiKey: string } | null;
+}
+
+interface OpenAiConfig {
+  ENABLE_OPENAI_API?: boolean | null;
+  OPENAI_API_BASE_URLS: string[];
+  OPENAI_API_KEYS: string[];
+  OPENAI_API_CONFIGS: Record<string, unknown>;
 }
 
 class Skipped extends Error {}
@@ -57,6 +68,9 @@ function openWebUi(options: Options = {}) {
   const state = {
     ollama: structuredClone(options.ollama ?? { ENABLE_OLLAMA_API: true, OLLAMA_BASE_URLS: ["http://box.test:30068"], OLLAMA_API_CONFIGS: {} }),
     web: { ...(options.web ?? { ENABLE_WEB_SEARCH: false, WEB_SEARCH_RESULT_COUNT: 3 }) },
+    openai: structuredClone(
+      options.openai ?? { ENABLE_OPENAI_API: true, OPENAI_API_BASE_URLS: ["https://api.openai.com/v1"], OPENAI_API_KEYS: [""], OPENAI_API_CONFIGS: {} },
+    ),
   };
   const answering = new Set(options.answering ?? ["box.test:30068"]);
   const json = (value: unknown, status = 200) => Response.json(value, { status });
@@ -90,6 +104,13 @@ function openWebUi(options: Options = {}) {
       state.ollama = { ENABLE_OLLAMA_API: body.ENABLE_OLLAMA_API, OLLAMA_BASE_URLS: body.OLLAMA_BASE_URLS, OLLAMA_API_CONFIGS: configs };
       return json(state.ollama);
     }
+    if (url.pathname === "/openai/config" && method === "GET") return json(state.openai);
+    if (url.pathname === "/openai/config/update" && method === "POST") {
+      const body = JSON.parse(String(init?.body)) as OpenAiConfig;
+      updates.push(body);
+      state.openai = body;
+      return json(state.openai);
+    }
     if (url.pathname === "/api/v1/retrieval/config" && method === "GET") return json({ web: state.web });
     if (url.pathname === "/api/v1/retrieval/config/update" && method === "POST") {
       const body = JSON.parse(String(init?.body)) as { web?: Record<string, unknown> };
@@ -111,6 +132,7 @@ function openWebUi(options: Options = {}) {
       signIn: options.signIn,
       mounts: app === "searxng" ? [{ containerPath: "/etc/searxng", hostPath: "/mnt/apps/searxng/config", localPath: searxngConfig }] : [],
       getInstalledAppUrl: async (id: string) => (id === "ollama" ? (options.ollamaUrl ?? "http://box.test:30068") : id === "open-webui" ? `http://${WEBUI}` : null),
+      readStrataConnection: async () => (options.strata === undefined ? STRATA : options.strata),
       readLocalAiHardware: async () => ({ cards: [], ollama: { models: [], ...(options.contextLength ? { contextLength: options.contextLength } : {}) } }),
       waitForApp: async (path: string) => {
         const response = await fetch(`${baseUrl(app)}${path}`).catch(() => undefined);
@@ -148,6 +170,8 @@ function openWebUi(options: Options = {}) {
     }) as unknown as HookContext;
   return { contextFor, state, questions, checkpoints, signIns, updates };
 }
+
+const STRATA = { url: "http://box.test:30183", apiKey: "strata-key" };
 
 const RUN_SIGN_IN = { username: "owner", password: ADMIN.password, email: ADMIN.email };
 
@@ -345,5 +369,64 @@ describe("a kept Open WebUI", () => {
     await run(ctx);
     expect(questions).toHaveLength(1);
     expect(signIns).toEqual([ADMIN.email]);
+  });
+});
+
+describe("Open WebUI's link to Strata", () => {
+  const OPENAI = { ENABLE_OPENAI_API: true, OPENAI_API_BASE_URLS: ["https://api.openai.com/v1"], OPENAI_API_KEYS: ["sk-owner"], OPENAI_API_CONFIGS: { "0": { enable: true, prefix_id: "cloud" } } };
+
+  test("Strata is added after the owner's connections with its key, and theirs keep their keys and settings", async () => {
+    const run = openWebUi({ signIn: RUN_SIGN_IN, openai: OPENAI });
+    await connectStrata(run.contextFor("open-webui"));
+    expect(run.state.openai).toEqual({
+      ENABLE_OPENAI_API: true,
+      OPENAI_API_BASE_URLS: ["https://api.openai.com/v1", "http://box.test:30183/v1"],
+      OPENAI_API_KEYS: ["sk-owner", "strata-key"],
+      OPENAI_API_CONFIGS: { "0": { enable: true, prefix_id: "cloud" } },
+    });
+    expect(run.checkpoints).toEqual(["locate", "configure"]);
+  });
+
+  test("an Open WebUI that already reaches this Strata is left as it is", async () => {
+    const linked = { ...OPENAI, OPENAI_API_BASE_URLS: [...OPENAI.OPENAI_API_BASE_URLS, "http://box.test:30183/v1"], OPENAI_API_KEYS: ["sk-owner", "strata-key"] };
+    const run = openWebUi({ signIn: RUN_SIGN_IN, openai: linked });
+    await connectStrata(run.contextFor("open-webui"));
+    expect(run.updates).toEqual([]);
+    expect(run.checkpoints).toEqual(["locate", "skipped:configure"]);
+  });
+
+  test("Strata on a new port replaces its old connection, found by its key, which is turned back on", async () => {
+    const moved = {
+      ENABLE_OPENAI_API: true,
+      OPENAI_API_BASE_URLS: ["http://box.test:30999/v1", "https://api.openai.com/v1"],
+      OPENAI_API_KEYS: ["strata-key", "sk-owner"],
+      OPENAI_API_CONFIGS: { "0": { enable: false }, "1": { enable: true } },
+    };
+    const run = openWebUi({ signIn: RUN_SIGN_IN, openai: moved });
+    await connectStrata(run.contextFor("open-webui"));
+    expect(run.state.openai).toEqual({
+      ENABLE_OPENAI_API: true,
+      OPENAI_API_BASE_URLS: ["http://box.test:30183/v1", "https://api.openai.com/v1"],
+      OPENAI_API_KEYS: ["strata-key", "sk-owner"],
+      OPENAI_API_CONFIGS: { "0": { enable: true }, "1": { enable: true } },
+    });
+  });
+
+  test("a Strata that isn't installed fails the link before any sign-in", async () => {
+    const run = openWebUi({ signIn: RUN_SIGN_IN, strata: null });
+    await expect(connectStrata(run.contextFor("open-webui"))).rejects.toThrow("Strata isn't installed");
+    expect(run.signIns).toEqual([]);
+  });
+
+  test("when Open WebUI turns the run's sign-in away, the owner is asked for one to connect Strata", async () => {
+    const run = openWebUi({ signIn: { ...RUN_SIGN_IN, password: "wrong" }, owner: ADMIN });
+    await connectStrata(run.contextFor("open-webui"));
+    expect(run.questions).toEqual(["Enter an administrator's sign-in, so HexOS can connect it to Strata."]);
+    expect(run.state.openai.OPENAI_API_KEYS).toContain("strata-key");
+  });
+
+  test("an account that isn't an administrator fails with what to do", async () => {
+    const run = openWebUi({ signIn: RUN_SIGN_IN, role: "user" });
+    await expect(connectStrata(run.contextFor("open-webui"))).rejects.toThrow("isn't an administrator");
   });
 });

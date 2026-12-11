@@ -11,6 +11,9 @@ import type { HookContext } from "../_lib/hook_context";
  * the list. The link replaces only this box's Ollama in it: the connection at its address, else one
  * on this box where no Ollama answers any more (its port changed). It adds one when none is, and
  * keeps every other connection with its settings.
+ *
+ * Strata speaks the OpenAI API, so its link goes in Open WebUI's list of OpenAI connections, with
+ * the key Strata asks for. That list keeps a key and settings for each connection by its place.
  */
 
 type Json = Record<string, unknown>;
@@ -19,6 +22,13 @@ interface OllamaConfig {
   ENABLE_OLLAMA_API?: boolean | null;
   OLLAMA_BASE_URLS?: string[];
   OLLAMA_API_CONFIGS?: Json;
+}
+
+interface OpenAiConfig {
+  ENABLE_OPENAI_API?: boolean | null;
+  OPENAI_API_BASE_URLS?: string[];
+  OPENAI_API_KEYS?: string[];
+  OPENAI_API_CONFIGS?: Json;
 }
 
 type SignInResult = { token: string } | { refused: string } | { unreachable: string };
@@ -62,7 +72,7 @@ function unreachable(ctx: HookContext, reason: string): never {
 }
 
 /** The owner's answers, or undefined when they skip, the wait runs out, or this HexOS can't ask. */
-async function askAccount(ctx: HookContext): Promise<{ email: string; password: string } | undefined> {
+async function askAccount(ctx: HookContext, target: string): Promise<{ email: string; password: string } | undefined> {
   if (typeof ctx.askForInputs !== "function") return undefined;
   const answers = await ctx
     .askForInputs(
@@ -70,7 +80,7 @@ async function askAccount(ctx: HookContext): Promise<{ email: string; password: 
         { type: "question", id: "email", question: { question: "Open WebUI email", type: "text", key: "email", required: true } },
         { type: "question", id: "password", question: { question: "Open WebUI password", type: "password", key: "password", required: true } },
       ],
-      { title: "Sign in to Open WebUI", description: "Enter an administrator's sign-in, so HexOS can connect it to Ollama." },
+      { title: "Sign in to Open WebUI", description: `Enter an administrator's sign-in, so HexOS can connect it to ${target}.` },
     )
     .catch((error: unknown) => {
       if (error instanceof Error && error.name === "HookInputsUnanswered") return undefined;
@@ -82,7 +92,7 @@ async function askAccount(ctx: HookContext): Promise<{ email: string; password: 
 }
 
 /** An administrator's token: the run's sign-in, else the owner's, asked for. */
-async function adminToken(ctx: HookContext): Promise<string> {
+async function adminToken(ctx: HookContext, target: string): Promise<string> {
   // One the owner already had in a collection run never took the run's sign-in, so it isn't tried
   if (ctx.signIn?.email && !ctx.keptApps?.includes(ctx.resourceId)) {
     const result = await signIn(ctx.baseUrl, ctx.signIn.email, ctx.signIn.password);
@@ -90,8 +100,8 @@ async function adminToken(ctx: HookContext): Promise<string> {
     if ("unreachable" in result) unreachable(ctx, result.unreachable);
     // An Open WebUI the owner had before keeps the account they made, so they're asked for it
   }
-  const account = await askAccount(ctx);
-  if (!account) refuse(ctx, "HexOS needs an Open WebUI administrator's sign-in to connect it to Ollama. Run this again to give it.");
+  const account = await askAccount(ctx, target);
+  if (!account) refuse(ctx, `HexOS needs an Open WebUI administrator's sign-in to connect it to ${target}. Run this again to give it.`);
   const result = await signIn(ctx.baseUrl, account.email, account.password);
   if ("unreachable" in result) unreachable(ctx, result.unreachable);
   if ("refused" in result) ctx.fail("Open WebUI didn't accept that sign-in. Run this again.", [{ label: "Reason", value: result.refused }]);
@@ -182,7 +192,7 @@ export async function connect(ctx: HookContext) {
 
   // An Open WebUI that's still starting turns away every sign-in, so wait for it first
   await ctx.waitForApp("/health", { maxAttempts: 10 }).catch(() => ctx.fail("Open WebUI isn't answering yet. Wait a minute for it to start, then run this again."));
-  const token = await adminToken(ctx);
+  const token = await adminToken(ctx, "Ollama");
   const headers = { "Content-Type": "application/json", Authorization: `Bearer ${token}` };
 
   const read = await fetch(`${ctx.baseUrl}/ollama/config`, { headers, signal: AbortSignal.timeout(30_000) }).catch((error: unknown) => new Error(reasonOf(error)));
@@ -209,5 +219,74 @@ export async function connect(ctx: HookContext) {
   }).catch((error: unknown) => new Error(reasonOf(error)));
   if (response instanceof Error) ctx.fail("Open WebUI stopped answering. Run this again.", [{ label: "Reason", value: response.message }]);
   if (!response.ok) ctx.fail("Open WebUI didn't take Ollama's address", [{ label: "Reason", value: (await response.text()).slice(0, 200) }]);
+  await ctx.emitCheckpoint("configure");
+}
+
+/**
+ * The OpenAI connections with Strata's in place of the one at its address or with its key, else
+ * added at the end. Every other connection keeps its key and settings, keyed by its place. Ours is
+ * turned on, with the key Strata asks for now.
+ */
+export function withStrata(current: OpenAiConfig, url: string, apiKey: string): Required<OpenAiConfig> {
+  const urls = current.OPENAI_API_BASE_URLS ?? [];
+  const keys = urls.map((_, index) => current.OPENAI_API_KEYS?.[index] ?? "");
+  const configs = current.OPENAI_API_CONFIGS ?? {};
+  const atAddress = urls.findIndex((each) => trimmed(each) === trimmed(url));
+  // A Strata that moved to another port keeps its key, so its old connection is found by it
+  const ours = atAddress !== -1 ? atAddress : keys.indexOf(apiKey);
+  const next = ours === -1 ? [...urls, url] : urls.map((each, index) => (index === ours ? url : each));
+  const nextKeys = ours === -1 ? [...keys, apiKey] : keys.map((each, index) => (index === ours ? apiKey : each));
+  const keyed: Json = {};
+  for (const index of urls.keys()) {
+    const config = configs[String(index)] ?? configs[urls[index]];
+    if (config === undefined) continue;
+    keyed[String(index)] = index === ours && isRecord(config) && config.enable === false ? { ...config, enable: true } : config;
+  }
+  return { ENABLE_OPENAI_API: true, OPENAI_API_BASE_URLS: next, OPENAI_API_KEYS: nextKeys, OPENAI_API_CONFIGS: keyed };
+}
+
+export async function connectStrata(ctx: HookContext) {
+  await ctx.registerCheckpoints([
+    { id: "locate", message: "Finding Strata" },
+    { id: "configure", message: "Connecting Open WebUI to Strata" },
+  ]);
+  if (typeof ctx.readStrataConnection !== "function") ctx.fail("This server's HexOS needs an update first. Try again after it updates.");
+  const strata = await ctx.readStrataConnection();
+  if (!strata) ctx.fail("Strata isn't installed, or HexOS can't find its port or key");
+  const url = `${trimmed(strata.url)}/v1`;
+  await ctx.emitCheckpoint("locate");
+
+  await ctx.waitForApp("/health", { maxAttempts: 10 }).catch(() => ctx.fail("Open WebUI isn't answering yet. Wait a minute for it to start, then run this again."));
+  const token = await adminToken(ctx, "Strata");
+  const headers = { "Content-Type": "application/json", Authorization: `Bearer ${token}` };
+
+  const read = await fetch(`${ctx.baseUrl}/openai/config`, { headers, signal: AbortSignal.timeout(30_000) }).catch((error: unknown) => new Error(reasonOf(error)));
+  if (read instanceof Error) ctx.fail("Open WebUI stopped answering. Run this again.", [{ label: "Reason", value: read.message }]);
+  if (read.status === 401 || read.status === 403) {
+    await read.body?.cancel();
+    ctx.fail("That Open WebUI account isn't an administrator. Run this again and sign in as one.");
+  }
+  if (!read.ok) ctx.fail("HexOS couldn't read Open WebUI's OpenAI connections", [{ label: "Reason", value: (await read.text()).slice(0, 200) }]);
+  const current = (await read.json()) as OpenAiConfig;
+  const next = withStrata(current, url, strata.apiKey);
+  const before = {
+    ENABLE_OPENAI_API: current.ENABLE_OPENAI_API,
+    OPENAI_API_BASE_URLS: current.OPENAI_API_BASE_URLS ?? [],
+    OPENAI_API_KEYS: current.OPENAI_API_KEYS ?? [],
+    OPENAI_API_CONFIGS: current.OPENAI_API_CONFIGS ?? {},
+  };
+  if (JSON.stringify(next) === JSON.stringify(before)) {
+    await ctx.skipCheckpoint("configure", "Open WebUI already uses this Strata");
+    return;
+  }
+
+  const response = await fetch(`${ctx.baseUrl}/openai/config/update`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify(next),
+    signal: AbortSignal.timeout(30_000),
+  }).catch((error: unknown) => new Error(reasonOf(error)));
+  if (response instanceof Error) ctx.fail("Open WebUI stopped answering. Run this again.", [{ label: "Reason", value: response.message }]);
+  if (!response.ok) ctx.fail("Open WebUI didn't take Strata's address", [{ label: "Reason", value: (await response.text()).slice(0, 200) }]);
   await ctx.emitCheckpoint("configure");
 }

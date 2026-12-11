@@ -11,15 +11,18 @@ import type { HookContext } from "../_lib/hook_context";
  * Without `context_length`, Hermes takes the model's largest window from Ollama and compresses a chat
  * only near it, while Ollama runs every chat at its own context (agent/agent_init_ollama.py). The
  * link sets `context_length` to the context Ollama runs at.
+ *
+ * Strata's link writes the same section with Strata's OpenAI address, its key and the model it
+ * serves. Whichever link ran last is the model Hermes uses.
  */
 
 const APPS_UID = 568;
 
-const section = (model: string, url: string, contextLength?: number) => `model:
+const section = (model: string, url: string, contextLength?: number, apiKey?: string) => `model:
   default: ${JSON.stringify(model)}
   provider: custom
   base_url: ${JSON.stringify(`${url}/v1`)}
-  api_key: ollama
+  api_key: ${apiKey ? JSON.stringify(apiKey) : "ollama"}
 ${contextLength ? `  context_length: ${contextLength}\n` : ""}`;
 
 /** The file with its top-level `model:` block replaced, every other line as it was. */
@@ -49,6 +52,29 @@ async function ollamaSettings(ctx: HookContext, url: string): Promise<{ model?: 
   return { model: tags.models?.[0]?.name, contextLength };
 }
 
+/** Hermes's data folder, where it keeps config.yaml. */
+function dataFolder(ctx: HookContext): string {
+  const data = ctx.mounts.find((mount) => mount.containerPath === "/opt/data") ?? ctx.mounts.find((mount) => mount.hostPath.endsWith("/hermes-agent/data"));
+  if (!data) ctx.fail("HexOS couldn't find Hermes's data folder");
+  return data.localPath;
+}
+
+/** Writes the model section and restarts Hermes, or says it already had it. */
+async function writeModel(ctx: HookContext, block: string, already: string) {
+  const path = `${dataFolder(ctx)}/config.yaml`;
+  const current = existsSync(path) ? readFileSync(path, "utf-8") : "";
+  const next = withModel(current, block);
+  if (next === current) {
+    await ctx.skipCheckpoint("configure", already);
+    return;
+  }
+  writeFileSync(path, next);
+  chownSync(path, APPS_UID, APPS_UID);
+  if (typeof ctx.restartApp !== "function") ctx.fail("This server's HexOS needs an update first. Try again after it updates.");
+  await ctx.restartApp();
+  await ctx.emitCheckpoint("configure");
+}
+
 export async function run(ctx: HookContext) {
   await ctx.registerCheckpoints([
     { id: "locate", message: "Finding Ollama" },
@@ -58,20 +84,35 @@ export async function run(ctx: HookContext) {
   if (!url) ctx.fail("Ollama isn't installed, or HexOS can't find its port");
   const { model, contextLength } = await ollamaSettings(ctx, url);
   if (!model) ctx.fail("Ollama has no model yet. Open Ollama in HexOS and run Choose a model, then run this again.");
-  const data = ctx.mounts.find((mount) => mount.containerPath === "/opt/data") ?? ctx.mounts.find((mount) => mount.hostPath.endsWith("/hermes-agent/data"));
-  if (!data) ctx.fail("HexOS couldn't find Hermes's data folder");
+  dataFolder(ctx);
   await ctx.emitCheckpoint("locate");
+  await writeModel(ctx, section(model, url, contextLength), `Hermes already uses ${model}`);
+}
 
-  const path = `${data.localPath}/config.yaml`;
-  const current = existsSync(path) ? readFileSync(path, "utf-8") : "";
-  const next = withModel(current, section(model, url, contextLength));
-  if (next === current) {
-    await ctx.skipCheckpoint("configure", `Hermes already uses ${model}`);
-    return;
+/** The model Strata serves, from its OpenAI model list. */
+async function strataModel(url: string, apiKey: string): Promise<string | undefined> {
+  const response = await fetch(`${url}/v1/models`, { headers: { Authorization: `Bearer ${apiKey}` }, signal: AbortSignal.timeout(15_000) }).catch(() => undefined);
+  if (!response?.ok) {
+    await response?.body?.cancel();
+    return undefined;
   }
-  writeFileSync(path, next);
-  chownSync(path, APPS_UID, APPS_UID);
-  if (typeof ctx.restartApp !== "function") ctx.fail("This server's HexOS needs an update first. Try again after it updates.");
-  await ctx.restartApp();
-  await ctx.emitCheckpoint("configure");
+  const body = (await response.json().catch(() => undefined)) as { data?: Array<{ id?: unknown }> } | undefined;
+  const id = body?.data?.find((each) => typeof each.id === "string")?.id;
+  return typeof id === "string" ? id : undefined;
+}
+
+export async function strata(ctx: HookContext) {
+  await ctx.registerCheckpoints([
+    { id: "locate", message: "Finding Strata" },
+    { id: "configure", message: "Connecting Hermes to Strata" },
+  ]);
+  if (typeof ctx.readStrataConnection !== "function") ctx.fail("This server's HexOS needs an update first. Try again after it updates.");
+  const connection = await ctx.readStrataConnection();
+  if (!connection) ctx.fail("Strata isn't installed, or HexOS can't find its port or key");
+  const url = connection.url.replace(/\/+$/, "");
+  const model = await strataModel(url, connection.apiKey);
+  if (!model) ctx.fail("Strata isn't serving a model yet. Wait for it to finish starting, then run this again.");
+  dataFolder(ctx);
+  await ctx.emitCheckpoint("locate");
+  await writeModel(ctx, section(model, url, connection.contextLength, connection.apiKey), `Hermes already uses Strata's ${model}`);
 }

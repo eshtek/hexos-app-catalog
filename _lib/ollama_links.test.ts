@@ -30,7 +30,7 @@ mock.module("node:fs", () => ({
 const { run: connectOpenClaw, withOllama: openClawWithOllama } = await import("../openclaw/connect_ollama");
 const { run: connectOpenCode } = await import("../opencode/connect_ollama");
 const { run: connectAnythingLlm } = await import("../anything-llm/connect_ollama");
-const { run: connectHermes } = await import("../hermes-agent/connect_ollama");
+const { run: connectHermes, strata: connectHermesToStrata } = await import("../hermes-agent/connect_ollama");
 
 const realFetch = globalThis.fetch;
 afterEach(() => {
@@ -44,6 +44,8 @@ afterAll(() => {
 
 const OLLAMA = "http://ollama.test:30068";
 const MODEL = "llama3.2:3b";
+const STRATA_MODEL = "qwen4-35b-a3b";
+const STRATA_LINK = { url: "http://strata.test:30183", apiKey: "strata-key", contextLength: 65536 };
 
 class Skipped extends Error {}
 
@@ -58,6 +60,10 @@ interface Options {
   baseUrl?: string;
   /** Another app's API, by host. */
   apps?: Record<string, (path: string, init?: RequestInit) => Response>;
+  /** What HexOS reads of Strata: null when it isn't installed, "old" for a box that can't read it. */
+  strata?: { url: string; apiKey: string; contextLength?: number } | null | "old";
+  /** The models Strata serves to its key, or "down" when it doesn't answer. */
+  strataModels?: string[] | "down";
 }
 
 function harness(options: Options = {}) {
@@ -69,6 +75,12 @@ function harness(options: Options = {}) {
       if (options.tags === "down") throw new TypeError("fetch failed");
       if (url.pathname === "/api/tags") return Response.json({ models: options.tags ?? [{ name: MODEL }] });
     }
+    if (url.host === "strata.test:30183" && url.pathname === "/v1/models") {
+      if (options.strataModels === "down") throw new TypeError("fetch failed");
+      const keyed = (init?.headers as Record<string, string> | undefined)?.Authorization === "Bearer strata-key";
+      if (!keyed) return Response.json({ error: "Invalid API key" }, { status: 401 });
+      return Response.json({ object: "list", data: (options.strataModels ?? [STRATA_MODEL]).map((id) => ({ id, object: "model" })) });
+    }
     const app = options.apps?.[url.host];
     if (app) return app(url.pathname, init);
     throw new Error(`Unexpected request: ${init?.method ?? "GET"} ${url.host}${url.pathname}`);
@@ -78,6 +90,7 @@ function harness(options: Options = {}) {
     host: "box.test",
     mounts: options.mounts ?? [],
     getInstalledAppUrl: async (id: string) => (id === "ollama" ? OLLAMA : null),
+    ...(options.strata === "old" ? {} : { readStrataConnection: async () => (options.strata === undefined ? STRATA_LINK : options.strata) }),
     readLocalAiHardware: async () => ({
       cards: [],
       ollama: {
@@ -727,5 +740,46 @@ describe("Hermes's link to Ollama", () => {
     await connectHermes(ctx);
     expect(real.readFileSync(path, "utf-8")).toBe(block(65536));
     expect(restarts()).toBe(1);
+  });
+});
+
+describe("Hermes's link to Strata", () => {
+  function hermes(text?: string) {
+    const data = real.mkdtempSync(join(tmpdir(), "hermes-data-"));
+    const path = join(data, "config.yaml");
+    if (text !== undefined) real.writeFileSync(path, text);
+    return { path, mounts: [{ containerPath: "/opt/data", hostPath: "/mnt/apps/hermes-agent/data", localPath: data }] };
+  }
+  const strataBlock = `model:\n  default: "${STRATA_MODEL}"\n  provider: custom\n  base_url: "http://strata.test:30183/v1"\n  api_key: "strata-key"\n  context_length: 65536\n`;
+
+  test("Strata's model, address, key and context replace the model section, and Hermes restarts", async () => {
+    const before = "agent:\n  max_turns: 60\n\n";
+    const { path, mounts } = hermes(`${before}model:\n  default: "${MODEL}"\n  provider: custom\n  base_url: "${OLLAMA}/v1"\n  api_key: ollama\n`);
+    const { ctx, checkpoints, restarts } = harness({ mounts });
+    await connectHermesToStrata(ctx);
+    expect(real.readFileSync(path, "utf-8")).toBe(`${before}${strataBlock}`);
+    expect(owned).toContain(path);
+    expect(restarts()).toBe(1);
+    expect(checkpoints).toEqual(["locate", "configure"]);
+  });
+
+  test("a second run changes nothing and doesn't restart Hermes", async () => {
+    const { path, mounts } = hermes(strataBlock);
+    const { ctx, checkpoints, restarts } = harness({ mounts });
+    await connectHermesToStrata(ctx);
+    expect(real.readFileSync(path, "utf-8")).toBe(strataBlock);
+    expect(restarts()).toBe(0);
+    expect(checkpoints).toEqual(["locate", "skipped:configure"]);
+  });
+
+  test.each([
+    ["Strata isn't installed", { strata: null }, "Strata isn't installed"],
+    ["Strata serves no model yet", { strataModels: [] }, "isn't serving a model yet"],
+    ["Strata doesn't answer", { strataModels: "down" }, "isn't serving a model yet"],
+    ["the box's HexOS can't read Strata", { strata: "old" }, "needs an update first"],
+  ] as const)("when %s, the link fails with what to do and Hermes's file stays", async (_, options, message) => {
+    const { path, mounts } = hermes("agent:\n  max_turns: 60\n");
+    await expect(connectHermesToStrata(harness({ mounts, ...options } as Options).ctx)).rejects.toThrow(message);
+    expect(real.readFileSync(path, "utf-8")).toBe("agent:\n  max_turns: 60\n");
   });
 });

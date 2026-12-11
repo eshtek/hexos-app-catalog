@@ -1,8 +1,8 @@
 {
   "version": 6,
   "script": {
-    "version": "1.0.0",
-    "changeLog": "Hermes runs as an assistant on your own model, kept off your home network."
+    "version": "1.1.0",
+    "changeLog": "Hermes can use the model Strata runs, as well as Ollama's."
   },
   "requirements": {
     "locations": [
@@ -112,6 +112,34 @@
       "rerunsOn": ["local-ai-model"],
       "script": "hermes-agent/connect_ollama.ts",
       "entrypoint": "run",
+      "timeout": 300,
+      "retries": 0
+    },
+    {
+      "id": "connect-strata",
+      "title": "Connect to Strata",
+      "description": "Lets Hermes use the model Strata runs on your graphics card.",
+      "kind": "connect",
+      "conditions": [
+        {
+          "role": "visibility",
+          "type": "appInstalled",
+          "app": "strata-ai"
+        },
+        {
+          "role": "availability",
+          "type": "appRunning",
+          "app": "strata-ai"
+        },
+        {
+          "role": "availability",
+          "type": "appRunning",
+          "app": "hermes-agent"
+        }
+      ],
+      "rerun": "converge",
+      "script": "hermes-agent/connect_ollama.ts",
+      "entrypoint": "strata",
       "timeout": 300,
       "retries": 0
     }

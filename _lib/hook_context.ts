@@ -414,6 +414,13 @@ export interface HookContext {
   }>;
 
   /**
+   * Strata's address, the key its API asks for and the context it runs at, for a link that gives an
+   * app the owner's Strata. Null when Strata isn't installed, or HexOS can't find its port or key.
+   * Missing on a box from before it.
+   */
+  readStrataConnection?(): Promise<{ url: string; apiKey: string; contextLength?: number } | null>;
+
+  /**
    * The Anywhere names a device on the owner's network reaches at the box itself, with the box's
    * address: what a DNS server's link answers them with. No names while TrueNAS holds the standard
    * web ports. A link that reads it says `rerunsOn: ["home-addresses"]`. Missing on a box from before it.
