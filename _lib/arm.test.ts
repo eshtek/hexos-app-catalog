@@ -1,5 +1,6 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import * as fs from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -26,10 +27,13 @@ describe("Automatic Ripping Machine's settings", () => {
   test("existing installs can choose a size, reopen the choice, cancel, and revert without a restart", async () => {
     const dir = mkdtempSync(join(tmpdir(), "arm-quality-"));
     const folder = join(dir, "hexos");
+    // The test does not run as root, so it records who the handoff would be given to
+    const owners: number[][] = [];
+    const fchown = spyOn(fs, "fchownSync").mockImplementation((_fd, uid, gid) => void owners.push([uid, gid]));
     try {
       mkdirSync(folder);
       writeFileSync(join(folder, "after-rip.sh"), "existing notification");
-      writeFileSync(join(folder, "after_rip.py"), AFTER_RIP_PY);
+      writeFileSync(join(folder, "after_rip.py"), "the 1.0.4 handoff");
       writeFileSync(join(dir, "arm.yaml"), ARM_YAML);
       let answer: string | undefined = "smaller";
       const defaults: unknown[] = [];
@@ -46,7 +50,15 @@ describe("Automatic Ripping Machine's settings", () => {
         events: ["userAction"], surfaces: ["card"], entrypoint: "movieFileSize",
       });
       await movieFileSize(context);
+      // The 1.0.4 handoff is replaced whole, and handed to ARM's user
+      expect(readFileSync(join(folder, "after_rip.py"), "utf-8")).toBe(AFTER_RIP_PY);
+      expect(readdirSync(folder).some(name => name.startsWith(".after-rip-"))).toBe(false);
+      expect(owners).toEqual([[568, 568]]);
+      // A current handoff ARM could not read, as a restore can leave it, is repaired in place
+      chmodSync(join(folder, "after_rip.py"), 0o600);
       await movieFileSize(context);
+      expect(statSync(join(folder, "after_rip.py")).mode & 0o777).toBe(0o640);
+      expect(owners).toEqual([[568, 568], [568, 568]]);
       answer = undefined;
       await expect(movieFileSize(context)).rejects.toThrow("cancelled");
       answer = "original";
@@ -56,6 +68,7 @@ describe("Automatic Ripping Machine's settings", () => {
       expect(changes.map(name => name.split("-").at(-1))).toEqual(["smaller", "original"]);
       expect(readFileSync(join(dir, "arm.yaml"), "utf-8")).toBe(ARM_YAML);
     } finally {
+      fchown.mockRestore();
       rmSync(dir, { recursive: true, force: true });
     }
   });
@@ -460,9 +473,12 @@ describe.skipIf(!python)("the after-rip script", () => {
       ["UHD", "2020-02-01", 3840, "bt709", false],
       ["HDR10", "2020-02-01", 1920, "smpte2084", false],
       ["HLG", "2020-02-01", 1920, "arib-std-b67", false],
+      ["HDR light level", "2020-02-01", 1920, "unknown", false],
     ] as const)("%s respects the job-start choice and keeps the original on failure", async (_case, start, width, transfer, attempted) => {
       const path = rip("completed/movies/Disc", { "main.mkv": 100 });
-      const stream = { codec_type: "video", codec_name: "h264", width, height: 1080, pix_fmt: "yuv420p", color_transfer: transfer };
+      // A disc can carry HDR light levels while its transfer reads as unknown
+      const sideData = _case === "HDR light level" ? { side_data_list: [{ side_data_type: "Content light level metadata" }] } : {};
+      const stream = { codec_type: "video", codec_name: "h264", width, height: 1080, pix_fmt: "yuv420p", color_transfer: transfer, ...sideData };
       describeFile(join(path, "main.mkv"), { seconds: 700, streams: [stream] });
       writeFileSync(join(root, "links", "movie-quality-1577836800000-smaller"), "");
       writeFileSync(join(root, "links", "movie-quality-1609459200000-original"), "");
@@ -496,13 +512,16 @@ describe.skipIf(!python)("the after-rip script", () => {
       expect(readdirSync(join(root, "completed", "movies"))).toEqual(["Disc"]);
     });
 
-    test.each(["smaller", "grew", "lost-audio"] as const)("the handoff verifies a %s encode before using it", async (outcome) => {
+    test.each(["smaller", "grew", "lost-audio", "short-picture", "no-picture-length"] as const)("the handoff verifies a %s encode before using it", async (outcome) => {
       const path = rip("completed/movies/Disc", { "main.mkv": 100 });
       const video = { codec_type: "video", codec_name: "mpeg2video", width: 720, height: 480, pix_fmt: "yuv420p", disposition: { default: 0 } };
       const audio = { codec_type: "audio", codec_name: "ac3", channels: 2, disposition: { default: 1 } };
       describeFile(join(path, "main.mkv"), { seconds: 120, streams: [video, audio] });
       writeFileSync(join(root, "links", "movie-quality-1577836800000-smaller"), "");
-      const output = { seconds: 120, streams: [{ ...video, codec_name: "h264" }, ...(outcome === "lost-audio" ? [] : [audio])] };
+      // Matroska keeps each track's own length in a tag: the file's length is only its longest track
+      const length = outcome === "short-picture" ? "00:01:30.000000000" : "00:02:00.000000000";
+      const picture = { ...video, codec_name: "h264", ...(outcome === "no-picture-length" ? {} : { tags: { DURATION: length } }) };
+      const output = { seconds: 120, streams: [picture, ...(outcome === "lost-audio" ? [] : [audio])] };
       writeFileSync(join(root, "bin", "ffmpeg"), [
         `#!${python}`, "import os, sys", "from pathlib import Path", "args = sys.argv[1:]",
         "assert os.stat(args[-1]).st_nlink == 0",

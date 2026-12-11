@@ -422,7 +422,8 @@ def can_compress(item, disctype):
             and video.get("color_primaries") != "bt2020"
             and video.get("color_transfer") in (None, "unknown", "bt709", "bt470bg", "smpte170m", "bt470m", "gamma22", "gamma28")
             and not any("Dolby Vision" in str(side) or "DOVI" in str(side)
-                        or "Mastering display" in str(side) for side in video.get("side_data_list", [])))
+                        or "Mastering display" in str(side) or "Content light level" in str(side)
+                        for side in video.get("side_data_list", [])))
 
 
 def stream_layout(item):
@@ -434,6 +435,18 @@ def stream_layout(item):
 
 def chapter_layout(item):
     return [(chapter.get("start_time"), chapter.get("end_time"), chapter.get("tags")) for chapter in item["chapters"]]
+
+
+def video_seconds(item):
+    """How long the video itself runs: the stream's own length, or the DURATION tag Matroska keeps for it."""
+    video = next((stream for stream in item["streams"] if stream.get("codec_type") == "video"), {})
+    try:
+        if video.get("duration"):
+            return float(video["duration"])
+        hours, minutes, seconds = (video.get("tags") or {})["DURATION"].split(":")
+        return int(hours) * 3600 + int(minutes) * 60 + float(seconds)
+    except (KeyError, TypeError, ValueError, AttributeError):
+        return None
 
 
 def smaller_movie(item, title, year, disctype):
@@ -481,11 +494,16 @@ def smaller_movie(item, title, year, disctype):
             log("Kept original quality: encoding failed or the original was already smaller")
             return None
         encoded = probe(output, pass_fds=(fd,))
+        # The file's length is its longest track, so a picture that stops early needs its own check.
+        picture = video_seconds(encoded)
         if (not any(s.get("codec_type") == "video" and s.get("codec_name") == "h264" for s in encoded["streams"])
                 or stream_layout(encoded) != stream_layout(item) or abs(encoded["seconds"] - item["seconds"]) > 0.25
+                or picture is None or abs(picture - (video_seconds(item) or item["seconds"])) > 1
                 or chapter_layout(encoded) != chapter_layout(item)):
             log("Kept original quality: the encoded streams, chapters or duration differed")
             return None
+        # On the pool before it gets a name, and long before the original is removed.
+        os.fsync(fd)
         tags = tags_of(encoded, disctype, encoded=True)
         name = release_name(title, year, tags)
         folder = new_folder("movies", name)
@@ -493,6 +511,10 @@ def smaller_movie(item, title, year, disctype):
         destination = os.open(folder, os.O_DIRECTORY | os.O_NOFOLLOW)
         try:
             os.link(output, name + ".mkv", dst_dir_fd=destination, follow_symlinks=True)
+            try:
+                os.fsync(destination)
+            except OSError as error:
+                raise Held("the smaller file is in %s, but the server could not confirm it is saved: %s" % (folder, error))
         finally:
             os.close(destination)
         if before != identity():
