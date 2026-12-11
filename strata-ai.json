@@ -108,7 +108,7 @@
           "MODEL": "$QUESTION(pack)",
           "CONTEXT": "64k",
           "TUNE": "skip",
-          "PRESET": "hexos-$QUESTION(pack)",
+          "PRESET": "$QUESTION(pack)",
           "API_KEY": "$SECRET(api_key, 48)"
         },
         "volumes": [

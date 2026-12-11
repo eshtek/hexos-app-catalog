@@ -51,7 +51,8 @@ describe("Strata's script", () => {
   });
 
   test("keeps a saved launch per model size, since Strata refuses to start one size on another's", () => {
-    expect(service.environment.PRESET).toBe("hexos-$QUESTION(pack)");
+    // A question's answer fills a whole value only: inside a longer string the box leaves it unread
+    expect(service.environment.PRESET).toBe("$QUESTION(pack)");
     expect(service.environment.MODEL).toBe("$QUESTION(pack)");
   });
 
