@@ -1,0 +1,68 @@
+{
+  "version": 6,
+  "script": {
+    "version": "1.1.0",
+    "changeLog": "Auto-generates the admin account and mints a permanent universal token after install, so a paired Beszel Agent can enroll itself with no manual key copying."
+  },
+  "requirements": {
+    "locations": ["ApplicationsPerformance"],
+    "specifications": ["1CORE", "1GB"],
+    "permissions": ["READ_WRITE_LOCATIONS"],
+    "ports": [30333]
+  },
+  "installation_questions": [
+    {
+      "question": "Admin email",
+      "description": "Email for the Hub's first admin account. Set on first boot so you can skip the manual setup wizard.",
+      "placeholder": "admin@example.com",
+      "type": "text",
+      "key": "admin_email",
+      "required": true,
+      "installonly": true
+    },
+    {
+      "question": "Admin password",
+      "description": "Password for the admin account. There is no post-install screen that shows it, so note it down.",
+      "type": "password",
+      "key": "admin_password",
+      "required": true,
+      "installonly": true
+    }
+  ],
+  "ensure_directories_exists": [
+    { "path": "$LOCATION(ApplicationsPerformance)" },
+    { "path": "$LOCATION(ApplicationsPerformance)/beszel-hub/data", "owner": { "user": "apps" }, "snapshot": { "id": "data" } }
+  ],
+  "app_values": {
+    "beszel": {
+      "additional_envs": [
+        { "name": "USER_EMAIL", "value": "$QUESTION(admin_email)" },
+        { "name": "USER_PASSWORD", "value": "$QUESTION(admin_password)" }
+      ]
+    },
+    "network": {
+      "web_port": { "bind_mode": "published", "port_number": "$PORT(30333)" }
+    },
+    "storage": {
+      "data": "$HOST_PATH($LOCATION(ApplicationsPerformance)/beszel-hub/data)"
+    },
+    "resources": {
+      "limits": {
+        "cpus": "$CPUS(25%, 1)",
+        "memory": "$MEMORY(5%, 512)"
+      }
+    }
+  },
+  "hooks": [
+    {
+      "id": "mint-universal-token",
+      "title": "Enable agent auto-enrollment",
+      "description": "Waiting for the Hub to start, then creating a permanent enrollment token for Beszel Agents to use",
+      "events": ["onAfterInstall"],
+      "optional": true,
+      "script": "beszel-hub/post_install.ts",
+      "entrypoint": "run",
+      "timeout": 300
+    }
+  ]
+}
