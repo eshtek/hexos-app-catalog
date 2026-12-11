@@ -270,16 +270,75 @@ function serviceDependsProblems(service: string, dependsOn: unknown, names: Set<
     }
 }
 
-function serviceDeployProblems(service: string, deploy: unknown, problems: string[]): void {
-    const limits = isRecord(deploy) && isRecord(deploy.resources) ? deploy.resources.limits : undefined;
-    const onlyLimits =
+/** The one reservation a service may make: every NVIDIA card, as a graphics card. */
+const isNvidiaReservation = (devices: unknown) =>
+    Array.isArray(devices) &&
+    devices.length === 1 &&
+    isRecord(devices[0]) &&
+    Object.keys(devices[0]).sort().join() === 'capabilities,count,driver' &&
+    devices[0].driver === 'nvidia' &&
+    devices[0].count === 'all' &&
+    Array.isArray(devices[0].capabilities) &&
+    devices[0].capabilities.length === 1 &&
+    devices[0].capabilities[0] === 'gpu';
+
+/** What only a model server needs beside the card: locked memory, shared memory and time to unload. */
+const GRAPHICS_CARD_KEYS = new Set(['ulimits', 'shm_size', 'stop_grace_period']);
+const SHM_SIZE_MAX_MB = 4096;
+const STOP_GRACE_MAX_SECONDS = 300;
+
+/**
+ * Why a service can't set one of the graphics card keys to this value, or null when it can. The
+ * platform lets the catalog's own script set these when it asks for the server's graphics card
+ * (requirements.graphics_card), and refuses them in every other case.
+ */
+function graphicsCardKeyProblem(key: string, value: unknown, graphicsCard: boolean): string | null {
+    if (!graphicsCard) {
+        return `${key} is refused, it is only for an app that needs the server’s graphics card (requirements.graphics_card)`;
+    }
+    if (key === 'ulimits') {
+        const memlock = isRecord(value) && Object.keys(value).join() === 'memlock' ? value.memlock : undefined;
+        const unlimited =
+            memlock === -1 ||
+            (isRecord(memlock) &&
+                Object.keys(memlock).sort().join() === 'hard,soft' &&
+                memlock.soft === -1 &&
+                memlock.hard === -1);
+        return unlimited ? null : 'ulimits may only set memlock to -1';
+    }
+    if (key === 'shm_size') {
+        const size = typeof value === 'string' ? /^(\d{1,5})([mg])$/.exec(value) : null;
+        const megabytes = size ? Number(size[1]) * (size[2] === 'g' ? 1024 : 1) : 0;
+        return megabytes > 0 && megabytes <= SHM_SIZE_MAX_MB ? null : 'shm_size is a size like 512m or 2g, 4g at most';
+    }
+    const time = typeof value === 'string' ? /^(\d{1,4})([sm])$/.exec(value) : null;
+    const seconds = time ? Number(time[1]) * (time[2] === 'm' ? 60 : 1) : 0;
+    return seconds > 0 && seconds <= STOP_GRACE_MAX_SECONDS ? null : 'stop_grace_period is a time like 30s or 2m, 5m at most';
+}
+
+function serviceDeployProblems(service: string, deploy: unknown, graphicsCard: boolean, problems: string[]): void {
+    const resources = isRecord(deploy) && isRecord(deploy.resources) ? deploy.resources : undefined;
+    const limits = resources?.limits;
+    const reservations = resources?.reservations;
+    const shaped =
         isRecord(deploy) &&
         Object.keys(deploy).every((key) => key === 'resources') &&
-        isRecord(deploy.resources) &&
-        Object.keys(deploy.resources).every((key) => key === 'limits') &&
-        isRecord(limits) &&
-        Object.keys(limits).every((key) => key === 'cpus' || key === 'memory');
-    if (!onlyLimits) problems.push(`${service}: deploy may only set resources.limits.cpus and resources.limits.memory`);
+        !!resources &&
+        Object.keys(resources).every((key) => key === 'limits' || key === 'reservations') &&
+        (limits !== undefined || reservations !== undefined) &&
+        (limits === undefined || (isRecord(limits) && Object.keys(limits).every((key) => key === 'cpus' || key === 'memory')));
+    if (!shaped) {
+        problems.push(`${service}: deploy may only set resources.limits.cpus and resources.limits.memory`);
+        return;
+    }
+    if (reservations === undefined) return;
+    if (!graphicsCard) {
+        problems.push(`${service}: a graphics card is refused, a script asks for it with requirements.graphics_card`);
+    } else if (!isRecord(reservations) || Object.keys(reservations).join() !== 'devices' || !isNvidiaReservation(reservations.devices)) {
+        problems.push(
+            `${service}: deploy.resources.reservations may only reserve every NVIDIA card (driver nvidia, count all, capabilities gpu)`,
+        );
+    }
 }
 
 /**
@@ -292,7 +351,8 @@ export function composeDocumentProblems(
         processed,
         opticalDrives = false,
         dockerSocket = false,
-    }: { processed: boolean; opticalDrives?: boolean; dockerSocket?: boolean },
+        graphicsCard = false,
+    }: { processed: boolean; opticalDrives?: boolean; dockerSocket?: boolean; graphicsCard?: boolean },
 ): string[] {
     const problems: string[] = [];
     if (!isComposeDocument(values)) return ['app_values must be a compose document with services'];
@@ -319,6 +379,9 @@ export function composeDocumentProblems(
                         `${service}: privileged is refused, a privileged container is only for an app that needs the server’s optical drives (requirements.optical_drives)`,
                     );
                 else if (definition.privileged !== true) problems.push(`${service}: privileged must be true or left out`);
+            } else if (GRAPHICS_CARD_KEYS.has(key)) {
+                const problem = graphicsCardKeyProblem(key, definition[key], graphicsCard);
+                if (problem) problems.push(`${service}: ${problem}`);
             } else if (REFUSED_SERVICE_KEYS[key])
                 problems.push(`${service}: ${key} is refused, ${REFUSED_SERVICE_KEYS[key]}`);
             else if (!SERVICE_KEYS.has(key)) problems.push(`${service}: ${key} is not allowed`);
@@ -360,7 +423,7 @@ export function composeDocumentProblems(
                 Array.isArray(groups) && groups.length === 1 && (groups[0] === APPS_GROUP || groups[0] === String(APPS_GROUP));
             if (!onlyApps) problems.push(`${service}: group_add may only add the apps group, ${APPS_GROUP}`);
         }
-        if (definition.deploy !== undefined) serviceDeployProblems(service, definition.deploy, problems);
+        if (definition.deploy !== undefined) serviceDeployProblems(service, definition.deploy, graphicsCard, problems);
     }
 
     const portals = (values as Record<string, unknown>)['x-portals'];
@@ -464,11 +527,13 @@ export function keepLiveComposeBinds(next: Record<string, unknown>, live: unknow
  */
 export function composeScriptProblems(script: unknown, { processed }: { processed: boolean }): string[] {
     if (!isRecord(script)) return ['the script is not an object'];
-    const asks = (script as { requirements?: { optical_drives?: unknown; docker_socket?: unknown } }).requirements;
+    const asks = (script as { requirements?: { optical_drives?: unknown; docker_socket?: unknown; graphics_card?: unknown } })
+        .requirements;
     const problems = composeDocumentProblems(script.app_values, {
         processed,
         opticalDrives: asks?.optical_drives === true,
         dockerSocket: asks?.docker_socket === true,
+        graphicsCard: asks?.graphics_card === true,
     });
     for (const bind of bindsOutsideEnsuredFolders(script)) {
         problems.push(`${bind.service}: ${bind.hostPath} is bound but not among the folders the script creates`);

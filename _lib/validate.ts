@@ -985,8 +985,11 @@ function validateCollection(file: string, collection: Record<string, unknown>, c
   const id = file.slice(COLLECTIONS_DIR.length + 1).replace(/\.json$/, "");
   if (!COLLECTION_ID.test(id)) err(file, "the file name must be the collection id: lowercase words joined by hyphens");
   if (collection.type !== "collection") err(file, 'type must be "collection"');
-  if (collection.version !== 1 && collection.version !== 2) err(file, "version must be 1 or 2");
+  if (collection.version !== 1 && collection.version !== 2 && collection.version !== 3) err(file, "version must be 1, 2 or 3");
   if (collection.version === 1 && collection.localAi !== undefined) err(file, "localAi needs a file of version 2");
+  // An older main would install a second engine with Ollama's model, so only a file it drops may offer one
+  if (collection.version !== 3 && isObject(collection.localAi) && collection.localAi.engines !== undefined)
+    err(file, "localAi.engines needs a file of version 3");
   for (const field of ["name", "description"]) {
     if (typeof collection[field] !== "string" || !(collection[field] as string).trim()) err(file, `${field} is required`);
   }

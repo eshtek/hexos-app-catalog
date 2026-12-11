@@ -1,0 +1,149 @@
+{
+  "version": 7,
+  "custom": true,
+  "metadata": {
+    "name": "Strata",
+    "description": "Runs large AI models on your NVIDIA graphics card. A model that is bigger than the card still runs, because Strata keeps part of it in your server's memory. Apps that work with the OpenAI API can use it.",
+    "icon": "strata-ai/icon.png",
+    "version": "0.2.29",
+    "categories": [
+      "productivity"
+    ],
+    "keywords": [
+      "strata",
+      "ai",
+      "llm",
+      "model",
+      "qwen",
+      "openai",
+      "inference",
+      "nvidia"
+    ],
+    "homepage": "https://github.com/Niko1221/Strata",
+    "sources": [
+      "https://github.com/Niko1221/Strata"
+    ]
+  },
+  "script": {
+    "version": "1.0.0",
+    "changeLog": "Strata arrives, with the Qwen4 35B packs"
+  },
+  "installation_questions": [
+    {
+      "question": "Model family",
+      "description": "The family of models Strata runs.",
+      "type": "select",
+      "key": "family",
+      "required": true,
+      "installonly": true,
+      "default": "qwen4-35b-a3b",
+      "options": [
+        {
+          "text": "Qwen4 35B",
+          "value": "qwen4-35b-a3b"
+        }
+      ]
+    },
+    {
+      "question": "Model size",
+      "description": "Pick the size made for your graphics card's memory.",
+      "type": "select",
+      "key": "pack",
+      "required": true,
+      "installonly": true,
+      "default": "Compact",
+      "options": [
+        {
+          "text": "Compact, for a 12 GB card",
+          "value": "Compact"
+        },
+        {
+          "text": "Balanced, for a 24 GB card",
+          "value": "Balanced"
+        },
+        {
+          "text": "Ultra, for a 32 GB card",
+          "value": "Ultra"
+        }
+      ]
+    }
+  ],
+  "requirements": {
+    "graphics_card": true,
+    "locations": [
+      "ApplicationsCapacity"
+    ],
+    "specifications": [
+      "4CORE",
+      "24GBRAM",
+      "12GBVRAM",
+      "30GB"
+    ],
+    "permissions": [
+      "READ_WRITE_LOCATIONS"
+    ],
+    "ports": [
+      30183
+    ],
+    "local_only": true
+  },
+  "ensure_directories_exists": [
+    {
+      "path": "$LOCATION(ApplicationsCapacity)"
+    },
+    {
+      "path": "$LOCATION(ApplicationsCapacity)/strata-ai/data",
+      "snapshot": {
+        "id": "data"
+      }
+    }
+  ],
+  "app_values": {
+    "services": {
+      "strata": {
+        "image": "ghcr.io/niko1221/strata:0.2.29-cuda13@sha256:a6a07436053436eda13ee8b6905b149ba6e466eb68a8a3180ee4f3238198cb8e",
+        "restart": "unless-stopped",
+        "environment": {
+          "FAMILY": "$QUESTION(family)",
+          "MODEL": "$QUESTION(pack)",
+          "CONTEXT": "64k",
+          "TUNE": "skip",
+          "API_KEY": "$SECRET(api_key, 48)"
+        },
+        "volumes": [
+          "$LOCATION(ApplicationsCapacity)/strata-ai/data:/data"
+        ],
+        "ports": [
+          {
+            "target": 8080,
+            "published": "$PORT(30183)"
+          }
+        ],
+        "ulimits": {
+          "memlock": {
+            "soft": -1,
+            "hard": -1
+          }
+        },
+        "shm_size": "2g",
+        "stop_grace_period": "2m",
+        "deploy": {
+          "resources": {
+            "reservations": {
+              "devices": [
+                {
+                  "driver": "nvidia",
+                  "count": "all",
+                  "capabilities": [
+                    "gpu"
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      }
+    }
+  },
+  "hooks": []
+}

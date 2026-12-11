@@ -1,6 +1,6 @@
 {
   "type": "collection",
-  "version": 2,
+  "version": 3,
   "name": "Local AI",
   "description": "Run AI models on your own graphics card, with chat and assistants that stay on your server.",
   "image": "_collections/local-ai.jpg",
@@ -169,18 +169,48 @@
           }
         ]
       }
+    },
+    "engines": {
+      "strata-ai": {
+        "vendors": ["NVIDIA"],
+        "minVramGB": 12,
+        "minRamGB": 28,
+        "minNvidiaDriver": "580.65",
+        "models": {
+          "good": [
+            { "model": "qwen4-35b-a3b:Compact", "title": "Qwen4 35B Compact", "sizeGB": 24.3, "minVramGB": 12, "contextK": 64, "tools": true }
+          ],
+          "better": [
+            { "model": "qwen4-35b-a3b:Balanced", "title": "Qwen4 35B Balanced", "sizeGB": 35.4, "minVramGB": 24, "contextK": 64, "tools": true }
+          ],
+          "best": [
+            { "model": "qwen4-35b-a3b:Ultra", "title": "Qwen4 35B Ultra", "sizeGB": 40.9, "minVramGB": 32, "contextK": 64, "tools": true }
+          ]
+        }
+      }
     }
   },
   "groups": [
     {
       "id": "engine",
-      "type": "fixed",
+      "type": "single",
       "title": "AI engine",
       "description": "Runs your model on your graphics card.",
       "options": [
         {
+          "app": "strata-ai",
+          "summary": "Runs larger models faster, on NVIDIA cards",
+          "default": true,
+          "recommended": true,
+          "answers": {
+            "family": "qwen4-35b-a3b",
+            "pack": "Compact"
+          }
+        },
+        {
           "app": "ollama",
           "core": true,
+          "summary": "Works with the most cards and models",
           "answers": {
             "image": "image",
             "context_length": "8192",
@@ -200,12 +230,14 @@
           "app": "open-webui",
           "core": true,
           "summary": "A familiar chat app for everyone at home",
-          "default": true
+          "default": true,
+          "requires": ["ollama"]
         },
         {
           "app": "anything-llm",
           "core": true,
-          "summary": "Separate workspaces for each project and its files"
+          "summary": "Separate workspaces for each project and its files",
+          "requires": ["ollama"]
         }
       ]
     },
@@ -219,12 +251,14 @@
         {
           "app": "hermes-agent",
           "summary": "Learns as it works",
-          "needsModel": "agent-ready"
+          "needsModel": "agent-ready",
+          "requires": ["ollama"]
         },
         {
           "app": "openclaw",
           "summary": "Takes real actions for you from your chat apps",
-          "needsModel": "agent-ready"
+          "needsModel": "agent-ready",
+          "requires": ["ollama"]
         }
       ]
     },
@@ -238,7 +272,8 @@
           "app": "opencode",
           "summary": "Coding agent",
           "needsModel": "agent-ready",
-          "minVramGB": 10
+          "minVramGB": 10,
+          "requires": ["ollama"]
         }
       ]
     },
