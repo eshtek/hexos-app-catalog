@@ -176,15 +176,16 @@
         "minVramGB": 12,
         "minRamGB": 28,
         "minNvidiaDriver": "580.65",
+        "reserveRamGB": 12,
         "models": {
           "good": [
-            { "model": "qwen4-35b-a3b:Compact", "title": "Qwen4 35B Compact", "sizeGB": 24.3, "minVramGB": 12, "contextK": 64, "tools": true }
+            { "model": "qwen4-35b-a3b:Compact", "title": "Qwen4 35B Compact", "sizeGB": 24.3, "minVramGB": 12, "contextK": 64, "tools": true, "ramGB": 20 }
           ],
           "better": [
-            { "model": "qwen4-35b-a3b:Balanced", "title": "Qwen4 35B Balanced", "sizeGB": 35.4, "minVramGB": 24, "contextK": 64, "tools": true }
+            { "model": "qwen4-35b-a3b:Balanced", "title": "Qwen4 35B Balanced", "sizeGB": 35.4, "minVramGB": 24, "contextK": 64, "tools": true, "ramGB": 15 }
           ],
           "best": [
-            { "model": "qwen4-35b-a3b:Ultra", "title": "Qwen4 35B Ultra", "sizeGB": 40.9, "minVramGB": 32, "contextK": 64, "tools": true }
+            { "model": "qwen4-35b-a3b:Ultra", "title": "Qwen4 35B Ultra", "sizeGB": 40.9, "minVramGB": 32, "contextK": 64, "tools": true, "ramGB": 17 }
           ]
         }
       }
@@ -200,8 +201,6 @@
         {
           "app": "strata-ai",
           "summary": "Runs larger models faster, on NVIDIA cards",
-          "default": true,
-          "recommended": true,
           "answers": {
             "family": "qwen4-35b-a3b",
             "pack": "Compact"

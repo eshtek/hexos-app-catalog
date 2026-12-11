@@ -86,6 +86,16 @@ describe("the Local AI collection's engines", () => {
     expect(Object.keys(strata.models).every((tier) => collection.localAi.tiers.some((each: { id: string }) => each.id === tier))).toBe(true);
   });
 
+  test("says what each pack takes of the server's memory, and how much to hold back, so the walk can recommend an engine", () => {
+    expect(strata.reserveRamGB).toBeGreaterThanOrEqual(12);
+    for (const entry of Object.values(strata.models).flat() as Array<{ ramGB?: number }>) expect(entry.ramGB).toBeGreaterThan(0);
+    // The recommendation is the walk's, from the server's memory: the file marks neither engine
+    for (const option of engine.options) {
+      expect(option.recommended).toBeUndefined();
+      expect(option.default).toBeUndefined();
+    }
+  });
+
   test("the answers the collection gives Strata are ones its questions take", () => {
     const answers = engine.options.find((option: { app: string }) => option.app === "strata-ai").answers;
     expect(families).toContain(answers.family);
