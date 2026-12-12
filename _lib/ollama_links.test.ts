@@ -728,4 +728,20 @@ describe("Hermes's link to Ollama", () => {
     expect(real.readFileSync(path, "utf-8")).toBe(block(65536));
     expect(restarts()).toBe(1);
   });
+  // Hermes read Ollama's list without a check, so an Ollama still starting failed the link with
+  // "fetch failed" where the others said what to do
+  test("an Ollama that doesn't answer fails with what to do, and nothing is written", async () => {
+    const { data, mounts } = hermes();
+    const { ctx, restarts } = harness({ mounts, tags: "down" });
+    await expect(connectHermes(ctx)).rejects.toThrow("Ollama didn't answer. Wait a minute for it to start, then run this again.");
+    expect(folderFiles(data)).toEqual([]);
+    expect(restarts()).toBe(0);
+  });
+
+  test("an Ollama with no model yet says to choose one, and nothing is written", async () => {
+    const { data, mounts } = hermes();
+    const { ctx } = harness({ mounts, tags: [] });
+    await expect(connectHermes(ctx)).rejects.toThrow("Ollama has no model yet. Open Ollama in HexOS and run Choose a model, then run this again.");
+    expect(folderFiles(data)).toEqual([]);
+  });
 });
