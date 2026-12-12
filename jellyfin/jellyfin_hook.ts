@@ -11,10 +11,11 @@ import type { ContextMount, HookContext, HookInputDeclaration } from "../_lib/ho
  * has (or, when a user by that name exists, that user gets the password and is made one), through
  * an administrator's key from Jellyfin's own database, read-only, or the sign-in of an
  * administrator the owner gives. Its server name and libraries stay as they are. Run from the card
- * with no sign-in chosen, it uses that key from the database (the one HexOS made at install), and
- * asks for an administrator's sign-in only when there is none. A collection that brings in a Jellyfin the owner already
- * had hands it no sign-in to add but the administrator account the owner gave (`ctx.existingSignIns`),
- * which it signs in with and changes in no way.
+ * with no sign-in chosen, it uses the API key HexOS made when it set Jellyfin up, and asks for an
+ * administrator's sign-in when there is none or the Jellyfin is one the owner already had. A
+ * collection that brings in a Jellyfin the owner already had hands it no sign-in to add but the
+ * administrator account the owner gave (`ctx.existingSignIns`), which it signs in with and changes
+ * in no way.
  */
 
 const DEVICE_ID = "hexos-jellyfin-setup";
@@ -136,7 +137,7 @@ async function administratorToken(ctx: HookContext, account: SignIn): Promise<st
     await resp.body?.cancel();
     return undefined;
   }
-  if (!resp.ok) ctx.fail(`Jellyfin didn't answer its sign-in (${resp.status}). Try again once it's running.`);
+  if (!resp.ok) ctx.fail(`Jellyfin returned an error to the sign-in (${resp.status}). Try again once it's running.`);
   const data = await resp.json() as { AccessToken?: string; User?: { Policy?: { IsAdministrator?: boolean } } };
   return data.AccessToken && data.User?.Policy?.IsAdministrator === true ? data.AccessToken : undefined;
 }
@@ -173,17 +174,28 @@ async function jellyfin<T>(ctx: HookContext, token: string, path: string, init: 
   return (text ? JSON.parse(text) : undefined) as T;
 }
 
-/**
- * An administrator's key from Jellyfin's own database, read-only: an API key (HexOS's widget makes
- * one), else the newest sign-in of an administrator. Null when there's neither, or no database.
- */
-function storedAdministratorToken(ctx: HookContext): string | null {
+/** Jellyfin's own database, read-only, for `read`. Null when there's no config mount or database. */
+function readConfigDatabase<T>(ctx: HookContext, read: (db: Database) => T): T | null {
   const config: ContextMount | undefined =
     ctx.mounts.find((m) => m.containerPath === "/config") ?? ctx.mounts.find((m) => m.hostPath.endsWith("/jellyfin/config"));
   if (!config) return null;
   let db: Database | undefined;
   try {
     db = new Database(config.localPath + DB_RELATIVE, { readonly: true });
+    return read(db);
+  } catch {
+    return null;
+  } finally {
+    db?.close();
+  }
+}
+
+/**
+ * An administrator's key from Jellyfin's own database, read-only: an API key (HexOS's widget makes
+ * one), else the newest sign-in of an administrator. Null when there's neither, or no database.
+ */
+function storedAdministratorToken(ctx: HookContext): string | null {
+  return readConfigDatabase(ctx, (db) => {
     const key = db.query<{ AccessToken: string }, []>("SELECT AccessToken FROM ApiKeys ORDER BY DateCreated DESC LIMIT 1").get();
     if (key?.AccessToken) return key.AccessToken;
     const session = db
@@ -197,11 +209,18 @@ function storedAdministratorToken(ctx: HookContext): string | null {
       )
       .get(IS_ADMINISTRATOR, IS_DISABLED);
     return session?.AccessToken ?? null;
-  } catch {
-    return null;
-  } finally {
-    db?.close();
-  }
+  });
+}
+
+/** The API key HexOS made when it set Jellyfin up (`ensureWidgetKey`), from Jellyfin's database, or null. */
+function hexosKey(ctx: HookContext): string | null {
+  return readConfigDatabase(
+    ctx,
+    (db) =>
+      db
+        .query<{ AccessToken: string }, [string]>("SELECT AccessToken FROM ApiKeys WHERE Name = ? ORDER BY DateCreated DESC LIMIT 1")
+        .get(WIDGET_KEY_NAME)?.AccessToken ?? null,
+  );
 }
 
 /**
@@ -220,41 +239,38 @@ async function signInAs(ctx: HookContext, account: SignIn): Promise<{ token: str
     await resp.body?.cancel();
     return undefined;
   }
-  if (!resp.ok) ctx.fail(`Jellyfin didn't answer its sign-in (${resp.status}). Try again once it's running.`);
+  if (!resp.ok) ctx.fail(`Jellyfin returned an error to the sign-in (${resp.status}). Try again once it's running.`);
   const data = await resp.json() as { AccessToken?: string; User?: JellyfinUser };
   if (!data.AccessToken) ctx.fail("Jellyfin's sign-in gave HexOS no session. Try again once it's running.");
   return { token: data.AccessToken, admin: data.User?.Policy?.IsAdministrator === true };
 }
 
-/** Jellyfin's administrator, set by HexOS when it finished Jellyfin's setup at install. */
-const ADMINISTRATOR_HINT =
-  "If HexOS set Jellyfin up when you installed it, Jellyfin's administrator is the username and password you chose when you installed it.";
+/** What the owner reads when HexOS asks them for an administrator, and when Jellyfin turns that answer down. */
+interface AdministratorQuestion {
+  description: string;
+  unanswered: string;
+  /** What to do next, said after a refused answer. */
+  again: string;
+}
 
 /**
  * An administrator's token from the sign-in the owner types in. A refused password and an account
- * that isn't an administrator each stop the step and say so, since running it again with the same
- * answer can't help. No answer fails with `unanswered`.
+ * that isn't an administrator each fail the step and say so, so the owner can run it again with
+ * another answer. No answer fails with `unanswered`.
  */
-async function askedAdministrator(ctx: HookContext, description: string, unanswered: string): Promise<string> {
-  const given = answered(
-    await ask(ctx, signInQuestions, { title: "Sign in to Jellyfin", description: `${description} ${ADMINISTRATOR_HINT}` }),
-  );
-  if (!given) ctx.fail(unanswered);
+async function askedAdministrator(ctx: HookContext, question: AdministratorQuestion): Promise<string> {
+  const given = answered(await ask(ctx, signInQuestions, { title: "Sign in to Jellyfin", description: question.description }));
+  if (!given) ctx.fail(question.unanswered);
   const signedIn = await signInAs(ctx, given);
-  if (!signedIn) {
-    stop(ctx, `Jellyfin refused that username and password. ${ADMINISTRATOR_HINT} Run this again with them.`);
-  }
-  if (!signedIn.admin) {
-    stop(ctx, "That Jellyfin account isn't an administrator. Run this again with an administrator's sign-in.");
-  }
+  if (!signedIn) ctx.fail(`Jellyfin refused that username and password. ${question.again}`);
+  if (!signedIn.admin) ctx.fail(`That Jellyfin account isn't an administrator. ${question.again}`);
   return signedIn.token;
 }
 
-/** An administrator's key from Jellyfin's own database that Jellyfin still takes, or null. */
-async function workingStoredToken(ctx: HookContext): Promise<string | null> {
-  const stored = storedAdministratorToken(ctx);
-  if (!stored) return null;
-  return (await jellyfin(ctx, stored, "/Users").then(() => true, () => false)) ? stored : null;
+/** This key if Jellyfin still takes it as an administrator's, else null. */
+async function working(ctx: HookContext, token: string | null): Promise<string | null> {
+  if (!token) return null;
+  return (await jellyfin(ctx, token, "/Users").then(() => true, () => false)) ? token : null;
 }
 
 /**
@@ -265,30 +281,33 @@ async function workingStoredToken(ctx: HookContext): Promise<string | null> {
 async function administrator(ctx: HookContext): Promise<string> {
   const wanted = ctx.signIn;
   if (!wanted) {
-    // A run from the card has no sign-in. The key HexOS made at install, or an administrator's
-    // session, from Jellyfin's own database, sets it up without asking the owner anything.
-    const stored = await workingStoredToken(ctx);
-    if (stored) {
-      ctx.log("Signed in with an administrator's key from Jellyfin's database");
-      return stored;
+    // A run from the card has no sign-in. A Jellyfin HexOS set up has HexOS's own key, which sets it
+    // up without asking. A Jellyfin the owner already had is only ever changed with a sign-in they give.
+    const kept = ctx.keptApps?.includes(ctx.resourceId) === true;
+    const own = kept ? null : await working(ctx, hexosKey(ctx));
+    if (own) {
+      ctx.log("Signed in with the API key HexOS made for Jellyfin");
+      return own;
     }
-    return askedAdministrator(
-      ctx,
-      "Enter the sign-in of a Jellyfin administrator, so HexOS can set Jellyfin up.",
-      "HexOS needs a Jellyfin administrator's sign-in to set Jellyfin up. Run this again with one.",
-    );
+    return askedAdministrator(ctx, {
+      description:
+        "Enter the username and password of a Jellyfin administrator so HexOS can set Jellyfin up. If HexOS set Jellyfin up when you installed it, use the sign-in you chose then. HexOS made that account Jellyfin's administrator.",
+      unanswered:
+        "No sign-in was entered, so HexOS left Jellyfin as it is. Run Pre-configure Jellyfin again to enter an administrator's username and password.",
+      again: "Run Pre-configure Jellyfin again with an administrator's username and password.",
+    });
   }
 
   const already = await signInAs(ctx, wanted);
   if (already?.admin) return already.token;
 
   const acting =
-    (await workingStoredToken(ctx)) ??
-    (await askedAdministrator(
-      ctx,
-      "Enter the sign-in of a Jellyfin administrator, so HexOS can add the account you chose as one.",
-      "HexOS needs a Jellyfin administrator's sign-in to add the account you chose. Run this again with one.",
-    ));
+    (await working(ctx, storedAdministratorToken(ctx))) ??
+    (await askedAdministrator(ctx, {
+      description: "Enter the sign-in of a Jellyfin administrator, so HexOS can add the account you chose as one.",
+      unanswered: "HexOS needs a Jellyfin administrator's sign-in to add the account you chose. Run this again with one.",
+      again: "Run this again with an administrator's username and password.",
+    }));
 
   const users = await jellyfin<JellyfinUser[]>(ctx, acting, "/Users");
   let user = users.find((entry) => entry.Name.toLowerCase() === wanted.username.toLowerCase());
@@ -399,21 +418,7 @@ async function runWizard(ctx: HookContext, account: SignIn): Promise<string | un
   }
   ctx.log("Admin user set.");
 
-  const configResp = await fetch(`${ctx.baseUrl}/Startup/Configuration`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ UICulture: "en-US", MetadataCountryCode: "US", PreferredMetadataLanguage: "en" }),
-    signal: AbortSignal.timeout(10000),
-  });
-  if (!configResp.ok) ctx.log(`Startup/Configuration returned ${configResp.status}, continuing.`);
-
-  const remoteResp = await fetch(`${ctx.baseUrl}/Startup/RemoteAccess`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ EnableRemoteAccess: true, EnableAutomaticPortMapping: false }),
-    signal: AbortSignal.timeout(10000),
-  });
-  if (!remoteResp.ok) ctx.log(`Startup/RemoteAccess returned ${remoteResp.status}, continuing.`);
+  await applyWizardSettings(ctx, {});
 
   const completeResp = await fetch(`${ctx.baseUrl}/Startup/Complete`, {
     method: "POST",
@@ -437,6 +442,7 @@ async function finishStartedWizard(ctx: HookContext, account: SignIn): Promise<s
       "Jellyfin already has an administrator from a setup that didn't finish, and it refused the sign-in HexOS was given. Restart Jellyfin, then run this again with that administrator's username and password.",
     );
   }
+  await applyWizardSettings(ctx, tokenHeader(signedIn.token));
   const completeResp = await fetch(`${ctx.baseUrl}/Startup/Complete`, {
     method: "POST",
     headers: tokenHeader(signedIn.token),
@@ -445,6 +451,28 @@ async function finishStartedWizard(ctx: HookContext, account: SignIn): Promise<s
   if (!completeResp.ok) ctx.log(`Startup/Complete returned ${completeResp.status}, continuing.`);
   ctx.log("Wizard complete.");
   return signedIn.token;
+}
+
+/**
+ * The wizard's language and remote access, sent before it's finished. A finished-by-hand wizard
+ * (`finishStartedWizard`) sends them with the administrator's session.
+ */
+async function applyWizardSettings(ctx: HookContext, auth: Record<string, string>): Promise<void> {
+  const configResp = await fetch(`${ctx.baseUrl}/Startup/Configuration`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", ...auth },
+    body: JSON.stringify({ UICulture: "en-US", MetadataCountryCode: "US", PreferredMetadataLanguage: "en" }),
+    signal: AbortSignal.timeout(10000),
+  });
+  if (!configResp.ok) ctx.log(`Startup/Configuration returned ${configResp.status}, continuing.`);
+
+  const remoteResp = await fetch(`${ctx.baseUrl}/Startup/RemoteAccess`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", ...auth },
+    body: JSON.stringify({ EnableRemoteAccess: true, EnableAutomaticPortMapping: false }),
+    signal: AbortSignal.timeout(10000),
+  });
+  if (!remoteResp.ok) ctx.log(`Startup/RemoteAccess returned ${remoteResp.status}, continuing.`);
 }
 
 async function authenticate(ctx: HookContext, username: string, password: string): Promise<string> {

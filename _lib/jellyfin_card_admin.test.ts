@@ -30,6 +30,8 @@ interface Setup {
   /** Accounts Jellyfin takes that are not administrators. */
   members?: Array<{ username: string; password: string }>;
   signIn?: { username: string; password: string };
+  /** A Jellyfin the owner already had, which a collection brought in. */
+  kept?: boolean;
 }
 
 function jellyfin(setup: Setup) {
@@ -96,6 +98,7 @@ function jellyfin(setup: Setup) {
     event: "action",
     inputs: {},
     ...(setup.signIn ? { signIn: setup.signIn } : {}),
+    ...(setup.kept ? { keptApps: ["jellyfin"], existingSignIns: {} } : {}),
     mounts,
     registerCheckpoints: async () => {},
     emitCheckpoint: async () => {},
@@ -137,8 +140,35 @@ test("a key Jellyfin no longer takes is passed over, and the question says whose
   });
   await afterInstall(ctx);
   expect(seen.asked).toHaveLength(1);
-  expect(seen.asked[0]).toContain("the username and password you chose when you installed it");
+  expect(seen.asked[0]).toContain("use the sign-in you chose then. HexOS made that account Jellyfin's administrator.");
   expect(seen.libraryTokens.every((token) => token === "admin-session")).toBe(true);
+});
+
+test("another app's API key is not used: the owner is asked", async () => {
+  const { ctx, seen } = jellyfin({
+    rows: ["INSERT INTO ApiKeys VALUES ('Other app', 'hexos-key', '2026-12-10')"],
+    answers: [ADMIN],
+  });
+  await afterInstall(ctx);
+  expect(seen.asked).toHaveLength(1);
+  expect(seen.libraryTokens.every((token) => token === "admin-session")).toBe(true);
+});
+
+test("a Jellyfin the owner already had is never changed with HexOS's key", async () => {
+  const { ctx, seen } = jellyfin({
+    rows: ["INSERT INTO ApiKeys VALUES ('HexOS', 'hexos-key', '2026-12-10')"],
+    answers: [ADMIN],
+    kept: true,
+  });
+  await afterInstall(ctx);
+  expect(seen.asked).toHaveLength(1);
+  expect(seen.libraryTokens.every((token) => token === "admin-session")).toBe(true);
+});
+
+test("a question left unanswered says no sign-in was entered", async () => {
+  const { ctx, seen } = jellyfin({});
+  await expect(afterInstall(ctx)).rejects.toThrow("No sign-in was entered, so HexOS left Jellyfin as it is.");
+  expect(seen.asked).toHaveLength(1);
 });
 
 test("a wrong password says Jellyfin refused it", async () => {
