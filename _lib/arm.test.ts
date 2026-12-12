@@ -561,3 +561,10 @@ describe.skipIf(!python)("the after-rip script", () => {
     });
   });
 });
+
+describe("Automatic Ripping Machine's stop exit codes", () => {
+  test("App Folders accepts the ripper's exit 2 after docker stop, and the dashboard needs no entry", () => {
+    expect(script.clean_stop_exit_codes).toEqual({ ripper: [2] });
+    expect(Object.keys(script.app_values.services).sort()).toEqual(["dashboard", "ripper"]);
+  });
+});
