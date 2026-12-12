@@ -23,7 +23,7 @@
   },
   "script": {
     "version": "1.0.1",
-    "changeLog": "OpenCode's Settings tab names the username you sign in with."
+    "changeLog": "OpenCode's Settings tab shows the username you sign in with."
   },
   "requirements": {
     "locations": [
@@ -47,8 +47,16 @@
   },
   "installation_questions": [
     {
+      "question": "Username",
+      "description": "You sign in to OpenCode with this username.",
+      "type": "text",
+      "key": "username",
+      "required": true,
+      "default": "opencode"
+    },
+    {
       "question": "Password",
-      "description": "You sign in to OpenCode with the username opencode and this password.",
+      "description": "You sign in to OpenCode with this password.",
       "type": "password",
       "key": "password",
       "required": true,
@@ -88,7 +96,7 @@
     "envs": [
       {
         "name": "OPENCODE_SERVER_USERNAME",
-        "value": "opencode"
+        "value": "$QUESTION(username)"
       },
       {
         "name": "OPENCODE_SERVER_PASSWORD",
