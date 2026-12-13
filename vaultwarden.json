@@ -1,14 +1,15 @@
 {
-  "version": 5,
+  "version": 6,
   "script": {
-    "version": "1.0.0",
-    "changeLog": "initial"
+    "version": "1.1.0",
+    "changeLog": "Vaultwarden's address follows HexOS Anywhere automatically"
   },
   "requirements": {
     "locations": ["ApplicationsPerformance"],
     "specifications": ["2CORE", "1GBRAM"],
     "permissions": ["READ_WRITE_LOCATIONS"],
-    "ports": [30032]
+    "ports": [30032],
+    "one_address": "domain"
   },
   "installation_questions": [
     {
@@ -76,38 +77,34 @@
       "data": "$HOST_PATH($LOCATION(ApplicationsPerformance)/vaultwarden/data)",
       "postgres_data": "$HOST_PATH($LOCATION(ApplicationsPerformance)/vaultwarden/postgres)"
     },
-    "labels": [
-      {
-        "key": "homepage.group",
-        "value": "Infrastructure",
-        "containers": ["vaultwarden"]
-      },
-      {
-        "key": "homepage.name",
-        "value": "Vaultwarden",
-        "containers": ["vaultwarden"]
-      },
-      {
-        "key": "homepage.icon",
-        "value": "vaultwarden.png",
-        "containers": ["vaultwarden"]
-      },
-      {
-        "key": "homepage.href",
-        "value": "$QUESTION(domain)",
-        "containers": ["vaultwarden"]
-      },
-      {
-        "key": "homepage.description",
-        "value": "Password Manager",
-        "containers": ["vaultwarden"]
-      }
-    ],
     "resources": {
       "limits": {
         "cpus": 2,
         "memory": 1024
       }
     }
-  }
+  },
+  "hooks": [
+    {
+      "id": "anywhere-address",
+      "title": "Enable Anywhere for Vaultwarden",
+      "description": "Enabling Anywhere for Vaultwarden",
+      "summary": "Keeps Vaultwarden's Domain at its Anywhere address, so passkeys and push notifications work away from home. Puts it back once Anywhere turns off.",
+      "kind": "maintain",
+      "events": [
+        "userAction"
+      ],
+      "rerun": "converge",
+      "rerunsOn": [
+        "remote-address"
+      ],
+      "surfaces": [
+        "card"
+      ],
+      "script": "vaultwarden/anywhere.ts",
+      "entrypoint": "anywhere",
+      "timeout": 300,
+      "retries": 0
+    }
+  ]
 }
