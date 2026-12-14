@@ -31,6 +31,7 @@ const context = (port: number | undefined, values?: Record<string, unknown>) => 
     port,
     baseUrl: `http://plex.test:${port}`,
     log: (message: string) => logs.push(message),
+    sleep: async () => {},
     getAppValues: values ? async () => values : undefined,
   } as unknown as HookContext;
   return { ctx, logs };
@@ -77,5 +78,48 @@ test("a failure costs only the setting, never the setup", async () => {
   }) as unknown as typeof fetch;
   const { ctx, logs } = context(32400);
   await setRemoteAccessPort("token", ctx);
+  expect(logs.at(-1)).toContain("Remote Access port not set");
+});
+
+test("a change Plex applied without answering in time counts as set", async () => {
+  let mode: unknown = false;
+  let puts = 0;
+  globalThis.fetch = (async (_input: string | URL, init?: RequestInit) => {
+    if (init?.method === "PUT") {
+      puts++;
+      mode = true;
+      throw new DOMException("The operation timed out.", "TimeoutError");
+    }
+    return Response.json({ MediaContainer: { Setting: [{ id: "ManualPortMappingMode", value: mode }, { id: "ManualPortMappingPort", value: 32400 }] } });
+  }) as typeof fetch;
+  const { ctx, logs } = context(32400);
+  await setRemoteAccessPort("token", ctx);
+  expect(puts).toBe(1);
+  expect(logs.at(-1)).toBe("Set Remote Access port: 32400");
+});
+
+test("a change Plex refuses is tried three times, then logged", async () => {
+  let puts = 0;
+  globalThis.fetch = (async (_input: string | URL, init?: RequestInit) => {
+    if (init?.method === "PUT") {
+      puts++;
+      return new Response(null, { status: 500 });
+    }
+    return Response.json({ MediaContainer: { Setting: [{ id: "ManualPortMappingMode", value: false }] } });
+  }) as typeof fetch;
+  const { ctx, logs } = context(32400);
+  await setRemoteAccessPort("token", ctx);
+  expect(puts).toBe(3);
+  expect(logs.at(-1)).toContain("Remote Access port not set");
+});
+
+test("app values that can't be read leave the setting alone", async () => {
+  const puts = plex(false);
+  const { ctx, logs } = context(32400);
+  (ctx as { getAppValues?: () => Promise<unknown> }).getAppValues = async () => {
+    throw new Error("TrueNAS timed out");
+  };
+  await setRemoteAccessPort("token", ctx);
+  expect(puts).toEqual([]);
   expect(logs.at(-1)).toContain("Remote Access port not set");
 });
