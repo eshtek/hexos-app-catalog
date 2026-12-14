@@ -34,6 +34,7 @@ export async function afterInstall(ctx: HookContext) {
 
   await setPreferences(authToken, ctx, claimedBefore ? undefined : serverName);
   await setLanNetworks(authToken, ctx);
+  await setRemoteAccessPort(authToken, ctx);
   await ctx.emitCheckpoint("prefsSet");
 
   await createLibraries(authToken, ctx);
@@ -160,6 +161,37 @@ export async function setLanNetworks(authToken: string, ctx: HookContext) {
     ctx.log(set.ok ? `Set LAN networks: ${subnet}` : `LAN networks not set: Plex answered ${set.status}`);
   } catch (error) {
     ctx.log(`LAN networks not set: ${error}`);
+  }
+}
+
+/**
+ * Behind Docker's network Plex can't map a port on the owner's router, so Remote Access stayed "Not
+ * available outside your network" until the owner ticked "Manually specify public port". This ticks
+ * it with the port HexOS published, while it's off and Plex isn't on the host network.
+ */
+export async function setRemoteAccessPort(authToken: string, ctx: HookContext) {
+  if (!ctx.port) return ctx.log("Remote Access port not set: the app's port is unknown");
+  try {
+    const values = await ctx.getAppValues?.().catch(() => undefined);
+    if ((values?.network as { host_network?: unknown } | undefined)?.host_network === true) {
+      return ctx.log("Remote Access port not set: Plex is on the host network and maps its own");
+    }
+    const resp = await fetch(`${ctx.baseUrl}/:/prefs?X-Plex-Token=${encodeURIComponent(authToken)}`, {
+      headers: { Accept: "application/json" },
+      signal: AbortSignal.timeout(5000),
+    });
+    const settings = ((await resp.json()) as { MediaContainer?: { Setting?: Array<{ id: string; value: unknown }> } })
+      .MediaContainer?.Setting;
+    const mode = settings?.find((setting) => setting.id === "ManualPortMappingMode");
+    if (!mode) return ctx.log("Remote Access port not set: Plex didn't list the setting");
+    if ([true, 1, "1", "true"].includes(mode.value as never)) return ctx.log("Remote Access port already set, left as it is");
+    const set = await fetch(
+      `${ctx.baseUrl}/:/prefs?X-Plex-Token=${encodeURIComponent(authToken)}&ManualPortMappingMode=1&ManualPortMappingPort=${ctx.port}`,
+      { method: "PUT", signal: AbortSignal.timeout(5000) },
+    );
+    ctx.log(set.ok ? `Set Remote Access port: ${ctx.port}` : `Remote Access port not set: Plex answered ${set.status}`);
+  } catch (error) {
+    ctx.log(`Remote Access port not set: ${error}`);
   }
 }
 
