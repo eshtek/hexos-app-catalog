@@ -1,6 +1,6 @@
 // Type imports only: each script is compiled standalone, so runtime imports of sibling files wouldn't resolve.
 import { pbkdf2Sync, randomBytes } from "node:crypto";
-import { chownSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chownSync, existsSync, mkdirSync, readFileSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
 
 import type { ContextMount, HookContext } from "../_lib/hook_context";
 
@@ -66,8 +66,15 @@ function makeDownloadFolders(ctx: HookContext) {
     if (existsSync(path)) continue;
     try {
       mkdirSync(path);
+    } catch (error) {
+      ctx.log(`qBittorrent will make its ${name} folder itself: ${error instanceof Error ? error.message : String(error)}`);
+      continue;
+    }
+    try {
       chownSync(path, APPS_UID, APPS_UID);
     } catch (error) {
+      // A folder qBittorrent can't write to is worse than none, which it makes itself
+      rmdirSync(path);
       ctx.log(`qBittorrent will make its ${name} folder itself: ${error instanceof Error ? error.message : String(error)}`);
     }
   }

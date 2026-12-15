@@ -11,9 +11,11 @@ import type { ContextMount, HookContext } from "./hook_context";
 const real = { ...fs };
 /** Owner changes need root, so the test only records them. */
 const owned: string[] = [];
+let chownFails = false;
 mock.module("node:fs", () => ({
   ...real,
   chownSync: (path: string) => {
+    if (chownFails && path.includes("Downloads")) throw new Error("EPERM");
     owned.push(path);
   },
 }));
@@ -26,6 +28,7 @@ let root: string;
 beforeEach(() => {
   root = real.mkdtempSync(join(tmpdir(), "qbittorrent-seed-"));
   owned.length = 0;
+  chownFails = false;
 });
 
 function fakes(options: { settings?: string; downloadsAt?: string | null } = {}) {
@@ -98,4 +101,12 @@ test("a qBittorrent whose settings were there before keeps where it saves, and n
   expect(settings).toContain("Session\\DefaultSavePath=/config/Downloads/complete/");
   expect(settings).not.toContain("/downloads/qbittorrent");
   expect(real.readdirSync(run.downloads)).toEqual([]);
+});
+
+test("a download folder HexOS can't hand to the apps user is taken back out, so qBittorrent makes its own", async () => {
+  const run = fakes();
+  chownFails = true;
+  await seedWebUi(run.ctx);
+  expect(real.readdirSync(run.downloads)).toEqual([]);
+  expect(run.settings()).toContain("Session\\DefaultSavePath=/downloads/qbittorrent/complete/");
 });
