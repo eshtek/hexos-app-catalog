@@ -1,6 +1,6 @@
 // Type imports only: each script is compiled standalone, so runtime imports of sibling files wouldn't resolve.
 import { pbkdf2Sync, randomBytes } from "node:crypto";
-import { chownSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chownSync, existsSync, mkdirSync, readFileSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
 
 import type { ContextMount, HookContext } from "../_lib/hook_context";
 
@@ -48,11 +48,37 @@ const IMAGE_DEFAULTS: Record<string, string[]> = {
   ],
 };
 
+/** qBittorrent's own folder of the Downloads location, where the managers see it too (they mount all of Downloads at /downloads). */
+const DOWNLOADS = "/downloads/qbittorrent";
+
 /**
- * Where downloads go in qBittorrent's container: its own folder of the Downloads location, which
- * Radarr, Sonarr and Lidarr see at the same path. A download stays in `incomplete` until it's done.
+ * Where downloads go in qBittorrent's container, at a path that reads as the Downloads folder the
+ * owner sees in HexOS. A download stays in `incomplete` until it's done.
  */
-const FOLDERS = ["Session\\DefaultSavePath=/config/Downloads/complete/", "Session\\TempPath=/config/Downloads/incomplete/", "Session\\TempPathEnabled=true"];
+const FOLDERS = [`Session\\DefaultSavePath=${DOWNLOADS}/complete/`, `Session\\TempPath=${DOWNLOADS}/incomplete/`, "Session\\TempPathEnabled=true"];
+
+/** Makes the two download folders up front, so they show in HexOS Files and the managers' links find them. */
+function makeDownloadFolders(ctx: HookContext) {
+  const downloads = ctx.mounts.find((m) => m.containerPath === DOWNLOADS) ?? ctx.mounts.find((m) => m.containerPath === "/config/Downloads");
+  if (!downloads) return;
+  for (const name of ["complete", "incomplete"]) {
+    const path = `${downloads.localPath}/${name}`;
+    if (existsSync(path)) continue;
+    try {
+      mkdirSync(path);
+    } catch (error) {
+      ctx.log(`qBittorrent will make its ${name} folder itself: ${error instanceof Error ? error.message : String(error)}`);
+      continue;
+    }
+    try {
+      chownSync(path, APPS_UID, APPS_UID);
+    } catch (error) {
+      // A folder qBittorrent can't write to is worse than none, which it makes itself
+      rmdirSync(path);
+      ctx.log(`qBittorrent will make its ${name} folder itself: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+}
 
 /** The image's lines that let the home network in. */
 const HOME_NETWORK = IMAGE_DEFAULTS.Preferences.filter((line) => /^WebUI\\(AuthSubnetWhitelist|LocalHostAuth)/.test(line));
@@ -172,6 +198,7 @@ export async function seedWebUi(ctx: HookContext) {
   );
   chownSync(confDir, APPS_UID, APPS_UID);
   chownSync(confPath, APPS_UID, APPS_UID);
+  makeDownloadFolders(ctx);
   ctx.log("qBittorrent's WebUI sign-in is set");
   await ctx.emitCheckpoint("signIn");
 }

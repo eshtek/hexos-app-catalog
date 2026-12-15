@@ -82,6 +82,8 @@ interface Options {
   noDownloadsMount?: boolean;
   /** A box from before ctx.restartApp. */
   noRestart?: boolean;
+  /** A qBittorrent that lets the home network in and saves to this folder, its own of Downloads (1.5.0 on). */
+  qbittorrentSavesTo?: string;
 }
 
 class Skipped extends Error {}
@@ -115,7 +117,8 @@ function fakes(clientId: ClientId, options: Options = {}) {
   if (options.downloads) {
     for (const id of clients) {
       dir("Downloads", id);
-      for (const folder of [CLIENT_FOLDERS[id], id === "deluge" ? "/downloads/deluge/incomplete" : undefined]) {
+      const made = id === "qbittorrent" ? options.qbittorrentSavesTo?.replace(/\/+$/, "") : CLIENT_FOLDERS[id];
+      for (const folder of [made?.startsWith("/downloads/") ? made : undefined, id === "deluge" ? "/downloads/deluge/incomplete" : undefined]) {
         if (folder) dir("Downloads", folder.slice("/downloads/".length));
       }
     }
@@ -253,6 +256,10 @@ function fakes(clientId: ClientId, options: Options = {}) {
 
   const client = (id: ClientId, url: URL, init: RequestInit | undefined, body: unknown) => {
     if (id === "qbittorrent") {
+      if (options.qbittorrentSavesTo) {
+        if (url.pathname === "/api/v2/app/version") return new Response("v5.3.0");
+        if (url.pathname === "/api/v2/app/preferences") return Response.json({ save_path: options.qbittorrentSavesTo, temp_path_enabled: true });
+      }
       // Not the home network, so it asks for a sign-in
       if (url.pathname === "/api/v2/app/version") return new Response("Forbidden", { status: 403 });
       if (url.pathname === "/api/v2/auth/login") {
@@ -311,7 +318,7 @@ function fakes(clientId: ClientId, options: Options = {}) {
     getInstalledAppUrl: async (app: string) => (clients.includes(app as ClientId) ? `http://${BOX}:${PORTS[app as ClientId]}` : null),
     getInstalledAppMounts: async (app: string) => [
       { containerPath: "/config", hostPath: `/mnt/pool/apps/${app}/config`, localPath: join(root, app, "config") },
-      ...(options.downloads && app !== "qbittorrent"
+      ...(options.downloads && (app !== "qbittorrent" || options.qbittorrentSavesTo)
         ? [{ containerPath: `/downloads/${app}`, hostPath: `/mnt/pool/Downloads/${app}`, localPath: join(downloads, app) }]
         : []),
     ],
@@ -593,6 +600,31 @@ test("a manager without the Downloads location, as Prowlarr is, is never asked o
 
 test("qBittorrent, whose folder Radarr mounts itself, is never asked about or restarted for", async () => {
   const { ctx, entries, restarts, listings } = fakes("qbittorrent", { downloads: "hidden" });
+  await qbittorrent(ctx);
+  expect(listings).toEqual([]);
+  expect(restarts).toEqual([]);
+  expect(entries()).toHaveLength(1);
+});
+
+// From 1.5.0 a new qBittorrent saves to /downloads/qbittorrent, which Radarr sees only through its
+// mount of all of Downloads, so its link looks the way the other clients' do.
+test("qBittorrent saving to its folder of Downloads: a folder Radarr can't see gets one restart, then the client is added", async () => {
+  const { ctx, entries, restarts, listings } = fakes("qbittorrent", { downloads: "after restart", qbittorrentSavesTo: "/downloads/qbittorrent/complete/" });
+  await qbittorrent(ctx);
+  expect(restarts).toEqual([1]);
+  expect(listings).toEqual(["/downloads/qbittorrent/", "/downloads/qbittorrent/"]);
+  expect(entries()).toHaveLength(1);
+});
+
+test("qBittorrent saving to its folder of Downloads: a folder Radarr sees gets no restart", async () => {
+  const { ctx, entries, restarts } = fakes("qbittorrent", { downloads: "visible", qbittorrentSavesTo: "/downloads/qbittorrent/complete/" });
+  await qbittorrent(ctx);
+  expect(restarts).toEqual([]);
+  expect(entries()).toHaveLength(1);
+});
+
+test("qBittorrent still saving to /config/Downloads is never asked about or restarted for", async () => {
+  const { ctx, entries, restarts, listings } = fakes("qbittorrent", { downloads: "hidden", qbittorrentSavesTo: "/config/Downloads/complete/" });
   await qbittorrent(ctx);
   expect(listings).toEqual([]);
   expect(restarts).toEqual([]);
