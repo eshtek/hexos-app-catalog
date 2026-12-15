@@ -589,7 +589,8 @@ export const qbittorrent = (ctx: HookContext) =>
     let folder: string | undefined;
     let username: string | undefined;
     // A download in progress kept apart from the finished ones, when qBittorrent lets HexOS in to say so
-    if (await qbittorrentOpen(url)) {
+    const open = await qbittorrentOpen(url);
+    if (open) {
       const preferences = await fetch(`${url}/api/v2/app/preferences`, { headers: qbittorrentHeaders(url), signal: AbortSignal.timeout(15_000) })
         .then((response) =>
           response.ok ? (response.json() as Promise<{ save_path?: string; temp_path_enabled?: boolean; web_ui_username?: string }>) : undefined,
@@ -614,9 +615,13 @@ export const qbittorrent = (ctx: HookContext) =>
     const saved = readJson<{ username: string; password: string }>(`${configDir}/hexos/webui.json`);
     // Where its home network gets in, qBittorrent and the manager's test take any sign-in, so one is checked against qBittorrent's own.
     // Read each time, since qBittorrent writes a changed password to its settings file a few seconds later.
+    let unvouched = false;
     const takes = async (signIn: { username: string; password: string }) => {
       const account = qbittorrentAccount(configDir, username);
-      return account ? qbittorrentKeeps(account, signIn) : qbittorrentSignsIn(url, signIn);
+      if (account) return qbittorrentKeeps(account, signIn);
+      if (open && !unvouched) ctx.log("HexOS couldn't read qBittorrent's password hash, so its home network may take a sign-in that isn't its own");
+      unvouched = true;
+      return qbittorrentSignsIn(url, signIn);
     };
     let answer: Promise<{ username: string; password: string } | undefined> | undefined;
     const askOwner = () =>
