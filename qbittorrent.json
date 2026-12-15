@@ -1,8 +1,8 @@
 {
   "version": 6,
   "script": {
-    "version": "1.4.0",
-    "changeLog": "A new sign-in reaches every copy of Radarr, Sonarr and Lidarr"
+    "version": "1.5.0",
+    "changeLog": "New installs save downloads to /downloads/qbittorrent, the qbittorrent folder of your Downloads location"
   },
   "sign_in": {
     "username": true,
@@ -61,7 +61,8 @@
     "storage": {
       "config": "$HOST_PATH($LOCATION(ApplicationsPerformance)/qbittorrent/config)",
       "additional_storage": [
-        "$MOUNTED_HOST_PATH($LOCATION(Downloads)/qbittorrent, /config/Downloads)"
+        "$MOUNTED_HOST_PATH($LOCATION(Downloads)/qbittorrent, /config/Downloads)",
+        "$MOUNTED_HOST_PATH($LOCATION(Downloads)/qbittorrent, /downloads/qbittorrent)"
       ]
     }
   },
@@ -69,7 +70,7 @@
     {
       "id": "seed-webui",
       "title": "Set qBittorrent's sign-in",
-      "description": "Sets the sign-in you chose before qBittorrent's first start, and lets your home network in without it",
+      "description": "Sets the sign-in you chose before qBittorrent's first start, saves downloads to your Downloads folder, and lets your home network in without it",
       "events": [
         "onBeforeInstall"
       ],

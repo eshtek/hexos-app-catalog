@@ -13,7 +13,7 @@ import type { ContextMount, HookContext, HookInputDeclaration } from "../_lib/ho
  * out, which gets the sign-in HexOS has just checked.
  *
  * Sportarr sees the whole Downloads location at /downloads and qBittorrent's folder at
- * /config/Downloads, the paths each client keeps its downloads at in its own container. So a
+ * /config/Downloads too (where a qBittorrent from before 1.5.0 saves), the paths each client keeps its downloads at in its own container. So a
  * finished download is where Sportarr looks, with no remote path mapping. A client installed after
  * Sportarr started is a dataset TrueNAS mounts after Sportarr's bind mount of Downloads was made,
  * which passes no later mount on (rprivate), so Sportarr sees an empty folder there until it
@@ -436,6 +436,7 @@ function stopRefused(ctx: HookContext, message: string): never {
 
 export const qbittorrent = (ctx: HookContext) =>
   link(ctx, "qbittorrent", "qBittorrent", async ({ url, mounts }) => {
+    let folder: string | undefined;
     // A download in progress kept apart from the finished ones, when qBittorrent lets HexOS in to say so
     if (await qbittorrentOpen(url)) {
       const preferences = await fetch(`${url}/api/v2/app/preferences`, { headers: qbittorrentHeaders(url), signal: AbortSignal.timeout(15_000) })
@@ -452,10 +453,13 @@ export const qbittorrent = (ctx: HookContext) =>
           .then((response) => response.body?.cancel())
           .catch((error) => ctx.log(`qBittorrent's folder for downloads in progress wasn't set: ${error}`));
       }
+      // Seen through the manager's mount of all of Downloads, which a restart may be needed to fill
+      if (preferences?.save_path?.startsWith("/downloads/")) folder = preferences.save_path;
     }
     const saved = readJson<{ username: string; password: string }>(`${configMount(mounts, "qbittorrent")?.localPath}/hexos/webui.json`);
     return {
       name: "qBittorrent",
+      folder,
       // qBittorrent's own default before 4.6.1, and HexOS's
       shared: [
         { username: "admin", password: "adminadmin" },
