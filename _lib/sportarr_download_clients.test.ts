@@ -3,6 +3,7 @@ import { pbkdf2Sync, randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { qbittorrent531Conf, qbittorrentHash } from "./qbittorrent_conf_fixture";
 import type { HookContext } from "./hook_context";
 import { deluge, nzbget, qbittorrent, sabnzbd } from "../sportarr/connect_download_client";
 
@@ -573,5 +574,28 @@ test("qBittorrent on the home network: a new link the owner gives no sign-in for
   Object.assign(ctx, { signIn: SIGN_IN });
   await expect(qbittorrent(ctx)).rejects.toThrow("HexOS needs qBittorrent's sign-in to add it to Sportarr");
   expect(entries()).toEqual([]);
+  expect(questions).toHaveLength(1);
+});
+
+// qBittorrent 5.3.1 rewrites seed-webui's settings at first start, moving the hash to a [WebUI] section
+const qbittorrentConf = () => join(dir("qbittorrent", "config", "qBittorrent"), "qBittorrent.conf");
+
+test("qBittorrent 5.3.1 on the home network: the hash in its [WebUI] section is read, so the run's sign-in isn't stored and the owner is asked", async () => {
+  const { ctx, entries, questions } = fakes("qbittorrent", { takes: QBT_OWN, unsaved: true, homeNetwork: true, answers: QBT_OWN });
+  writeFileSync(qbittorrentConf(), qbittorrent531Conf(QBT_OWN));
+  Object.assign(ctx, { signIn: SIGN_IN });
+  await qbittorrent(ctx);
+  expect(entries()).toHaveLength(1);
+  expect(entries()[0]).toMatchObject(QBT_OWN);
+  expect(questions).toHaveLength(1);
+});
+
+test("qBittorrent 5.3.1: an old [Preferences] hash left beside its [WebUI] section is ignored, as qBittorrent ignores it", async () => {
+  const { ctx, entries, questions } = fakes("qbittorrent", { takes: QBT_OWN, unsaved: true, homeNetwork: true, answers: QBT_OWN });
+  const stale = `[Preferences]\nWebUI\\Password_PBKDF2=${qbittorrentHash(SIGN_IN.password)}\nWebUI\\Username=${SIGN_IN.username}\n`;
+  writeFileSync(qbittorrentConf(), qbittorrent531Conf(QBT_OWN).replace("[Preferences]\n", stale));
+  Object.assign(ctx, { signIn: SIGN_IN });
+  await qbittorrent(ctx);
+  expect(entries()[0]).toMatchObject(QBT_OWN);
   expect(questions).toHaveLength(1);
 });

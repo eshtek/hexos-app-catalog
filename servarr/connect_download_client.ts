@@ -543,10 +543,31 @@ interface QbittorrentAccount {
   hash: Buffer;
 }
 
+/** A key's value in one section of an INI file, or undefined when that section doesn't set it. */
+function iniValue(conf: string, section: string, key: string): string | undefined {
+  let current: string | undefined;
+  for (const raw of conf.split("\n")) {
+    const line = raw.trim();
+    const header = line.match(/^\[(.*)\]$/);
+    if (header) current = header[1];
+    else if (current === section && line.startsWith(`${key}=`)) return line.slice(key.length + 1);
+  }
+  return undefined;
+}
+
+/**
+ * qBittorrent 5.x moves its WebUI settings at first start from `[Preferences]` `WebUI\Key=` to bare
+ * keys in `[WebUI]`, and then reads only those, so a `[WebUI]` section decides.
+ */
+function qbittorrentPasswordHash(conf: string): string | undefined {
+  if (/^\s*\[WebUI\]\s*$/m.test(conf)) return iniValue(conf, "WebUI", "Password_PBKDF2");
+  return iniValue(conf, "Preferences", "WebUI\\Password_PBKDF2");
+}
+
 function qbittorrentAccount(configDir: string | undefined, username: string | undefined): QbittorrentAccount | undefined {
   if (!configDir || !username) return undefined;
   const conf = readText(`${configDir}/qBittorrent/qBittorrent.conf`);
-  const stored = conf?.match(/^WebUI\\Password_PBKDF2="?@ByteArray\(([A-Za-z0-9+/=]+):([A-Za-z0-9+/=]+)\)"?\s*$/m);
+  const stored = conf && qbittorrentPasswordHash(conf)?.match(/^"?@ByteArray\(([A-Za-z0-9+/=]+):([A-Za-z0-9+/=]+)\)"?$/);
   if (!stored) return undefined;
   return { username, salt: Buffer.from(stored[1], "base64"), hash: Buffer.from(stored[2], "base64") };
 }

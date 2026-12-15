@@ -96,26 +96,55 @@ function savedSignIn(path: string): { username: string; password: string } | und
   }
 }
 
-const escapeKey = (key: string) => key.replaceAll("\\", "\\\\");
-
-/** Adds the lines whose keys the file doesn't set yet, under the section's header. */
-function fillSection(conf: string, section: string, lines: string[]): string {
-  const missing = lines.filter((line) => !new RegExp(`^${escapeKey(line.split("=")[0])}=`, "m").test(conf));
-  if (missing.length === 0) return conf;
-  const header = new RegExp(`^\\[${section}\\]\\r?\\n`, "m");
-  if (!header.test(conf)) return `${conf.replace(/\n*$/, "\n")}\n[${section}]\n${missing.join("\n")}\n`;
-  return conf.replace(header, (match) => `${match}${missing.join("\n")}\n`);
+/** Where a section's lines start and end, or undefined when the file has no such section. */
+function sectionBody(lines: string[], section: string): { start: number; end: number } | undefined {
+  const header = lines.findIndex((line) => line.trim() === `[${section}]`);
+  if (header < 0) return undefined;
+  let end = header + 1;
+  while (end < lines.length && !/^\s*\[.*\]\s*$/.test(lines[end])) end++;
+  return { start: header + 1, end };
 }
 
-/** Sets each line's key to its value, in place where the file has it, else under the section. */
-function setSection(conf: string, section: string, lines: string[]): string {
-  let next = conf;
-  for (const line of lines) {
-    const key = line.split("=")[0];
-    const existing = new RegExp(`^${escapeKey(key)}=.*$`, "m");
-    next = existing.test(next) ? next.replace(existing, () => line) : fillSection(next, section, [line]);
+const keyOf = (line: string) => line.slice(0, line.indexOf("="));
+
+function findKey(lines: string[], body: { start: number; end: number }, key: string): number {
+  for (let i = body.start; i < body.end; i++) if (lines[i].trimStart().startsWith(`${key}=`)) return i;
+  return -1;
+}
+
+function hasKey(conf: string, section: string, key: string): boolean {
+  const lines = conf.split("\n");
+  const body = sectionBody(lines, section);
+  return body !== undefined && findKey(lines, body, key) >= 0;
+}
+
+/** Puts each line in the section: in place of its key when `replace`, else only when the section doesn't set the key yet. */
+function putInSection(conf: string, section: string, entries: string[], replace: boolean): string {
+  const lines = conf.split("\n");
+  let body = sectionBody(lines, section);
+  if (!body) {
+    while (lines.length > 0 && lines[lines.length - 1].trim() === "") lines.pop();
+    lines.push("", `[${section}]`);
+    body = { start: lines.length, end: lines.length };
   }
-  return next;
+  const missing: string[] = [];
+  for (const entry of entries) {
+    const at = findKey(lines, body, keyOf(entry));
+    if (at < 0) missing.push(entry);
+    else if (replace) lines[at] = entry;
+  }
+  lines.splice(body.start, 0, ...missing);
+  if (lines[lines.length - 1] !== "") lines.push("");
+  return lines.join("\n");
+}
+
+/**
+ * Where qBittorrent reads its WebUI settings: 5.x moves them at first start from `[Preferences]`
+ * `WebUI\Key=` to bare keys in `[WebUI]`, and then ignores the old ones.
+ */
+function webUiSection(conf: string): { section: string; lines: (lines: string[]) => string[] } {
+  if (/^\s*\[WebUI\]\s*$/m.test(conf)) return { section: "WebUI", lines: (lines) => lines.map((line) => line.replace(/^WebUI\\/, "")) };
+  return { section: "Preferences", lines: (lines) => lines };
 }
 
 /** The sign-in as qBittorrent stores it: PBKDF2-SHA512, 100,000 rounds, salt and hash in base64. */
@@ -146,10 +175,13 @@ export async function seedWebUi(ctx: HookContext) {
   // Before its install qBittorrent isn't running, so it can't write over the file as it exits
   if (existsSync(confPath)) {
     const conf = readFileSync(confPath, "utf-8");
+    const webUi = webUiSection(conf);
+    // A whitelist switch already in the file is the owner's choice, on or off
+    const homeNetwork = (text: string) => putInSection(text, webUi.section, webUi.lines(HOME_NETWORK), false);
+    const whitelistSet = hasKey(conf, webUi.section, webUi.lines(["WebUI\\AuthSubnetWhitelistEnabled"])[0]);
     if (ctx.signIn) {
-      let next = setSection(conf, "Preferences", signInLines(ctx.signIn));
-      // A whitelist switch already in the file is the owner's choice, on or off
-      if (!/^WebUI\\AuthSubnetWhitelistEnabled=/m.test(next)) next = fillSection(next, "Preferences", HOME_NETWORK);
+      let next = putInSection(conf, webUi.section, webUi.lines(signInLines(ctx.signIn)), true);
+      if (!whitelistSet) next = homeNetwork(next);
       writeFileSync(confPath, next);
       rmSync(credentialsPath, { force: true });
       ctx.log("qBittorrent has the sign-in the owner chose");
@@ -160,7 +192,7 @@ export async function seedWebUi(ctx: HookContext) {
       await ctx.skipCheckpoint("signIn", "qBittorrent keeps the sign-in it had");
       return;
     }
-    const filled = /^WebUI\\AuthSubnetWhitelistEnabled=/m.test(conf) ? conf : fillSection(conf, "Preferences", HOME_NETWORK);
+    const filled = whitelistSet ? conf : homeNetwork(conf);
     if (filled === conf) {
       await ctx.skipCheckpoint("signIn", "qBittorrent already has its sign-in");
       return;

@@ -3,6 +3,7 @@ import { pbkdf2Sync, randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { qbittorrent531Conf, qbittorrentHash } from "./qbittorrent_conf_fixture";
 import type { HookContext } from "./hook_context";
 import { deluge, nzbget, qbittorrent, sabnzbd } from "../servarr/connect_download_client";
 
@@ -860,4 +861,48 @@ test("qBittorrent on the home network: a kept qBittorrent the owner gave no acco
   await qbittorrent(ctx);
   expect(entries()[0].values).toMatchObject(QBT_OWN);
   expect(questions).toHaveLength(1);
+});
+
+// qBittorrent 5.3.1 rewrites seed-webui's settings at first start, moving the hash to a [WebUI] section
+const qbittorrentConf = () => join(dir("qbittorrent", "config", "qBittorrent"), "qBittorrent.conf");
+
+test("qBittorrent 5.3.1 on the home network: the hash in its [WebUI] section is read, so the run's sign-in isn't stored and the owner is asked", async () => {
+  const { ctx, entries, questions } = fakes("qbittorrent", { qbittorrentOwn: QBT_OWN, answers: QBT_OWN });
+  writeFileSync(qbittorrentConf(), qbittorrent531Conf(QBT_OWN));
+  Object.assign(ctx, { signIn: RADARRS_OWN });
+  await qbittorrent(ctx);
+  expect(entries()).toHaveLength(1);
+  expect(entries()[0].values).toMatchObject(QBT_OWN);
+  expect(questions).toHaveLength(1);
+});
+
+test("qBittorrent 5.3.1 on the home network: a run's sign-in that is qBittorrent's is stored without a question", async () => {
+  const { ctx, entries, questions } = fakes("qbittorrent", { qbittorrentOwn: QBT_OWN });
+  writeFileSync(qbittorrentConf(), qbittorrent531Conf(QBT_OWN));
+  Object.assign(ctx, { signIn: QBT_OWN });
+  await qbittorrent(ctx);
+  expect(entries()[0].values).toMatchObject(QBT_OWN);
+  expect(questions).toHaveLength(0);
+});
+
+test("qBittorrent 5.3.1: an old [Preferences] hash left beside its [WebUI] section is ignored, as qBittorrent ignores it", async () => {
+  const old = { username: QBT_OWN.username, password: "old-password" };
+  const { ctx, entries } = fakes("qbittorrent", { qbittorrentOwn: QBT_OWN, owner: "skip" });
+  const stale = `[Preferences]\nWebUI\\Password_PBKDF2=${qbittorrentHash(old.password)}\nWebUI\\Username=${old.username}\n`;
+  writeFileSync(qbittorrentConf(), qbittorrent531Conf(QBT_OWN).replace("[Preferences]\n", stale));
+  Object.assign(ctx, { signIn: old });
+  await expect(qbittorrent(ctx)).rejects.toThrow("HexOS needs qBittorrent's sign-in");
+  expect(entries()).toEqual([]);
+});
+
+test("qBittorrent: a bare Password_PBKDF2 outside a [WebUI] section isn't read as the WebUI's hash", async () => {
+  const { ctx, entries, questions } = fakes("qbittorrent", { qbittorrentOwn: QBT_OWN });
+  writeFileSync(
+    qbittorrentConf(),
+    `[Network]\nPassword_PBKDF2=${qbittorrentHash("another-password")}\n\n[Preferences]\nWebUI\\Password_PBKDF2=${qbittorrentHash(QBT_OWN.password)}\nWebUI\\Username=${QBT_OWN.username}\n`,
+  );
+  Object.assign(ctx, { signIn: QBT_OWN });
+  await qbittorrent(ctx);
+  expect(entries()[0].values).toMatchObject(QBT_OWN);
+  expect(questions).toHaveLength(0);
 });
