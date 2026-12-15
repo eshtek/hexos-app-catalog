@@ -70,7 +70,7 @@ interface ClientPlan {
    * The client's sign-in, by Sportarr's field name: `known`, one HexOS just signed in to the client
    * with (undefined when it knows none), and `ask` as a last resort, checked the same way.
    */
-  signIn: { known: () => Promise<Fields | undefined>; ask: () => Promise<Fields | undefined> };
+  signIn: { known: () => Promise<Fields | undefined>; ask: () => Promise<Fields | undefined>; mustVouch?: () => boolean };
   /** For a client that locks out an address after failed sign-ins, what the link says when it has locked Sportarr out. */
   lockout?: string;
   /** Sign-ins many of these clients have, which say nothing about whose an entry is: the client's own default and HexOS's. */
@@ -237,6 +237,10 @@ async function link(ctx: HookContext, appId: ClientId, name: string, prepare: (c
 
   // A sign-in HexOS just signed in to the client with goes first. Without one, Sportarr keeps what it
   // has, and the owner is asked only when that fails too.
+  // Where Sportarr's test proves nothing, a new entry needs a sign-in HexOS checked
+  if (known === undefined && !existing && plan.signIn.mustVouch?.()) {
+    ctx.fail(`HexOS needs ${name}'s sign-in to add it to ${MANAGER}. Run this again to give it.`);
+  }
   let signIn: Fields = known ?? {};
   let verified = known !== undefined;
   let refused = await attempt(signIn);
@@ -533,7 +537,8 @@ export const qbittorrent = (ctx: HookContext) =>
               },
             );
             if (own === "refused") stopRefused(ctx, `qBittorrent refused the account you gave, so ${MANAGER} wasn't connected to it.`);
-            return own ? { username: own.username, password: own.password } : undefined;
+            if (own) return { username: own.username, password: own.password };
+            return qbittorrentAccount(configDir, username) ? askOwner() : undefined;
           }
           for (const candidate of [ctx.signIn, saved]) {
             if (candidate && (await takes(candidate))) {
@@ -544,6 +549,7 @@ export const qbittorrent = (ctx: HookContext) =>
           return qbittorrentAccount(configDir, username) ? askOwner() : undefined;
         },
         ask: askOwner,
+        mustVouch: () => qbittorrentAccount(configDir, username) !== undefined,
       },
     };
   });

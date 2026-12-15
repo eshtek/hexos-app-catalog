@@ -845,3 +845,19 @@ test("qBittorrent on the home network with no password hash in its settings file
   expect(entries()[0].values).toMatchObject(SIGN_IN);
   expect(questions).toHaveLength(0);
 });
+
+test("qBittorrent on the home network: a new link the owner gives no sign-in for fails, rather than add one only the home network lets in", async () => {
+  const { ctx, entries, questions } = fakes("qbittorrent", { qbittorrentOwn: QBT_OWN, owner: "skip" });
+  Object.assign(ctx, { signIn: RADARRS_OWN });
+  await expect(qbittorrent(ctx)).rejects.toThrow("HexOS needs qBittorrent's sign-in to add it to Radarr");
+  expect(entries()).toEqual([]);
+  expect(questions).toHaveLength(1);
+});
+
+test("qBittorrent on the home network: a kept qBittorrent the owner gave no account for asks for qBittorrent's, and never tries the run's", async () => {
+  const { ctx, entries, questions } = fakes("qbittorrent", { qbittorrentOwn: QBT_OWN, answers: QBT_OWN });
+  keptClient(ctx, "qbittorrent", {});
+  await qbittorrent(ctx);
+  expect(entries()[0].values).toMatchObject(QBT_OWN);
+  expect(questions).toHaveLength(1);
+});

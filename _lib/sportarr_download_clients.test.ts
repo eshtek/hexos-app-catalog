@@ -567,3 +567,11 @@ test("qBittorrent on the home network: a wrong password from the owner fails the
   await expect(qbittorrent(ctx)).rejects.toThrow("didn't accept");
   expect(entries()).toEqual([]);
 });
+
+test("qBittorrent on the home network: a new link the owner gives no sign-in for fails, rather than add one only the home network lets in", async () => {
+  const { ctx, entries, questions } = fakes("qbittorrent", { takes: QBT_OWN, unsaved: true, homeNetwork: true, owner: "skip" });
+  Object.assign(ctx, { signIn: SIGN_IN });
+  await expect(qbittorrent(ctx)).rejects.toThrow("HexOS needs qBittorrent's sign-in to add it to Sportarr");
+  expect(entries()).toEqual([]);
+  expect(questions).toHaveLength(1);
+});
