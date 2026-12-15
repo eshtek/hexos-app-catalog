@@ -3,6 +3,7 @@ import * as fs from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ContextMount, HookContext } from "./hook_context";
+import { qbittorrent531Conf } from "./qbittorrent_conf_fixture";
 
 // seed-webui, before qBittorrent's first start. A new qBittorrent saves to /downloads/qbittorrent,
 // a path that reads as the owner's Downloads folder, and its two folders are there from the start.
@@ -109,4 +110,43 @@ test("a download folder HexOS can't hand to the apps user is taken back out, so 
   await seedWebUi(run.ctx);
   expect(real.readdirSync(run.downloads)).toEqual([]);
   expect(run.settings()).toContain("Session\\DefaultSavePath=/downloads/qbittorrent/complete/");
+});
+
+// qBittorrent 5.3.1 moves its WebUI settings to a [WebUI] section at first start and then ignores the old keys
+const webUi = (settings: string) => settings.slice(settings.indexOf("[WebUI]"));
+const preferences = (settings: string) => settings.slice(settings.indexOf("[Preferences]"), settings.indexOf("[WebUI]"));
+
+test("a reinstall over qBittorrent 5.3.1's settings puts the chosen sign-in in its [WebUI] section, and keeps the whitelist switch", async () => {
+  const run = fakes({ settings: qbittorrent531Conf({ username: "before", password: "old-password" }, false) });
+  await seedWebUi(run.ctx);
+  const settings = run.settings();
+  expect(webUi(settings)).toContain("Username=owner\n");
+  expect(webUi(settings)).not.toContain("Username=before");
+  expect(webUi(settings).match(/^Password_PBKDF2=/gm)).toHaveLength(1);
+  expect(webUi(settings)).toContain("AuthSubnetWhitelistEnabled=false");
+  expect(preferences(settings)).not.toContain("WebUI\\");
+});
+
+test("qBittorrent 5.3.1's settings with HexOS's sign-in and no whitelist switch get the home network in their [WebUI] section", async () => {
+  const conf = qbittorrent531Conf({ username: "admin", password: "admin" }).replace(/^AuthSubnetWhitelist.*\n/gm, "").replace(/^LocalHostAuth.*\n/m, "");
+  const run = fakes({ settings: conf });
+  Object.assign(run.ctx, { signIn: undefined });
+  real.mkdirSync(join(root, "config", "hexos"));
+  real.writeFileSync(join(root, "config", "hexos", "webui.json"), JSON.stringify({ username: "admin", password: "admin" }));
+  await seedWebUi(run.ctx);
+  const settings = run.settings();
+  expect(webUi(settings)).toContain("AuthSubnetWhitelistEnabled=true");
+  expect(webUi(settings)).toContain("LocalHostAuth=false");
+  expect(preferences(settings)).not.toContain("WebUI\\");
+});
+
+test("a reinstall over settings from before qBittorrent 5 puts the chosen sign-in under [Preferences] as WebUI keys", async () => {
+  const run = fakes({ settings: "[Preferences]\nWebUI\\AuthSubnetWhitelistEnabled=false\nWebUI\\Username=before\n" });
+  await seedWebUi(run.ctx);
+  const settings = run.settings();
+  expect(settings).toContain("WebUI\\Username=owner\n");
+  expect(settings).not.toContain("Username=before");
+  expect(settings).toMatch(/^WebUI\\Password_PBKDF2="@ByteArray\(/m);
+  expect(settings).toContain("WebUI\\AuthSubnetWhitelistEnabled=false");
+  expect(settings).not.toContain("[WebUI]");
 });
