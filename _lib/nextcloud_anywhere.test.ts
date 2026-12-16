@@ -178,7 +178,10 @@ test("a Nextcloud whose trusted domains can't be read is left alone", () => {
 
 test("the address step is a hook of its own, so a server from before the trigger keeps Nextcloud's other steps", () => {
   const hooks = nextcloud.hooks as Array<{ id: string; rerunsOn?: string[]; rerun?: string; entrypoint: string }>;
-  const following = hooks.filter((hook) => hook.rerunsOn?.includes("remote-address"));
-  expect(following.map((hook) => hook.id)).toEqual(["anywhere-address"]);
-  expect(following[0]).toMatchObject({ rerun: "converge", entrypoint: "anywhere" });
+  // connect-authentik also reruns on a remote-address change now, to keep Authentik's own
+  // redirect URI matched to Nextcloud's Anywhere address - find this one by id instead of
+  // assuming it's the only hook keyed to that trigger.
+  const addressHook = hooks.find((hook) => hook.id === "anywhere-address");
+  expect(addressHook).toMatchObject({ rerun: "converge", entrypoint: "anywhere" });
+  expect(addressHook?.rerunsOn).toContain("remote-address");
 });
