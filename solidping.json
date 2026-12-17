@@ -1,0 +1,96 @@
+{
+  "version": 4,
+  "custom": true,
+  "metadata": {
+    "name": "SolidPing",
+    "description": "Watch your websites, servers and services, get alerted when one goes down, and publish status pages.",
+    "icon": "solidping/icon.svg",
+    "version": "0.70.0",
+    "categories": ["dev-tools"],
+    "keywords": ["monitoring", "uptime", "status page", "alerting", "ping", "http", "ssl", "uptime kuma"],
+    "homepage": "https://www.solidping.io",
+    "sources": ["https://github.com/fclairamb/solidping"],
+    "screenshots": ["solidping/screenshot-1.png", "solidping/screenshot-2.png", "solidping/screenshot-3.png"]
+  },
+  "script": {
+    "version": "1.0.0",
+    "changeLog": "Install SolidPing 0.70.0 with its SQLite database and the admin account chosen at install."
+  },
+  "requirements": {
+    "locations": ["ApplicationsPerformance"],
+    "specifications": ["1CORE", "1GB", "512MBRAM"],
+    "permissions": ["READ_WRITE_LOCATIONS"],
+    "ports": [31150]
+  },
+  "installation_questions": [
+    {
+      "question": "Admin email",
+      "description": "The email you sign in to SolidPing with. Alerts can be sent to it once email is set up.",
+      "placeholder": "you@example.com",
+      "type": "text",
+      "key": "admin_email",
+      "installonly": true
+    },
+    {
+      "question": "Admin password",
+      "description": "The password of your first sign-in. SolidPing asks you to choose a new one right after it.",
+      "type": "password",
+      "key": "admin_password",
+      "installonly": true
+    }
+  ],
+  "ensure_directories_exists": [
+    { "path": "$LOCATION(ApplicationsPerformance)" },
+    {
+      "path": "$LOCATION(ApplicationsPerformance)/solidping/data",
+      "owner": { "user": "apps" },
+      "snapshot": { "id": "data" }
+    }
+  ],
+  "app_values": {
+    "image": {
+      "repository": "ghcr.io/fclairamb/solidping",
+      "tag": "0.70.0@sha256:44e2ade8aed80f64092abfe39185c1ed1b0e5cc6e14b91be2086b97fa81a01e5",
+      "pull_policy": "missing"
+    },
+    "restart_policy": "unless-stopped",
+    "run_as_custom_user": true,
+    "run_as": { "user": 568, "group": 568 },
+    "envs": [
+      { "name": "SP_ADMIN_EMAIL", "value": "$QUESTION(admin_email)" },
+      { "name": "SP_ADMIN_PASSWORD", "value": "$QUESTION(admin_password)" },
+      { "name": "SP_ENCRYPTION_MASTER_KEY_FILE", "value": "/data/encryption.key" },
+      { "name": "SP_ENCRYPTION_GENERATE_KEY", "value": "true" }
+    ],
+    "ports": [
+      {
+        "bind_mode": "published",
+        "port_number": "$PORT(31150)",
+        "container_port": 4000,
+        "protocol": "tcp",
+        "host_ips": []
+      }
+    ],
+    "portals": [
+      {
+        "name": "Web UI",
+        "scheme": "http",
+        "use_node_ip": true,
+        "host": "",
+        "port": "$PORT(31150)",
+        "path": "/"
+      }
+    ],
+    "storage": [
+      {
+        "type": "host_path",
+        "mount_path": "/data",
+        "host_path_config": { "path": "$LOCATION(ApplicationsPerformance)/solidping/data" }
+      }
+    ],
+    "resources": {
+      "enable_resource_limits": true,
+      "limits": { "cpus": "$CPUS(50%, 2)", "memory": "$MEMORY(5%, 1024)" }
+    }
+  }
+}
