@@ -1,5 +1,6 @@
 {
   "version": 6,
+  "description": "Minecraft dedicated server for Java platform hosts a world for multiplayer game. Players can join the server using the Java client on Desktops. Includes support for custom server software and mods, world imports and exports, player management, and more!",
   "script": {
     "version": "1.0.2",
     "changeLog": "New servers show the HexOS logo beside their name in Minecraft's server list"

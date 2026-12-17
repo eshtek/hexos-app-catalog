@@ -1,0 +1,210 @@
+{
+  "version": 6,
+  "custom": true,
+  "metadata": {
+    "name": "RuneScape: Dragonwilds",
+    "description": "A co-op survival crafting game on the lost continent of Ashenfall, in the world of RuneScape. Gather, build, level your skills and hunt dragons with up to 6 players. You need your Player ID, which the game shows in its Settings menu. The first start downloads the game, which takes a while.",
+    "icon": "runescape-dragonwilds/icon.png",
+    "version": "1.0.3",
+    "categories": [
+      "games"
+    ],
+    "screenshots": [
+      "runescape-dragonwilds/screenshot-1.jpg",
+      "runescape-dragonwilds/screenshot-2.jpg",
+      "runescape-dragonwilds/screenshot-3.jpg",
+      "runescape-dragonwilds/screenshot-4.jpg",
+      "runescape-dragonwilds/screenshot-5.jpg"
+    ],
+    "keywords": [
+      "runescape",
+      "dragonwilds",
+      "jagex",
+      "survival",
+      "crafting",
+      "co-op",
+      "game server",
+      "dedicated server",
+      "multiplayer",
+      "steam"
+    ],
+    "homepage": "https://dragonwilds.runescape.com/",
+    "sources": [
+      "https://github.com/indifferentbroccoli/runescape-dragonwilds-server-docker"
+    ]
+  },
+  "script": {
+    "version": "1.0.0",
+    "changeLog": "Initial curation: a RuneScape: Dragonwilds server that players join on the server's own address"
+  },
+  "requirements": {
+    "locations": [
+      "ApplicationsPerformance"
+    ],
+    "specifications": [
+      "4CORE",
+      "8GBRAM",
+      "15GB"
+    ],
+    "permissions": [
+      "READ_WRITE_LOCATIONS"
+    ],
+    "ports": [
+      7777,
+      8888
+    ],
+    "game_port": 7777,
+    "instances": "many"
+  },
+  "installation_questions": [
+    {
+      "question": "Your Player ID",
+      "description": "In the game, open Settings. Your Player ID is shown there. It makes you the server's owner.",
+      "type": "text",
+      "key": "owner_id",
+      "required": true
+    },
+    {
+      "question": "Server name",
+      "type": "text",
+      "key": "server_name",
+      "required": true,
+      "default": "HexOS Dragonwilds"
+    },
+    {
+      "question": "World password",
+      "description": "Players type it when they join.",
+      "type": "password",
+      "key": "world_password",
+      "required": false,
+      "default": "",
+      "placeholder": "Leave blank for no password"
+    },
+    {
+      "question": "Admin password",
+      "description": "Opens Server Management in the game.",
+      "type": "password",
+      "key": "admin_password",
+      "required": true,
+      "default": "$RANDOM_STRING(16)"
+    }
+  ],
+  "ensure_directories_exists": [
+    {
+      "path": "$LOCATION(ApplicationsPerformance)"
+    },
+    {
+      "path": "$LOCATION(ApplicationsPerformance)/$INSTANCE(runescape-dragonwilds)/data",
+      "owner": {
+        "user": "apps"
+      },
+      "snapshot": {
+        "id": "data"
+      }
+    },
+    {
+      "path": "$LOCATION(ApplicationsPerformance)/$INSTANCE(runescape-dragonwilds)/server",
+      "owner": {
+        "user": "apps"
+      }
+    }
+  ],
+  "app_values": {
+    "image": {
+      "repository": "indifferentbroccoli/runescape-dragonwilds-server-docker",
+      "tag": "v1.0.3@sha256:ecacc3168a3bd7d723e957eab09df14757882ed2113cf1bc3c57bc4e1cdf9252",
+      "pull_policy": "missing"
+    },
+    "restart_policy": "unless-stopped",
+    "envs": [
+      {
+        "name": "OWNER_ID",
+        "value": "$QUESTION(owner_id)"
+      },
+      {
+        "name": "SERVER_NAME",
+        "value": "$QUESTION(server_name)"
+      },
+      {
+        "name": "DEFAULT_WORLD_NAME",
+        "value": "HexOS"
+      },
+      {
+        "name": "ADMIN_PASSWORD",
+        "value": "$QUESTION(admin_password)"
+      },
+      {
+        "name": "WORLD_PASSWORD",
+        "value": "$QUESTION(world_password)"
+      },
+      {
+        "name": "DEFAULT_PORT",
+        "value": "$PORT(7777)"
+      },
+      {
+        "name": "BEACON_PORT",
+        "value": "$PORT(8888)"
+      },
+      {
+        "name": "MAX_PLAYERS",
+        "value": "6"
+      },
+      {
+        "name": "PLATFORM_POLICY",
+        "value": "Crossplay"
+      },
+      {
+        "name": "UPDATE_ON_START",
+        "value": "true"
+      },
+      {
+        "name": "PUID",
+        "value": "568"
+      },
+      {
+        "name": "PGID",
+        "value": "568"
+      }
+    ],
+    "host_network": false,
+    "ports": [
+      {
+        "bind_mode": "published",
+        "port_number": "$PORT(7777)",
+        "container_port": "$PORT(7777)",
+        "protocol": "udp",
+        "host_ips": []
+      },
+      {
+        "bind_mode": "published",
+        "port_number": "$PORT(8888)",
+        "container_port": "$PORT(8888)",
+        "protocol": "udp",
+        "host_ips": []
+      }
+    ],
+    "storage": [
+      {
+        "type": "host_path",
+        "mount_path": "/home/steam/server-files",
+        "host_path_config": {
+          "path": "$LOCATION(ApplicationsPerformance)/$INSTANCE(runescape-dragonwilds)/server"
+        }
+      },
+      {
+        "type": "host_path",
+        "mount_path": "/home/steam/server-files/RSDragonwilds/Saved",
+        "host_path_config": {
+          "path": "$LOCATION(ApplicationsPerformance)/$INSTANCE(runescape-dragonwilds)/data"
+        }
+      }
+    ],
+    "resources": {
+      "enable_resource_limits": true,
+      "limits": {
+        "cpus": "$CPUS(50%, 2)",
+        "memory": "$MEMORY(50%, 8192)"
+      }
+    }
+  }
+}

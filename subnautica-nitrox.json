@@ -1,0 +1,143 @@
+{
+  "version": 6,
+  "custom": true,
+  "metadata": {
+    "name": "Subnautica (Nitrox)",
+    "description": "Start your Subnautica adventure in multiplayer mode together with your friends, powered by the Nitrox mod: An open-source modification for the game Subnautica. The project is maintained by the community with regular support and updates from its contributors.",
+    "icon": "subnautica-nitrox/icon.png",
+    "version": "1.8.1",
+    "categories": [
+      "games"
+    ],
+    "screenshots": [
+      "subnautica-nitrox/screenshot-1.jpg",
+      "subnautica-nitrox/screenshot-2.jpg",
+      "subnautica-nitrox/screenshot-3.jpg",
+      "subnautica-nitrox/screenshot-4.jpg",
+      "subnautica-nitrox/screenshot-5.jpg"
+    ],
+    "keywords": [
+      "subnautica",
+      "nitrox",
+      "multiplayer mod",
+      "survival",
+      "ocean",
+      "co-op",
+      "game server",
+      "dedicated server",
+      "multiplayer",
+      "steam"
+    ],
+    "homepage": "https://nitrox.rux.gg/",
+    "sources": [
+      "https://github.com/Cuteminded/Nitrox-Server-Docker",
+      "https://github.com/SubnauticaNitrox/Nitrox"
+    ]
+  },
+  "script": {
+    "version": "1.1.0",
+    "changeLog": "The server no longer asks the owner's router to open its port to the internet (Nitrox's AutoPortForward), and a new server takes 12 players"
+  },
+  "requirements": {
+    "locations": [
+      "ApplicationsPerformance"
+    ],
+    "specifications": [
+      "2CORE",
+      "4GBRAM",
+      "10GB"
+    ],
+    "permissions": [
+      "READ_WRITE_LOCATIONS"
+    ],
+    "ports": [
+      11000
+    ],
+    "game_port": 11000,
+    "instances": "many"
+  },
+  "ensure_directories_exists": [
+    {
+      "path": "$LOCATION(ApplicationsPerformance)"
+    },
+    {
+      "path": "$LOCATION(ApplicationsPerformance)/$INSTANCE(subnautica-nitrox)/data",
+      "owner": {
+        "user": "apps"
+      },
+      "snapshot": {
+        "id": "data"
+      }
+    },
+    {
+      "path": "$LOCATION(ApplicationsPerformance)/$INSTANCE(subnautica-nitrox)/subnautica",
+      "owner": {
+        "user": "apps"
+      }
+    }
+  ],
+  "app_values": {
+    "image": {
+      "repository": "cuteminded/nitrox-server",
+      "tag": "latest@sha256:c869d6c21ff20f7ab88c4cea3112e050f8317ac94dd106a6c2d71c2fdcb09da3",
+      "pull_policy": "missing"
+    },
+    "restart_policy": "unless-stopped",
+    "entrypoint": [
+      "sh",
+      "-c"
+    ],
+    "command": [
+      "f='/app/config/Nitrox/saves/My World/server.cfg'; if [ -f \"$f\" ]; then sed -i 's/^AutoPortForward=.*/AutoPortForward=False/' \"$f\"; else mkdir -p '/app/config/Nitrox/saves/My World' && printf 'AutoPortForward=False\\nMaxConnections=12\\n' > \"$f\"; fi; exec CMBoot"
+    ],
+    "tty": true,
+    "stdin": true,
+    "envs": [
+      {
+        "name": "NITROX_SAVE",
+        "value": "My World"
+      },
+      {
+        "name": "SUBNAUTICA_INSTALLATION_PATH",
+        "value": "/mnt/subnautica"
+      },
+      {
+        "name": "CONFIG_EDITOR",
+        "value": "false"
+      }
+    ],
+    "host_network": false,
+    "ports": [
+      {
+        "bind_mode": "published",
+        "port_number": "$PORT(11000)",
+        "container_port": 11000,
+        "protocol": "udp",
+        "host_ips": []
+      }
+    ],
+    "storage": [
+      {
+        "type": "host_path",
+        "mount_path": "/app/config/Nitrox",
+        "host_path_config": {
+          "path": "$LOCATION(ApplicationsPerformance)/$INSTANCE(subnautica-nitrox)/data"
+        }
+      },
+      {
+        "type": "host_path",
+        "mount_path": "/mnt/subnautica",
+        "host_path_config": {
+          "path": "$LOCATION(ApplicationsPerformance)/$INSTANCE(subnautica-nitrox)/subnautica"
+        }
+      }
+    ],
+    "resources": {
+      "enable_resource_limits": true,
+      "limits": {
+        "cpus": "$CPUS(50%, 2)",
+        "memory": "$MEMORY(25%, 4096)"
+      }
+    }
+  }
+}

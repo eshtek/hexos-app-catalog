@@ -19,7 +19,8 @@
     "ports": [
       19132
     ],
-    "game_port": 19132
+    "game_port": 19132,
+    "instances": "many"
   },
   "installation_questions": [
     {
@@ -37,7 +38,7 @@
       "path": "$LOCATION(ApplicationsPerformance)"
     },
     {
-      "path": "$LOCATION(ApplicationsPerformance)/minecraft-bedrock/data",
+      "path": "$LOCATION(ApplicationsPerformance)/$INSTANCE(minecraft-bedrock)/data",
       "owner": {
         "user": "apps"
       },
@@ -65,7 +66,7 @@
       }
     },
     "storage": {
-      "data": "$HOST_PATH($LOCATION(ApplicationsPerformance)/minecraft-bedrock/data)"
+      "data": "$HOST_PATH($LOCATION(ApplicationsPerformance)/$INSTANCE(minecraft-bedrock)/data)"
     },
     "resources": {
       "limits": {

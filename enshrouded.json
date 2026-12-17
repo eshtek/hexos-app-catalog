@@ -1,0 +1,167 @@
+{
+  "version": 6,
+  "custom": true,
+  "metadata": {
+    "name": "Enshrouded",
+    "description": "A co-op survival action RPG in a world swallowed by the deadly Shroud. Build bases from voxels, craft, explore and fight with up to 16 players. The first start downloads the game, which takes a while.",
+    "icon": "enshrouded/icon.png",
+    "version": "1.1.0",
+    "categories": [
+      "games"
+    ],
+    "screenshots": [
+      "enshrouded/screenshot-1.jpg",
+      "enshrouded/screenshot-2.jpg",
+      "enshrouded/screenshot-3.jpg",
+      "enshrouded/screenshot-4.jpg",
+      "enshrouded/screenshot-5.jpg"
+    ],
+    "keywords": [
+      "enshrouded",
+      "keen games",
+      "survival",
+      "crafting",
+      "building",
+      "co-op",
+      "game server",
+      "dedicated server",
+      "multiplayer",
+      "steam"
+    ],
+    "homepage": "https://enshrouded.com/",
+    "sources": [
+      "https://github.com/indifferentbroccoli/enshrouded-server-docker"
+    ]
+  },
+  "script": {
+    "version": "1.0.0",
+    "changeLog": "Initial curation: an Enshrouded server that players join on the server's own address"
+  },
+  "requirements": {
+    "locations": [
+      "ApplicationsPerformance"
+    ],
+    "specifications": [
+      "4CORE",
+      "8GBRAM",
+      "40GB"
+    ],
+    "permissions": [
+      "READ_WRITE_LOCATIONS"
+    ],
+    "ports": [
+      15637
+    ],
+    "game_port": 15637,
+    "instances": "many"
+  },
+  "installation_questions": [
+    {
+      "question": "Server name",
+      "type": "text",
+      "key": "server_name",
+      "required": true,
+      "default": "HexOS Enshrouded"
+    },
+    {
+      "question": "Password",
+      "description": "Players type it when they join.",
+      "type": "password",
+      "key": "server_password",
+      "required": false,
+      "default": "",
+      "placeholder": "Leave blank for no password"
+    }
+  ],
+  "ensure_directories_exists": [
+    {
+      "path": "$LOCATION(ApplicationsPerformance)"
+    },
+    {
+      "path": "$LOCATION(ApplicationsPerformance)/$INSTANCE(enshrouded)/data",
+      "owner": {
+        "user": "apps"
+      },
+      "snapshot": {
+        "id": "data"
+      }
+    },
+    {
+      "path": "$LOCATION(ApplicationsPerformance)/$INSTANCE(enshrouded)/server",
+      "owner": {
+        "user": "apps"
+      }
+    }
+  ],
+  "app_values": {
+    "image": {
+      "repository": "indifferentbroccoli/enshrouded-server-docker",
+      "tag": "v1.1.0-proton@sha256:ed01f346caedad23f48bced79e8a00af34024a06e86ec9bf754266a1bd3722aa",
+      "pull_policy": "missing"
+    },
+    "restart_policy": "unless-stopped",
+    "envs": [
+      {
+        "name": "SERVER_NAME",
+        "value": "$QUESTION(server_name)"
+      },
+      {
+        "name": "SERVER_PASSWORD",
+        "value": "$QUESTION(server_password)"
+      },
+      {
+        "name": "QUERY_PORT",
+        "value": "$PORT(15637)"
+      },
+      {
+        "name": "MAX_PLAYERS",
+        "value": "12"
+      },
+      {
+        "name": "UPDATE_ON_START",
+        "value": "true"
+      },
+      {
+        "name": "PUID",
+        "value": "568"
+      },
+      {
+        "name": "PGID",
+        "value": "568"
+      }
+    ],
+    "host_network": false,
+    "ports": [
+      {
+        "bind_mode": "published",
+        "port_number": "$PORT(15637)",
+        "container_port": "$PORT(15637)",
+        "protocol": "udp",
+        "host_ips": []
+      }
+    ],
+    "storage": [
+      {
+        "type": "host_path",
+        "mount_path": "/home/steam/enshrouded",
+        "host_path_config": {
+          "path": "$LOCATION(ApplicationsPerformance)/$INSTANCE(enshrouded)/server"
+        }
+      },
+      {
+        "type": "host_path",
+        "mount_path": "/home/steam/enshrouded/saves",
+        "host_path_config": {
+          "path": "$LOCATION(ApplicationsPerformance)/$INSTANCE(enshrouded)/data"
+        }
+      }
+    ],
+    "resources": {
+      "enable_resource_limits": true,
+      "limits": {
+        "cpus": "$CPUS(50%, 4)",
+        "memory": "$MEMORY(50%, 16384)"
+      }
+    }
+  }
+}

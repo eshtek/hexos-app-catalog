@@ -1,10 +1,11 @@
 {
-  "version": 4,
+  "version": 6,
   "script": {
     "version": "1.1.1",
     "changeLog": "Declared the Downloads location the app already mounts"
   },
   "requirements": {
+    "memory_profile": "video-encoding",
     "locations": [
       "ApplicationsPerformance",
       "Downloads",
@@ -81,5 +82,21 @@
         "use_all_gpus": true
       }
     }
-  }
+  },
+  "hooks": [
+    {
+      "id": "increase-memory",
+      "title": "Increase memory",
+      "description": "HandBrake reached its memory limit. Restart it with more room for encoding.",
+      "kind": "maintain",
+      "events": ["userAction"],
+      "surfaces": ["card"],
+      "conditions": [{ "role": "visibility", "type": "capabilityPresent", "capability": "transcode-memory-recovery" }],
+      "rerun": "converge",
+      "script": "handbrake/increase_memory.ts",
+      "entrypoint": "run",
+      "timeout": 600,
+      "retries": 0
+    }
+  ]
 }

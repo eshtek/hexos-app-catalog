@@ -10,6 +10,7 @@ import { healthGateProblems } from "./compose_health";
 import { readdirSync, readFileSync, existsSync, statSync } from "node:fs";
 import {
   BARE_MACROS,
+  CLEAN_STOP_EXIT_CODES_MAX,
   CALL_MACROS,
   HOOK_CONDITION_ROLES,
   HOOK_CONDITION_TYPES,
@@ -364,6 +365,23 @@ function validate(file: string, script: Record<string, unknown>) {
     for (const problem of videoCardProblems(script)) err(file, problem);
   }
 
+  // TrueNAS refuses an app whose command or entrypoint holds a string longer than this
+  const appValues = isObject(script.app_values) ? script.app_values : {};
+  for (const key of ["command", "entrypoint"]) {
+    const list = appValues[key];
+    if (!Array.isArray(list)) continue;
+    for (const [i, part] of list.entries()) {
+      if (typeof part === "string" && part.length > 1024) {
+        err(file, `app_values.${key}[${i}]: ${part.length} characters, and TrueNAS takes at most 1024`);
+      }
+    }
+  }
+
+  // HexOS's own description of a TrueNAS app, shown in place of TrueNAS's
+  if (script.description !== undefined && (typeof script.description !== "string" || !script.description.trim())) {
+    err(file, "description: must be text when it is given");
+  }
+
   // --- metadata and its assets ---
   const metadata = script.metadata;
   if (isObject(metadata)) {
@@ -523,6 +541,31 @@ function validate(file: string, script: Record<string, unknown>) {
         err(file, `generated_sign_in.change_hook names no hook: ${String(changeHook)}`);
       } else if (isObject(hook) && !(Array.isArray(hook.surfaces) && hook.surfaces.includes("settings"))) {
         err(file, `generated_sign_in.change_hook "${String(changeHook)}" must have the settings surface`);
+      }
+    }
+  }
+
+  // --- clean_stop_exit_codes: the codes a service's image returns after a completed stop ---
+  // App Folders on the box ignores a declaration it can't read whole, and the app then needs exit 0.
+  if (script.clean_stop_exit_codes !== undefined) {
+    const declared = script.clean_stop_exit_codes;
+    const services = version === 7 && isObject(script.app_values) && isObject(script.app_values.services)
+      ? new Set(Object.keys(script.app_values.services))
+      : null;
+    if (!isObject(declared) || Object.keys(declared).length === 0) {
+      err(file, "clean_stop_exit_codes must be an object of service names to exit codes");
+    } else {
+      for (const [service, codes] of Object.entries(declared)) {
+        const where = `clean_stop_exit_codes.${service}`;
+        if (!service) err(file, "clean_stop_exit_codes: a service name is empty");
+        if (services && !services.has(service)) err(file, `${where}: no service of that name in app_values.services`);
+        if (!Array.isArray(codes) || codes.length === 0 || codes.length > CLEAN_STOP_EXIT_CODES_MAX) {
+          err(file, `${where}: must list 1 to ${CLEAN_STOP_EXIT_CODES_MAX} exit codes`);
+        } else if (codes.some((code) => typeof code !== "number" || !Number.isInteger(code) || code < 1 || code > 255)) {
+          err(file, `${where}: exit codes are whole numbers from 1 to 255 (0 is always clean)`);
+        } else if (new Set(codes).size !== codes.length) {
+          err(file, `${where}: an exit code is listed twice`);
+        }
       }
     }
   }
@@ -1075,6 +1118,9 @@ for (const file of files) {
   try {
     const parsed = JSON.parse(await Bun.file(file).text());
     if (isObject(parsed)) parsedScripts.set(file.replace(/\.json$/, ""), parsed);
+    // TrueNAS installs an app under its id, and takes only a name that starts with a letter
+    if (isObject(parsed) && parsed.custom === true && !/^[a-z]([-a-z0-9]*[a-z0-9])?$/.test(file.replace(/\.json$/, "")))
+      err(file, `"${file.replace(/\.json$/, "")}" isn't a name TrueNAS installs an app under: lower-case letters, numbers and hyphens, starting with a letter`);
   } catch { /* already reported as a parse error */ }
 }
 const linkedApps = new Set<string>();

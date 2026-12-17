@@ -363,6 +363,9 @@ export interface HookContext {
    */
   restartApp?(): Promise<void>;
 
+  /** Raise this app’s limit after a confirmed memory kill, if the host still has room. */
+  increaseTranscodeMemory?(): Promise<void>;
+
   /**
    * Change this app's own TrueNAS settings, for a value only an update can carry: `change` edits a
    * copy of the app's current values, and the app is updated when anything differs, which restarts

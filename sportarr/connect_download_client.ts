@@ -1,4 +1,5 @@
 // Type imports only: each script is compiled standalone, so runtime imports of sibling files wouldn't resolve.
+import { pbkdf2Sync, timingSafeEqual } from "node:crypto";
 import { chownSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 
 import type { ContextMount, HookContext, HookInputDeclaration } from "../_lib/hook_context";
@@ -13,7 +14,7 @@ import type { ContextMount, HookContext, HookInputDeclaration } from "../_lib/ho
  * out, which gets the sign-in HexOS has just checked.
  *
  * Sportarr sees the whole Downloads location at /downloads and qBittorrent's folder at
- * /config/Downloads, the paths each client keeps its downloads at in its own container. So a
+ * /config/Downloads too (where a qBittorrent from before 1.5.0 saves), the paths each client keeps its downloads at in its own container. So a
  * finished download is where Sportarr looks, with no remote path mapping. A client installed after
  * Sportarr started is a dataset TrueNAS mounts after Sportarr's bind mount of Downloads was made,
  * which passes no later mount on (rprivate), so Sportarr sees an empty folder there until it
@@ -22,7 +23,7 @@ import type { ContextMount, HookContext, HookInputDeclaration } from "../_lib/ho
  *
  * The client's sign-in comes in the same order as for the arr apps: a kept Deluge's own password
  * (`ctx.existingSignIns`), the one the owner chose for the install or collection (`ctx.signIn`), else
- * the one in the client's own settings, else HexOS's default, and the owner is asked last. Run again, a link puts back how Sportarr reaches the client
+ * the one in the client's own settings, else HexOS's default, and the owner is asked last. A qBittorrent sign-in is checked against the hash in its settings where its home network gets in, since there anything signs in. Run again, a link puts back how Sportarr reaches the client
  * and its sign-in, and fills the category only when the owner left it empty.
  *
  * Sportarr gives a download to the first client it has that's on, so an entry of the same kind it
@@ -69,7 +70,7 @@ interface ClientPlan {
    * The client's sign-in, by Sportarr's field name: `known`, one HexOS just signed in to the client
    * with (undefined when it knows none), and `ask` as a last resort, checked the same way.
    */
-  signIn: { known: () => Promise<Fields | undefined>; ask: () => Promise<Fields | undefined> };
+  signIn: { known: () => Promise<Fields | undefined>; ask: () => Promise<Fields | undefined>; mustVouch?: () => boolean };
   /** For a client that locks out an address after failed sign-ins, what the link says when it has locked Sportarr out. */
   lockout?: string;
   /** Sign-ins many of these clients have, which say nothing about whose an entry is: the client's own default and HexOS's. */
@@ -236,6 +237,10 @@ async function link(ctx: HookContext, appId: ClientId, name: string, prepare: (c
 
   // A sign-in HexOS just signed in to the client with goes first. Without one, Sportarr keeps what it
   // has, and the owner is asked only when that fails too.
+  // Where Sportarr's test proves nothing, a new entry needs a sign-in HexOS checked
+  if (known === undefined && !existing && plan.signIn.mustVouch?.()) {
+    ctx.fail(`HexOS needs ${name}'s sign-in to add it to ${MANAGER}. Run this again to give it.`);
+  }
   let signIn: Fields = known ?? {};
   let verified = known !== undefined;
   let refused = await attempt(signIn);
@@ -428,6 +433,48 @@ async function qbittorrentAnswers(url: string): Promise<boolean> {
   return response !== undefined;
 }
 
+/** qBittorrent's own sign-in: the username it reports and its password's PBKDF2-SHA512 hash from its settings file. */
+interface QbittorrentAccount {
+  username: string;
+  salt: Buffer;
+  hash: Buffer;
+}
+
+/** A key's value in one section of an INI file, or undefined when that section doesn't set it. */
+function iniValue(conf: string, section: string, key: string): string | undefined {
+  let current: string | undefined;
+  for (const raw of conf.split("\n")) {
+    const line = raw.trim();
+    const header = line.match(/^\[(.*)\]$/);
+    if (header) current = header[1];
+    else if (current === section && line.startsWith(`${key}=`)) return line.slice(key.length + 1);
+  }
+  return undefined;
+}
+
+/**
+ * qBittorrent 5.x moves its WebUI settings at first start from `[Preferences]` `WebUI\Key=` to bare
+ * keys in `[WebUI]`, and then reads only those, so a `[WebUI]` section decides.
+ */
+function qbittorrentPasswordHash(conf: string): string | undefined {
+  if (/^\s*\[WebUI\]\s*$/m.test(conf)) return iniValue(conf, "WebUI", "Password_PBKDF2");
+  return iniValue(conf, "Preferences", "WebUI\\Password_PBKDF2");
+}
+
+function qbittorrentAccount(configDir: string | undefined, username: string | undefined): QbittorrentAccount | undefined {
+  if (!configDir || !username) return undefined;
+  const conf = readText(`${configDir}/qBittorrent/qBittorrent.conf`);
+  const stored = conf && qbittorrentPasswordHash(conf)?.match(/^"?@ByteArray\(([A-Za-z0-9+/=]+):([A-Za-z0-9+/=]+)\)"?$/);
+  if (!stored) return undefined;
+  return { username, salt: Buffer.from(stored[1], "base64"), hash: Buffer.from(stored[2], "base64") };
+}
+
+/** Whether this is qBittorrent's own sign-in, checked the way qBittorrent checks it (Utils::Password::PBKDF2 at 5.3.0). */
+function qbittorrentKeeps(account: QbittorrentAccount, signIn: { username: string; password: string }): boolean {
+  if (signIn.username !== account.username || account.hash.length === 0) return false;
+  return timingSafeEqual(pbkdf2Sync(signIn.password, account.salt, 100_000, account.hash.length, "sha512"), account.hash);
+}
+
 /** Ends a link whose client refused the account the owner gave for it: trying again can't help. */
 function stopRefused(ctx: HookContext, message: string): never {
   if (ctx.skip) ctx.skip(message);
@@ -436,10 +483,15 @@ function stopRefused(ctx: HookContext, message: string): never {
 
 export const qbittorrent = (ctx: HookContext) =>
   link(ctx, "qbittorrent", "qBittorrent", async ({ url, mounts }) => {
+    let folder: string | undefined;
+    let username: string | undefined;
     // A download in progress kept apart from the finished ones, when qBittorrent lets HexOS in to say so
-    if (await qbittorrentOpen(url)) {
+    const open = await qbittorrentOpen(url);
+    if (open) {
       const preferences = await fetch(`${url}/api/v2/app/preferences`, { headers: qbittorrentHeaders(url), signal: AbortSignal.timeout(15_000) })
-        .then((response) => (response.ok ? (response.json() as Promise<{ save_path?: string; temp_path_enabled?: boolean }>) : undefined))
+        .then((response) =>
+          response.ok ? (response.json() as Promise<{ save_path?: string; temp_path_enabled?: boolean; web_ui_username?: string }>) : undefined,
+        )
         .catch(() => undefined);
       if (preferences && !preferences.temp_path_enabled) {
         const savePath = (preferences.save_path || "/config/Downloads").replace(/\/+$/, "");
@@ -452,10 +504,37 @@ export const qbittorrent = (ctx: HookContext) =>
           .then((response) => response.body?.cancel())
           .catch((error) => ctx.log(`qBittorrent's folder for downloads in progress wasn't set: ${error}`));
       }
+      // Seen through the manager's mount of all of Downloads, which a restart may be needed to fill
+      if (preferences?.save_path?.startsWith("/downloads/")) folder = preferences.save_path;
+      username = preferences?.web_ui_username;
     }
-    const saved = readJson<{ username: string; password: string }>(`${configMount(mounts, "qbittorrent")?.localPath}/hexos/webui.json`);
+    const configDir = configMount(mounts, "qbittorrent")?.localPath;
+    const saved = readJson<{ username: string; password: string }>(`${configDir}/hexos/webui.json`);
+    // Where its home network gets in, qBittorrent and the manager's test take any sign-in, so one is checked against qBittorrent's own.
+    // Read each time, since qBittorrent writes a changed password to its settings file a few seconds later.
+    let unvouched = false;
+    const takes = async (signIn: { username: string; password: string }) => {
+      const account = qbittorrentAccount(configDir, username);
+      if (account) return qbittorrentKeeps(account, signIn);
+      if (open && !unvouched) ctx.log("HexOS couldn't read qBittorrent's password hash, so its home network may take a sign-in that isn't its own");
+      unvouched = true;
+      return qbittorrentSignsIn(url, signIn);
+    };
+    let answer: Promise<{ username: string; password: string } | undefined> | undefined;
+    const askOwner = () =>
+      (answer ??= (async () => {
+        const answers = await ask(ctx, [usernameQuestion("qBittorrent"), passwordQuestion("qBittorrent")], {
+          title: "Sign in to qBittorrent",
+          description: `Enter the sign-in you use for qBittorrent, so ${MANAGER} can send it downloads.`,
+        });
+        const given = { username: String(answers?.username ?? "").trim(), password: String(answers?.password ?? "") };
+        if (!given.username || !given.password) return undefined;
+        if (!(await takes(given))) ctx.fail("qBittorrent didn't accept that username and password. Run this again.");
+        return given;
+      })());
     return {
       name: "qBittorrent",
+      folder,
       // qBittorrent's own default before 4.6.1, and HexOS's
       shared: [
         { username: "admin", password: "adminadmin" },
@@ -472,7 +551,7 @@ export const qbittorrent = (ctx: HookContext) =>
             const own = await ctx.tryExistingSignIn?.(
               name,
               async (account) => {
-                if (await qbittorrentSignsIn(url, account)) return account;
+                if (await takes(account)) return account;
                 if (!(await qbittorrentAnswers(url))) ctx.fail("HexOS couldn't reach qBittorrent. Try again once it's running.");
                 return undefined;
               },
@@ -484,25 +563,19 @@ export const qbittorrent = (ctx: HookContext) =>
               },
             );
             if (own === "refused") stopRefused(ctx, `qBittorrent refused the account you gave, so ${MANAGER} wasn't connected to it.`);
-            return own ? { username: own.username, password: own.password } : undefined;
+            if (own) return { username: own.username, password: own.password };
+            return qbittorrentAccount(configDir, username) ? askOwner() : undefined;
           }
           for (const candidate of [ctx.signIn, saved]) {
-            if (candidate && (await qbittorrentSignsIn(url, candidate))) {
+            if (candidate && (await takes(candidate))) {
               return { username: candidate.username, password: candidate.password };
             }
           }
-          return undefined;
+          // The manager's test would pass whatever it holds, so the owner is asked rather than it kept unchecked
+          return qbittorrentAccount(configDir, username) ? askOwner() : undefined;
         },
-        ask: async () => {
-          const answers = await ask(ctx, [usernameQuestion("qBittorrent"), passwordQuestion("qBittorrent")], {
-            title: "Sign in to qBittorrent",
-            description: `Enter the sign-in you use for qBittorrent, so ${MANAGER} can send it downloads.`,
-          });
-          const given = { username: String(answers?.username ?? "").trim(), password: String(answers?.password ?? "") };
-          if (!given.username || !given.password) return undefined;
-          if (!(await qbittorrentSignsIn(url, given))) ctx.fail("qBittorrent didn't accept that username and password. Run this again.");
-          return given;
-        },
+        ask: askOwner,
+        mustVouch: () => qbittorrentAccount(configDir, username) !== undefined,
       },
     };
   });

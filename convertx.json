@@ -1,0 +1,129 @@
+{
+  "version": 6,
+  "script": {
+    "version": "1.0.0",
+    "changeLog": "ConvertX converts your documents, images, audio and video to other formats."
+  },
+  "requirements": {
+    "locations": [
+      "ApplicationsPerformance"
+    ],
+    "specifications": [
+      "2CORE",
+      "5GB",
+      "2GBRAM"
+    ],
+    "permissions": [
+      "READ_WRITE_LOCATIONS"
+    ],
+    "ports": [
+      30154
+    ]
+  },
+  "installation_questions": [
+    {
+      "question": "Let other people make their own accounts?",
+      "type": "select",
+      "key": "account_registration",
+      "required": true,
+      "options": [
+        {
+          "text": "Yes",
+          "value": "true"
+        },
+        {
+          "text": "No",
+          "value": "false"
+        }
+      ],
+      "default": "false",
+      "description": "The first person to open ConvertX makes the first account, whatever you pick here. With Yes, its sign-in page gets a Register button and anyone who can open ConvertX can make an account. Pick Yes while your family signs up, then go back to No."
+    },
+    {
+      "question": "How long should ConvertX keep the files you convert?",
+      "type": "select",
+      "key": "auto_delete_hours",
+      "required": true,
+      "options": [
+        {
+          "text": "1 day",
+          "value": "24"
+        },
+        {
+          "text": "1 week",
+          "value": "168"
+        },
+        {
+          "text": "30 days",
+          "value": "720"
+        },
+        {
+          "text": "Forever",
+          "value": "0"
+        }
+      ],
+      "default": "24",
+      "description": "ConvertX keeps your uploads and converted files on its History page so you can download them again, and deletes them once they are this old. With Forever, they stay until you delete them there, and its folder keeps growing."
+    }
+  ],
+  "ensure_directories_exists": [
+    {
+      "path": "$LOCATION(ApplicationsPerformance)"
+    },
+    {
+      "path": "$LOCATION(ApplicationsPerformance)/convertx/data",
+      "owner": {
+        "user": "apps"
+      },
+      "snapshot": {
+        "id": "data"
+      }
+    }
+  ],
+  "app_values": {
+    "convertx": {
+      "http_allowed": true,
+      "additional_envs": [
+        {
+          "name": "JWT_SECRET",
+          "value": "$RANDOM_STRING(32)"
+        },
+        {
+          "name": "XDG_CONFIG_HOME",
+          "value": "/.config"
+        },
+        {
+          "name": "XDG_CACHE_HOME",
+          "value": "/.config/.cache"
+        },
+        {
+          "name": "XDG_DATA_HOME",
+          "value": "/.config/.local/share"
+        },
+        {
+          "name": "ACCOUNT_REGISTRATION",
+          "value": "$QUESTION(account_registration)"
+        },
+        {
+          "name": "AUTO_DELETE_EVERY_N_HOURS",
+          "value": "$QUESTION(auto_delete_hours)"
+        }
+      ]
+    },
+    "storage": {
+      "data": "$HOST_PATH($LOCATION(ApplicationsPerformance)/convertx/data)"
+    },
+    "network": {
+      "web_port": {
+        "bind_mode": "published",
+        "port_number": "$PORT(30154)"
+      }
+    },
+    "resources": {
+      "limits": {
+        "cpus": "$CPUS(50%, 2)",
+        "memory": "$MEMORY(10%, 4096)"
+      }
+    }
+  }
+}
