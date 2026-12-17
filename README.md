@@ -18,6 +18,7 @@ Install scripts are JSON configurations that automate app deployment on HexOS â€
 | [BentoPDF](bentopdf.json) | PDF editing toolkit |
 | [Bindarr](bindarr.json) | Trading card collection manager ([notes](bindarr/README.md)) |
 | [Blinko](blinko.json) | Self-hosted bookmarking and note-taking |
+| [BorgWarehouse](borgwarehouse.json) | Central server for BorgBackup repositories |
 | [Chaptarr](chaptarr.json) | Book and audiobook collection manager |
 | [Code Server](code-server.json) | VS Code in the browser |
 | [Collabora](collabora.json) | Documents you edit together in Nextcloud or OpenCloud |
