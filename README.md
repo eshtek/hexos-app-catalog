@@ -22,6 +22,7 @@ Install scripts are JSON configurations that automate app deployment on HexOS â€
 | [Code Server](code-server.json) | VS Code in the browser |
 | [Collabora](collabora.json) | Documents you edit together in Nextcloud or OpenCloud |
 | [Conan Exiles Enhanced](conan-exiles.json) | Survival game server, the Unreal Engine 5 edition |
+| [ConvertX](convertx.json) | File converter for documents, images, audio and video |
 | [Counter-Strike 2](counter-strike-2.json) | Tactical shooter game server |
 | [Crafty 4](crafty-4.json) | Minecraft server manager |
 | [Deluge](deluge.json) | BitTorrent client, lightweight |
