@@ -38,6 +38,7 @@ Install scripts are JSON configurations that automate app deployment on HexOS â€
 | [Fladder](fladder.json) | Front-end interface for Jellyfin |
 | [FlareSolverr](flaresolverr.json) | Lets Prowlarr reach indexers behind Cloudflare |
 | [Frigate](frigate.json) | Camera recorder with object detection |
+| [Foundry Virtual Tabletop](foundryvtt.json) | Tabletop role-playing games in a browser ([notes](foundryvtt/README.md)) |
 | [Forgejo](forgejo.json) | Self-hosted Git server |
 | [FreshRSS](freshrss.json) | RSS feed reader |
 | [Handbrake](handbrake.json) | Video transcoder |

@@ -1,0 +1,102 @@
+{
+  "version": 6,
+  "custom": true,
+  "metadata": {
+    "name": "Foundry Virtual Tabletop",
+    "description": "Run your tabletop role-playing games in a browser. Your players join from their own computers to share maps, tokens, dice and character sheets. Needs a Foundry license bought from foundryvtt.com.",
+    "icon": "foundryvtt/icon.png",
+    "version": "14.371",
+    "categories": ["games"],
+    "keywords": ["foundry", "foundryvtt", "vtt", "virtual tabletop", "tabletop", "rpg", "dnd", "dungeons and dragons", "pathfinder"],
+    "homepage": "https://foundryvtt.com",
+    "sources": ["https://github.com/felddy/foundryvtt-docker"],
+    "screenshots": []
+  },
+  "script": {
+    "version": "1.0.0",
+    "changeLog": "Runs ghcr.io/felddy/foundryvtt 14.371.1, which downloads Foundry Virtual Tabletop 14.371 with the owner's foundryvtt.com account."
+  },
+  "requirements": {
+    "locations": ["ApplicationsPerformance"],
+    "specifications": ["2CORE", "10GB", "2GBRAM"],
+    "permissions": ["READ_WRITE_LOCATIONS"],
+    "ports": [30000]
+  },
+  "installation_questions": [
+    {
+      "question": "foundryvtt.com username or email",
+      "description": "The account you bought Foundry with. It downloads Foundry and its license key.",
+      "type": "text",
+      "key": "foundry_username",
+      "required": true
+    },
+    {
+      "question": "foundryvtt.com password",
+      "type": "password",
+      "key": "foundry_password",
+      "required": true
+    },
+    {
+      "question": "Foundry admin password",
+      "description": "Protects Foundry's setup screen, where worlds and add-ons are managed.",
+      "type": "password",
+      "key": "admin_key",
+      "required": true
+    }
+  ],
+  "ensure_directories_exists": [
+    { "path": "$LOCATION(ApplicationsPerformance)" },
+    {
+      "path": "$LOCATION(ApplicationsPerformance)/foundryvtt/data",
+      "owner": { "user": "apps" },
+      "snapshot": { "id": "data" }
+    }
+  ],
+  "app_values": {
+    "image": {
+      "repository": "ghcr.io/felddy/foundryvtt",
+      "tag": "14.371.1@sha256:74fe11fe567ff16ade5a24b18cdf9a60164597ded76379365b7ca50952d55bdc",
+      "pull_policy": "missing"
+    },
+    "restart_policy": "unless-stopped",
+    "run_as_custom_user": true,
+    "run_as": { "user": 568, "group": 568 },
+    "envs": [
+      { "name": "FOUNDRY_USERNAME", "value": "$QUESTION(foundry_username)" },
+      { "name": "FOUNDRY_PASSWORD", "value": "$QUESTION(foundry_password)" },
+      { "name": "FOUNDRY_ADMIN_KEY", "value": "$QUESTION(admin_key)" },
+      { "name": "FOUNDRY_TELEMETRY", "value": "false" },
+      { "name": "CONTAINER_CACHE_SIZE", "value": "1" }
+    ],
+    "ports": [
+      {
+        "bind_mode": "published",
+        "port_number": "$PORT(30000)",
+        "container_port": 30000,
+        "protocol": "tcp",
+        "host_ips": []
+      }
+    ],
+    "portals": [
+      {
+        "name": "Web UI",
+        "scheme": "http",
+        "use_node_ip": true,
+        "host": "",
+        "port": "$PORT(30000)",
+        "path": "/"
+      }
+    ],
+    "storage": [
+      {
+        "type": "host_path",
+        "mount_path": "/data",
+        "host_path_config": { "path": "$LOCATION(ApplicationsPerformance)/foundryvtt/data" }
+      }
+    ],
+    "resources": {
+      "enable_resource_limits": true,
+      "limits": { "cpus": "$CPUS(50%, 2)", "memory": "$MEMORY(10%, 2048)" }
+    }
+  }
+}
