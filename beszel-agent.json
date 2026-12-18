@@ -1,0 +1,97 @@
+{
+  "version": 6,
+  "custom": true,
+  "metadata": {
+    "name": "Beszel Agent",
+    "description": "Reports this server's CPU, memory, disk and network stats to a Beszel Hub elsewhere on your network (or on this same server). If the Hub is also installed through HexOS, use the Connect to Beszel Hub action on this app's card to enroll automatically - no key or token copying needed.",
+    "icon": "beszel-agent/icon.svg",
+    "version": "0.21.2",
+    "categories": ["monitoring"],
+    "keywords": ["beszel", "monitoring", "metrics", "agent", "stats"],
+    "homepage": "https://beszel.dev/",
+    "sources": ["https://github.com/henrygd/beszel"]
+  },
+  "script": {
+    "version": "1.1.0",
+    "changeLog": "Adds a Connect to Beszel Hub action: when the Hub is also installed through HexOS, it reads the enrollment token the Hub minted and enrolls this agent with no manual copying."
+  },
+  "installation_questions": [
+    {
+      "question": "Hub public key",
+      "description": "The SSH public key shown when you add this system in the Hub's web UI (Add System, SSH key method). Only needed for the older method where the Hub connects in to this agent. Leave blank if you'll use the Connect to Beszel Hub action, or the Hub URL and token below.",
+      "type": "password",
+      "key": "hub_key",
+      "required": false,
+      "default": ""
+    },
+    {
+      "question": "Hub URL",
+      "description": "Address of your Beszel Hub (e.g. http://192.168.1.50:30333), so this agent can connect out to it. Required for both the Connect to Beszel Hub action and a manually pasted token below. Leave blank if you're using a public key instead.",
+      "type": "text",
+      "key": "hub_url",
+      "required": false,
+      "default": ""
+    },
+    {
+      "question": "Registration token",
+      "description": "Token from the Hub's Settings -> Tokens page, for when the Hub isn't installed through HexOS so the Connect to Beszel Hub action can't find it automatically. Used together with the Hub URL above. If you later use that action, it takes over from this value.",
+      "type": "password",
+      "key": "token",
+      "required": false,
+      "default": ""
+    }
+  ],
+  "requirements": {
+    "locations": ["ApplicationsPerformance"],
+    "specifications": ["1CORE", "512MB"],
+    "permissions": ["READ_WRITE_LOCATIONS"],
+    "ports": [45876]
+  },
+  "ensure_directories_exists": [
+    { "path": "$LOCATION(ApplicationsPerformance)" },
+    { "path": "$LOCATION(ApplicationsPerformance)/beszel-agent/data", "owner": { "user": "apps" } }
+  ],
+  "app_values": {
+    "image": {
+      "repository": "henrygd/beszel-agent",
+      "tag": "0.21.2@sha256:60279b412e2d14831053f6cf44bb5ab8e80a82d219ddf9173bdf831bf8dd2fdb",
+      "pull_policy": "missing"
+    },
+    "restart_policy": "unless-stopped",
+    "host_network": true,
+    "envs": [
+      { "name": "KEY", "value": "$QUESTION(hub_key)" },
+      { "name": "HUB_URL", "value": "$QUESTION(hub_url)" },
+      { "name": "TOKEN", "value": "$QUESTION(token)" },
+      { "name": "TOKEN_FILE", "value": "/var/lib/beszel-agent/hexos_token" }
+    ],
+    "storage": [
+      {
+        "type": "host_path",
+        "mount_path": "/var/lib/beszel-agent",
+        "host_path_config": { "path": "$LOCATION(ApplicationsPerformance)/beszel-agent/data" }
+      }
+    ],
+    "resources": {
+      "enable_resource_limits": true,
+      "limits": { "cpus": "$CPUS(10%, 1)", "memory": "$MEMORY(5%, 256)" }
+    }
+  },
+  "hooks": [
+    {
+      "id": "connect-beszel-hub",
+      "title": "Connect to Beszel Hub",
+      "description": "Reads the enrollment token a HexOS-installed Beszel Hub minted for itself and uses it to register this agent automatically.",
+      "kind": "connect",
+      "conditions": [
+        { "role": "visibility", "type": "appInstalled", "app": "beszel-hub" },
+        { "role": "availability", "type": "appRunning", "app": "beszel-hub" },
+        { "role": "availability", "type": "appRunning", "app": "beszel-agent" }
+      ],
+      "rerun": "converge",
+      "script": "beszel-agent/connect_hub.ts",
+      "entrypoint": "run",
+      "timeout": 120
+    }
+  ]
+}
