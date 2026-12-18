@@ -1,0 +1,140 @@
+{
+  "version": 6,
+  "custom": true,
+  "metadata": {
+    "name": "Fluxer",
+    "description": "Chat with friends, family or a club on a server of your own: text channels, voice and video calls, and screen sharing. Calls work away from home once HexOS Anywhere is on for Fluxer.",
+    "icon": "fluxer/icon.svg",
+    "version": "2026.1218.211118",
+    "categories": ["communication"],
+    "keywords": ["fluxer", "chat", "discord", "voice", "video", "calls", "community", "livekit"],
+    "homepage": "https://fluxer.app",
+    "sources": ["https://github.com/fluxerapp/fluxer"],
+    "screenshots": []
+  },
+  "script": {
+    "version": "1.0.0",
+    "changeLog": "Runs ghcr.io/fluxerapp/fluxer 2026.1218.211118, with calls from outside through HexOS's game relay."
+  },
+  "requirements": {
+    "locations": ["ApplicationsPerformance"],
+    "specifications": ["2CORE", "20GB", "2GBRAM"],
+    "permissions": ["READ_WRITE_LOCATIONS"],
+    "ports": [30649, 30650, 30651],
+    "relay_ports": true
+  },
+  "installation_questions": [
+    {
+      "question": "Setup token",
+      "description": "Fluxer asks for this the first time you open it, to make your admin account. It stays on the app's Settings tab.",
+      "type": "password",
+      "key": "setup_token",
+      "required": true,
+      "default": "$RANDOM_STRING(40)",
+      "installonly": true
+    }
+  ],
+  "ensure_directories_exists": [
+    { "path": "$LOCATION(ApplicationsPerformance)" },
+    {
+      "path": "$LOCATION(ApplicationsPerformance)/fluxer/data",
+      "owner": { "user": "apps" },
+      "snapshot": { "id": "data" }
+    }
+  ],
+  "app_values": {
+    "image": {
+      "repository": "ghcr.io/fluxerapp/fluxer",
+      "tag": "2026.1218.211118@sha256:3abe86b542881bedf4dcb56219a5a5baeff708724693c833742bfc8509bb8c82",
+      "pull_policy": "missing"
+    },
+    "restart_policy": "unless-stopped",
+    "run_as_custom_user": true,
+    "run_as": { "user": 568, "group": 568 },
+    "envs": [
+      { "name": "FLUXER_EDGE_MODE", "value": "proxy" },
+      { "name": "FLUXER_DOMAIN", "value": "$SERVER_LAN_IP" },
+      { "name": "FLUXER_PUBLIC_SCHEME", "value": "http" },
+      { "name": "FLUXER_PUBLIC_PORT", "value": "$PORT(30649)" },
+      { "name": "FLUXER_SETUP_TOKEN", "value": "$QUESTION(setup_token)" },
+      { "name": "FLUXER_LIVEKIT_USE_EXTERNAL_IP", "value": "false" },
+      { "name": "FLUXER_LIVEKIT_NODE_IP", "value": "$SERVER_LAN_IP" },
+      { "name": "FLUXER_LIVEKIT_TCP_PORT", "value": "$PORT(30650)" },
+      { "name": "FLUXER_LIVEKIT_UDP_PORT", "value": "$PORT(30651)" },
+      { "name": "FLUXER_UPGRADE_COMMAND", "value": "HexOS updates Fluxer from its app card" }
+    ],
+    "ports": [
+      {
+        "bind_mode": "published",
+        "port_number": "$PORT(30649)",
+        "container_port": 8080,
+        "protocol": "tcp",
+        "host_ips": []
+      },
+      {
+        "bind_mode": "published",
+        "port_number": "$PORT(30650)",
+        "container_port": "$PORT(30650)",
+        "protocol": "tcp",
+        "host_ips": []
+      },
+      {
+        "bind_mode": "published",
+        "port_number": "$PORT(30651)",
+        "container_port": "$PORT(30651)",
+        "protocol": "udp",
+        "host_ips": []
+      }
+    ],
+    "portals": [
+      {
+        "name": "Web UI",
+        "scheme": "http",
+        "use_node_ip": true,
+        "host": "",
+        "port": "$PORT(30649)",
+        "path": "/"
+      }
+    ],
+    "storage": [
+      {
+        "type": "host_path",
+        "mount_path": "/var/lib/fluxer",
+        "host_path_config": { "path": "$LOCATION(ApplicationsPerformance)/fluxer/data" }
+      }
+    ],
+    "resources": {
+      "enable_resource_limits": true,
+      "limits": { "cpus": "$CPUS(50%, 2)", "memory": "$MEMORY(15%, 4096)" }
+    }
+  },
+  "hooks": [
+    {
+      "id": "anywhere-calls",
+      "title": "Set up Fluxer for Anywhere",
+      "description": "Pointing Fluxer at its Anywhere address",
+      "summary": "Fluxer follows its Anywhere address, and calls from outside go through HexOS's game relay. HexOS runs this again when either changes.",
+      "kind": "maintain",
+      "events": ["userAction"],
+      "rerun": "converge",
+      "rerunsOn": ["remote-address"],
+      "surfaces": ["card"],
+      "script": "fluxer/anywhere.ts",
+      "entrypoint": "anywhere",
+      "timeout": 600,
+      "retries": 0
+    },
+    {
+      "id": "restore-anywhere-calls",
+      "title": "Restore Fluxer's Anywhere settings after an update",
+      "description": "Restoring Fluxer's address and call ports",
+      "kind": "maintain",
+      "events": ["onAfterUpgrade"],
+      "optional": true,
+      "script": "fluxer/anywhere.ts",
+      "entrypoint": "afterUpdate",
+      "timeout": 600,
+      "retries": 0
+    }
+  ]
+}
