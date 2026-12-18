@@ -105,7 +105,7 @@ describe("the two DNS apps", () => {
     expect(envs).toMatchObject({ PIHOLE_UID: "568", PIHOLE_GID: "568", FTLCONF_ntp_sync_active: "false" });
   });
 
-  test("Pi-hole reads the file that keeps it off every address, written before its first start", () => {
+  test("Pi-hole reads the file that keeps it off every address, written before its first start and each update", () => {
     const script = read("pihole") as ReturnType<typeof read> & { hooks: Array<{ id: string; events: string[]; optional?: boolean }> };
     const envs = Object.fromEntries(script.app_values.pihole!.additional_envs.map((env) => [env.name, env.value]));
     expect(envs.FTLCONF_misc_etc_dnsmasq_d).toBe("true");
@@ -115,7 +115,7 @@ describe("the two DNS apps", () => {
     // A forced setting is one the owner can't change in Pi-hole, and the Anywhere hook writes this one
     expect(envs.FTLCONF_misc_dnsmasq_lines).toBeUndefined();
     const seed = script.hooks.find((hook) => hook.id === "seed-listen");
-    expect(seed?.events).toEqual(["onBeforeInstall"]);
+    expect(seed?.events).toEqual(["onBeforeInstall", "onBeforeUpgrade"]);
     // Without the file Pi-hole answers nowhere, so the install doesn't go on without it
     expect(seed?.optional).toBeUndefined();
   });

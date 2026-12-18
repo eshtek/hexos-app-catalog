@@ -43,9 +43,10 @@ async function ollamaSettings(ctx: HookContext, url: string): Promise<{ model?: 
   const length = hardware?.ollama?.contextLength;
   const contextLength = typeof length === "number" && Number.isInteger(length) && length > 0 ? length : undefined;
   if (hardware?.ollama?.wanted) return { model: hardware.ollama.wanted, contextLength };
-  const tags = (await fetch(`${url}/api/tags`, { signal: AbortSignal.timeout(15_000) }).then((response) => response.json())) as {
-    models?: Array<{ name: string }>;
-  };
+  const tags = (await fetch(`${url}/api/tags`, { signal: AbortSignal.timeout(15_000) })
+    .then((response) => (response.ok ? response.json() : undefined))
+    .catch(() => undefined)) as { models?: Array<{ name: string }> } | undefined;
+  if (!tags) ctx.fail("Ollama didn't answer. Wait a minute for it to start, then run this again.");
   return { model: tags.models?.[0]?.name, contextLength };
 }
 

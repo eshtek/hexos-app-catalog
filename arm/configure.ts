@@ -15,6 +15,13 @@ export const OMDB_KEY_ENV = "HEXOS_OMDB_API_KEY";
 const APPS_UID = 568;
 const RIPPER = "ripper";
 const RIPPER_PORT = 8080;
+/**
+ * How long the hook waits for a new ripper container to answer: as long as TrueNAS would wait for a
+ * compose start. Every start of a new container changes the owner of ARM's files, and on a busy
+ * hard-drive pool that alone has taken 12 minutes. The install and the restart below both make one.
+ */
+export const RIPPER_START_WAIT_MS = 20 * 60 * 1000;
+const RIPPER_POLL_MS = 3000;
 /** Where the ripper sees its settings folder, and the script it runs when a rip completes. */
 const CONFIG_PATH = "/etc/arm/config";
 export const AFTER_RIP_SCRIPT = `${CONFIG_PATH}/hexos/after-rip.sh`;
@@ -644,12 +651,12 @@ export async function configure(ctx: HookContext) {
 
   // The ripper copies its default arm.yaml into an empty settings folder on its first start
   const path = `${config.localPath}/arm.yaml`;
-  let ripper = await ripperUrl(ctx);
-  for (let attempt = 0; attempt < 60 && !(ripper && existsSync(path) && (await answers(ripper))); attempt++) {
-    await ctx.sleep(3000);
-    ripper = await ripperUrl(ctx);
-  }
-  if (!ripper || !existsSync(path)) ctx.fail("Automatic Ripping Machine hasn't started yet. Wait a minute, then run this again.");
+  const answering = async () => {
+    const url = await ripperUrl(ctx);
+    return url && existsSync(path) && (await answers(url)) ? url : undefined;
+  };
+  let ripper = await untilRipperAnswers(ctx, answering);
+  if (!ripper) ctx.fail(NOT_STARTED);
   await ctx.emitCheckpoint("start");
 
   const folder = `${config.localPath}/hexos`;
@@ -676,18 +683,18 @@ export async function configure(ctx: HookContext) {
   } else await ctx.emitCheckpoint("drives");
 
   if (restart) {
-    // The ripper reads arm.yaml and MakeMKV's settings at its start
+    // The ripper reads arm.yaml and MakeMKV's settings at its start. A restart redeploys the app, so
+    // the ripper is a new container and pays its slow first start again.
     await ctx.restartApp?.();
-    for (let attempt = 0; attempt < 60; attempt++) {
-      ripper = await ripperUrl(ctx);
-      if (ripper && (await answers(ripper))) break;
-      await ctx.sleep(3000);
-    }
-    if (!ripper) ctx.fail("Automatic Ripping Machine didn't come back after its settings changed. Run this again.");
+    ripper = await untilRipperAnswers(ctx, answering);
+    if (!ripper) ctx.fail(NOT_STARTED);
   }
 
-  // The dashboard holds every visitor at its setup wizard until it is told setup is done
-  await fetch(`${ctx.baseUrl}/api/setup/complete`, { method: "POST", signal: AbortSignal.timeout(15000) }).catch(() => undefined);
+  // The dashboard holds every visitor at its setup wizard until the ripper records that setup is done.
+  // The dashboard only passes that request on to the ripper, and it starts after the ripper answers, so
+  // the hook tells the ripper itself.
+  if (!(await setupMarkedComplete(ctx, ripper)))
+    ctx.fail("Automatic Ripping Machine didn't record that its setup is done, so its Web UI would still show the setup wizard. Run this again.");
 
   const channels = await ripperJson<Array<{ name?: string }>>(ripper, "/notifications/channels").catch(() => []);
   if (!channels.some((channel) => channel.name === CHANNEL)) {
@@ -701,6 +708,38 @@ export async function configure(ctx: HookContext) {
   }
   await ctx.emitCheckpoint("handoff");
 }
+
+const NOT_STARTED =
+  "Automatic Ripping Machine's ripper didn't start within 20 minutes. Restart the app, then run this again.";
+
+/**
+ * Asks `probe` every 3 seconds until it gives the ripper's address, for up to RIPPER_START_WAIT_MS.
+ * Gives undefined when the ripper never answered, so a ripper that is really broken still fails the step.
+ */
+export async function untilRipperAnswers(
+  ctx: Pick<HookContext, "sleep">,
+  probe: () => Promise<string | undefined>,
+  now: () => number = Date.now,
+): Promise<string | undefined> {
+  const deadline = now() + RIPPER_START_WAIT_MS;
+  for (;;) {
+    const url = await probe();
+    if (url) return url;
+    if (now() >= deadline) return undefined;
+    await ctx.sleep(RIPPER_POLL_MS);
+  }
+}
+
+/** Asks the ripper to record that setup is done, a few times while its database settles. True once it has. */
+async function setupMarkedComplete(ctx: Pick<HookContext, "sleep">, ripper: string): Promise<boolean> {
+  for (let attempt = 1; ; attempt++) {
+    const response = await fetch(`${ripper}/api/v1/setup/complete`, { method: "POST", signal: AbortSignal.timeout(5000) }).catch(() => undefined);
+    if (response?.ok) return true;
+    if (attempt >= SETUP_ATTEMPTS) return false;
+    await ctx.sleep(RIPPER_POLL_MS);
+  }
+}
+const SETUP_ATTEMPTS = 10;
 
 /** The ripper's own address: it publishes no port, and HexOS reaches a container on the app's network. */
 async function ripperUrl(ctx: HookContext): Promise<string | undefined> {

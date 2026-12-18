@@ -22,8 +22,8 @@
     "screenshots": []
   },
   "script": {
-    "version": "1.0.0",
-    "changeLog": "OpenCode codes with your own model, kept off your home network."
+    "version": "1.0.1",
+    "changeLog": "OpenCode's Settings tab shows the username you sign in with."
   },
   "requirements": {
     "locations": [
@@ -47,8 +47,16 @@
   },
   "installation_questions": [
     {
+      "question": "Username",
+      "description": "You sign in to OpenCode with this username.",
+      "type": "text",
+      "key": "username",
+      "required": true,
+      "default": "opencode"
+    },
+    {
       "question": "Password",
-      "description": "You open OpenCode with this password. Change it here any time.",
+      "description": "You sign in to OpenCode with this password.",
       "type": "password",
       "key": "password",
       "required": true,
@@ -86,6 +94,10 @@
     },
     "restart_policy": "unless-stopped",
     "envs": [
+      {
+        "name": "OPENCODE_SERVER_USERNAME",
+        "value": "$QUESTION(username)"
+      },
       {
         "name": "OPENCODE_SERVER_PASSWORD",
         "value": "$QUESTION(password)"
