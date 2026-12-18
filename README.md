@@ -97,6 +97,7 @@ Install scripts are JSON configurations that automate app deployment on HexOS â€
 | [Scrypted](scrypted.json) | Camera hub for Google Home, Alexa and Home Assistant |
 | [Seerr](seerr.json) | Request management and media discovery tool |
 | [SnapOtter](snapotter.json) | File editing toolkit |
+| [SolidPing](solidping.json) | Uptime monitoring, alerts and status pages ([notes](solidping/README.md)) |
 | [Sonarr](sonarr.json) | TV series collection manager |
 | [Sons of the Forest](sons-of-the-forest.json) | Survival horror game server |
 | [SparkyFitness](sparkyfitness.json) | Food, exercise and weight tracker |
