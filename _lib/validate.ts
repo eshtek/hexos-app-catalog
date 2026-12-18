@@ -353,6 +353,13 @@ function validate(file: string, script: Record<string, unknown>) {
     if (req.game_port !== undefined && !(Array.isArray(req.ports) && req.ports.includes(req.game_port))) {
       err(file, `requirements.game_port: "${String(req.game_port)}" is not one of requirements.ports`);
     }
+    // Call ports through the game relay (Fluxer): a flag, and a game is joined by name instead
+    if (req.relay_ports !== undefined && req.relay_ports !== true) {
+      err(file, `requirements.relay_ports: "${String(req.relay_ports)}" must be true or left out`);
+    }
+    if (req.relay_ports === true && req.game_port !== undefined) {
+      err(file, "requirements.relay_ports: a game names its game_port and gets a name to join at instead");
+    }
     // The app works at one address, the answer to this question: HexOS's Launch opens it when it is one of the app's Anywhere addresses
     if (req.one_address !== undefined) {
       const questions = Array.isArray(script.installation_questions) ? (script.installation_questions as unknown[]) : [];
