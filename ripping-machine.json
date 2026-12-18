@@ -12,7 +12,7 @@
     "sources": ["https://github.com/uprightbass360/automatic-ripping-machine-neu", "https://github.com/uprightbass360/automatic-ripping-machine-ui"]
   },
   "script": {
-    "version": "1.0.5",
+    "version": "1.0.6",
     "changeLog": "Installs on busy hard drives, where the ripper's first start can take more than 10 minutes"
   },
   "installation_questions": [
@@ -122,5 +122,6 @@
       "timeout": 2700,
       "retries": 0
     }
-  ]
+  ],
+  "clean_stop_exit_codes": { "ripper": [2] }
 }
