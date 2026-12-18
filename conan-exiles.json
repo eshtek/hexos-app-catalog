@@ -5,7 +5,7 @@
     "name": "Conan Exiles Enhanced",
     "description": "An open-world survival game in the brutal lands of Conan the Barbarian, rebuilt on Unreal Engine 5. Survive, build and conquer, alone or with friends.",
     "icon": "conan-exiles/icon.png",
-    "version": "1.0.3",
+    "version": "1.0.5",
     "categories": ["games"],
     "screenshots": [
       "conan-exiles/screenshot-1.jpg",
@@ -19,8 +19,8 @@
     "sources": ["https://github.com/indifferentbroccoli/conan-exiles-enhanced-server-docker"]
   },
   "script": {
-    "version": "1.0.0",
-    "changeLog": "Initial curation: a Conan Exiles Enhanced server that players join on the server's own address, one folder and set of ports per copy"
+    "version": "1.0.1",
+    "changeLog": "Runs indifferentbroccoli/conan-exiles-enhanced-server-docker v1.0.5."
   },
   "requirements": {
     "locations": ["ApplicationsPerformance"],
@@ -79,7 +79,7 @@
   "app_values": {
     "image": {
       "repository": "indifferentbroccoli/conan-exiles-enhanced-server-docker",
-      "tag": "v1.0.3@sha256:b4b824d1f3d1baecd46d21e62e857f47dd0598e03352a8361fb9829540ce4d7c",
+      "tag": "v1.0.5@sha256:2d8dc0cbf75408de015eb47fe8c51e958a1c76089f084468193c03823faf6778",
       "pull_policy": "missing"
     },
     "restart_policy": "unless-stopped",
