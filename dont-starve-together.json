@@ -34,8 +34,8 @@
     ]
   },
   "script": {
-    "version": "2.1.1",
-    "changeLog": "Runs superjump22/dontstarvetogether public-768513."
+    "version": "2.1.2",
+    "changeLog": "Runs superjump22/dontstarvetogether public-768736."
   },
   "requirements": {
     "locations": [
@@ -86,7 +86,7 @@
   "app_values": {
     "image": {
       "repository": "superjump22/dontstarvetogether",
-      "tag": "public-768513@sha256:c068895761ce58d4c5b86d6d90dd1c73cf08b688cfa9ba5d9d3af3d9a1a39ce3",
+      "tag": "public-768736@sha256:ee97d21987b262efcd1fe155ef115cbc476a6ca77e1f33f54546e0776b83d509",
       "pull_policy": "missing"
     },
     "restart_policy": "unless-stopped",
