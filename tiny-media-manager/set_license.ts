@@ -16,6 +16,15 @@ import type { ContextMount, HookContext } from "../_lib/hook_context";
 
 const APPS_UID = 568;
 
+/** Hooks run as root on the host; chown is a no-op anywhere else (a non-root test run), so ignore EPERM there. */
+function chownBestEffort(path: string): void {
+  try {
+    chownSync(path, APPS_UID, APPS_UID);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code !== "EPERM") throw err;
+  }
+}
+
 /** tinyMediaManager's data folder is mounted at /data; its settings (and the license) live in /data/data. */
 function dataMount(mounts: ContextMount[]): ContextMount | undefined {
   return (
@@ -53,10 +62,10 @@ export async function run(ctx: HookContext) {
   const settingsDir = `${data!.localPath}/data`;
   const licensePath = `${settingsDir}/tmm.lic`;
   mkdirSync(settingsDir, { recursive: true });
-  chownSync(settingsDir, APPS_UID, APPS_UID);
+  chownBestEffort(settingsDir);
   // No trailing newline, per the tinyMediaManager docs.
   writeFileSync(licensePath, code, { mode: 0o600 });
-  chownSync(licensePath, APPS_UID, APPS_UID);
+  chownBestEffort(licensePath);
   ctx.log("Wrote tinyMediaManager license to /data/data/tmm.lic before first start");
 
   await ctx.emitCheckpoint("license", "License applied; tinyMediaManager will start already licensed");
