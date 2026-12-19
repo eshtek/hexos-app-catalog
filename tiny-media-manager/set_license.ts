@@ -1,12 +1,31 @@
-// onAfterInstall: if a license code was entered at install, write it to
-// /data/tmm.lic (where tinyMediaManager reads its license) and restart the app
-// so it takes effect. Blank license -> do nothing (free version), and an
-// existing tmm.lic is left alone.
-import { writeFileSync } from "node:fs";
+// onBeforeInstall: if a license code was entered at install, write it to
+// /data/data/tmm.lic before the container is ever created, so the app boots
+// already licensed - no restart needed, and no unlicensed first run. Blank
+// license -> do nothing (free version). Only runs on a fresh install, so an
+// existing install's tmm.lic is never touched by this.
+//
+// /data/data, not /data: confirmed against a live instance that tinyMediaManager
+// reads its license from its own settings folder - the same place as tmm.json and
+// movies.db - one level below the content folder (/data) the chart mounts, even
+// though every guide (including this image's own install question) says to drop
+// tmm.lic at the content folder's root. A license sitting there is silently
+// never picked up; nothing logs that it was ignored.
+import { chownSync, mkdirSync, writeFileSync } from "node:fs";
 
 import type { ContextMount, HookContext } from "../_lib/hook_context";
 
-/** tinyMediaManager's data folder is mounted at /data; the license lives at /data/tmm.lic. */
+const APPS_UID = 568;
+
+/** Hooks run as root on the host; chown is a no-op anywhere else (a non-root test run), so ignore EPERM there. */
+function chownBestEffort(path: string): void {
+  try {
+    chownSync(path, APPS_UID, APPS_UID);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code !== "EPERM") throw err;
+  }
+}
+
+/** tinyMediaManager's data folder is mounted at /data; its settings (and the license) live in /data/data. */
 function dataMount(mounts: ContextMount[]): ContextMount | undefined {
   return (
     mounts.find((m) => m.containerPath === "/data") ??
@@ -40,14 +59,14 @@ export async function run(ctx: HookContext) {
   const data = dataMount(ctx.mounts);
   if (!data) ctx.fail("HexOS couldn't find tinyMediaManager's data folder");
 
+  const settingsDir = `${data!.localPath}/data`;
+  const licensePath = `${settingsDir}/tmm.lic`;
+  mkdirSync(settingsDir, { recursive: true });
+  chownBestEffort(settingsDir);
   // No trailing newline, per the tinyMediaManager docs.
-  writeFileSync(`${data!.localPath}/tmm.lic`, code, { mode: 0o600 });
-  ctx.log("Wrote tinyMediaManager license to /data/tmm.lic");
+  writeFileSync(licensePath, code, { mode: 0o600 });
+  chownBestEffort(licensePath);
+  ctx.log("Wrote tinyMediaManager license to /data/data/tmm.lic before first start");
 
-  if (ctx.restartApp) {
-    await ctx.restartApp();
-    await ctx.emitCheckpoint("license", "License applied; restarted tinyMediaManager");
-  } else {
-    await ctx.emitCheckpoint("license", "License applied; it takes effect on the next restart");
-  }
+  await ctx.emitCheckpoint("license", "License applied; tinyMediaManager will start already licensed");
 }
