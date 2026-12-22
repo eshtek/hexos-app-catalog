@@ -1,8 +1,8 @@
 {
   "version": 6,
   "script": {
-    "version": "1.0.0",
-    "changeLog": "Initial curation"
+    "version": "1.0.1",
+    "changeLog": "Forgejo's root URL follows its HexOS Anywhere address (never an address you set yourself), and comes back after a script update."
   },
   "requirements": {
     "locations": [
@@ -135,6 +135,33 @@
           }
         }
       ]
+    },
+    {
+      "id": "anywhere-address",
+      "title": "Enable Anywhere for Forgejo",
+      "description": "Enabling Anywhere for Forgejo",
+      "summary": "Forgejo's links use its Anywhere address while one exists, and its home address when it doesn't. HexOS runs this again when the address changes.",
+      "kind": "maintain",
+      "events": ["userAction"],
+      "rerun": "converge",
+      "rerunsOn": ["remote-address"],
+      "surfaces": ["card"],
+      "script": "forgejo/anywhere.ts",
+      "entrypoint": "anywhere",
+      "timeout": 600,
+      "retries": 0
+    },
+    {
+      "id": "restore-anywhere-address",
+      "title": "Restore Forgejo's Anywhere address after an update",
+      "description": "Restoring Forgejo's address",
+      "kind": "maintain",
+      "events": ["onAfterUpgrade"],
+      "optional": true,
+      "script": "forgejo/anywhere.ts",
+      "entrypoint": "afterUpdate",
+      "timeout": 600,
+      "retries": 0
     }
   ]
 }
