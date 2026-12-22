@@ -150,7 +150,7 @@
       "id": "configure-plex",
       "title": "Pre-configure Plex",
       "description": "Setting up Plex server",
-      "summary": "Links Plex to your Plex account and adds a library for each media folder. Also limits streams from outside your network to 20 Mbps.",
+      "summary": "Enables library scans and adds missing libraries. On a newly claimed server, limits streams from outside your network to 20 Mbps.",
       "events": [
         "onAfterInstall",
         "userAction"
@@ -161,7 +161,7 @@
       ],
       "optional": true,
       "userOptional": {
-        "description": "Sign in to your Plex account to automatically claim your server, set preferences, and create media libraries. By enabling this, you agree that HexOS will accept the Plex Terms of Service on your behalf.",
+        "description": "Sign in to claim a new server or use its existing Plex account. When HexOS recognizes the claim, setup keeps the server name and remote stream limit. It enables scans and server publishing and adds missing libraries. By enabling this, you agree that HexOS will accept the Plex Terms of Service on your behalf.",
         "default": true,
         "link": {
           "url": "https://www.plex.tv/about/privacy-legal/plex-terms-of-service/",
@@ -173,7 +173,7 @@
           "type": "oauth",
           "id": "plex_login",
           "name": "Sign in to Plex",
-          "description": "Link this server to your Plex account for remote access and automatic library setup.",
+          "description": "Sign in to claim a new server or use its existing Plex account. When HexOS recognizes the claim, it keeps the server name and remote stream limit. Setup can change scans and network settings and add missing libraries. You can skip it.",
           "provider": "plex",
           "flow": {
             "type": "pin",
@@ -197,7 +197,7 @@
             "key": "server_name",
             "required": false,
             "default": "HexOS Plex",
-            "description": "The name your Plex server will appear as to you and your friends.",
+            "description": "HexOS uses this name when it claims a new server.",
             "placeholder": "HexOS Plex"
           }
         }

@@ -86,10 +86,13 @@ describe("the catalog's hooks", () => {
     expect(hook?.summary).not.toMatch(/\b(match|test)\b/);
   });
 
-  test.each(["emby", "plex"])("Pre-configure %s says it limits streams from outside the network too, in a sentence of its own", (app) => {
+  test.each([
+    ["emby", "Also limits streams from outside your network to 20 Mbps."],
+    ["plex", "On a newly claimed server, limits streams from outside your network to 20 Mbps."],
+  ])("Pre-configure %s gives the applicable remote stream limit in a sentence of its own", (app, limit) => {
     const script = scripts.find((each) => each.app === app)?.script;
     const summary = (script?.hooks as Hook[]).find((each) => each.id === `configure-${app}`)?.summary;
-    expect(sentencesOf(summary)).toContain("Also limits streams from outside your network to 20 Mbps.");
+    expect(sentencesOf(summary)).toContain(limit);
   });
 });
 
