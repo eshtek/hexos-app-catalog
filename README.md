@@ -56,6 +56,7 @@ Install scripts are JSON configurations that automate app deployment on HexOS â€
 | [Maintainerr](maintainerr.json) | Rule-based clean-up of watched media |
 | [Mealie](mealie.json) | Recipe Management |
 | [Memos](memos.json) | Note taking tool |
+| [Mihrab](mihrab.json) | Prayer times, and the Quran in Nextcloud's music players ([notes](mihrab/README.md)) |
 | [Minecraft](minecraft.json) | Minecraft Java Edition server |
 | [Minecraft Bedrock](minecraft-bedrock.json) | Minecraft Bedrock Edition server, for phones, consoles and Windows |
 | [MKVToolNix](mkvtoolnix.json) | A set of tools to create, alter and inspect Matroska files |
