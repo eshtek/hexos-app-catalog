@@ -13,11 +13,13 @@ import type { HookContext } from "../_lib/hook_context";
  * run still knows it as its own after the relay renames it. Forgejo reads only FORGEJO__ envs into
  * app.ini, so the marker changes nothing in the app.
  *
- * An https ROOT_URL makes Forgejo mark its session cookie Secure (COOKIE_SECURE defaults to it),
- * and a browser drops that cookie over plain http, so sign-in at the home address would stop
- * working. While HexOS has set the address, it also sets COOKIE_SECURE=false, which is what the
- * cookie already was with the http home address. HEXOS_SET_COOKIE_SECURE says HexOS added it; a
- * COOKIE_SECURE the owner set themselves is left as it is.
+ * An https ROOT_URL makes Forgejo mark its session and CSRF cookies Secure (COOKIE_SECURE defaults
+ * to it), so while Forgejo uses its Anywhere address the owner signs in there: a browser drops those
+ * cookies over the plain http home address. HexOS never sets COOKIE_SECURE=false to keep that address
+ * working, since a session cookie for an https site must not travel over http. An earlier draft of
+ * this hook did set it, as FORGEJO__session__COOKIE_SECURE=false beside HEXOS_SET_COOKIE_SECURE=1.
+ * Each run takes out exactly that pair, only when there is one of each with those values. Any other
+ * COOKIE_SECURE is the owner's and stays as it is.
  *
  * A script update writes the app's values back from the script: root_url returns to the home address
  * and additional_envs loses the marker. `afterUpdate` (onAfterUpgrade) puts the Anywhere address back.
@@ -25,7 +27,7 @@ import type { HookContext } from "../_lib/hook_context";
 
 const OURS_ENV = "HEXOS_SET_ROOT_URL";
 const COOKIE_ENV = "FORGEJO__session__COOKIE_SECURE";
-const OURS_COOKIE_ENV = "HEXOS_SET_COOKIE_SECURE";
+const OLD_COOKIE_MARKER = "HEXOS_SET_COOKIE_SECURE";
 const HOSTNAME = /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/i;
 
 interface Env {
@@ -58,7 +60,7 @@ export function planRootUrl(current: string, names: readonly string[], ours: str
       return { ours: isOurs ? undefined : target, message: `Forgejo already uses ${target}` };
     }
     if (isOurs || same(current, home) || names.some((name) => same(current, `https://${name}`))) {
-      return { root_url: target, ours: target, message: `Forgejo now uses ${target}` };
+      return { root_url: target, ours: target, message: `Forgejo now uses ${target}. Sign in to Forgejo there.` };
     }
     return { message: "Forgejo uses an address of your own, so HexOS leaves it as it is" };
   }
@@ -69,20 +71,23 @@ export function planRootUrl(current: string, names: readonly string[], ours: str
   return { message: "Forgejo uses an address of your own, so HexOS leaves it as it is" };
 }
 
+/** The envs with HexOS's address marker set to `ours` (the address HexOS set) or taken out (null). */
+export function withMarker(envs: readonly Env[], ours: string | null): Env[] {
+  const rest = envs.filter((env) => env.name !== OURS_ENV);
+  return ours === null ? rest : [...rest, { name: OURS_ENV, value: ours }];
+}
+
 /**
- * The envs with HexOS's own entries set for `ours` (the address HexOS set) or taken out (null).
- * The cookie setting is added only when the owner has none, and taken out only when HexOS added it.
+ * The envs without the pair the earlier draft added, when it is exactly what that draft wrote: one
+ * HEXOS_SET_COOKIE_SECURE=1 and one FORGEJO__session__COOKIE_SECURE=false. Anything else (an edited
+ * value, a second entry, one without the other) is left as it is.
  */
-export function withMarkers(envs: readonly Env[], ours: string | null): Env[] {
-  const cookieIsOurs = envs.some((env) => env.name === OURS_COOKIE_ENV);
-  const ownCookie = !cookieIsOurs && envs.some((env) => env.name === COOKIE_ENV);
-  const rest = envs.filter(
-    (env) => env.name !== OURS_ENV && env.name !== OURS_COOKIE_ENV && !(cookieIsOurs && env.name === COOKIE_ENV),
-  );
-  if (ours === null) return rest;
-  const added = [{ name: OURS_ENV, value: ours }];
-  if (!ownCookie) added.push({ name: COOKIE_ENV, value: "false" }, { name: OURS_COOKIE_ENV, value: "1" });
-  return [...rest, ...added];
+export function withoutOldCookiePair(envs: readonly Env[]): Env[] {
+  const markers = envs.filter((env) => env.name === OLD_COOKIE_MARKER);
+  const cookies = envs.filter((env) => env.name === COOKIE_ENV);
+  if (markers.length !== 1 || markers[0].value !== "1") return [...envs];
+  if (cookies.length !== 1 || cookies[0].value !== "false") return [...envs];
+  return envs.filter((env) => env.name !== OLD_COOKIE_MARKER && env.name !== COOKIE_ENV);
 }
 
 /** The owner's card action, and the run HexOS starts when the app's Anywhere address changes. */
@@ -126,12 +131,14 @@ async function sync(ctx: HookContext, afterUpdate: boolean) {
   let plan: Plan | undefined;
   const changed = await ctx.updateAppValues!((values) => {
     const forgejo = (values.forgejo ??= {}) as ForgejoValues;
-    const envs = Array.isArray(forgejo.additional_envs) ? forgejo.additional_envs : [];
+    const found = Array.isArray(forgejo.additional_envs) ? forgejo.additional_envs : [];
+    const envs = withoutOldCookiePair(found);
+    if (envs.length !== found.length) forgejo.additional_envs = envs;
     const current = typeof forgejo.root_url === "string" ? forgejo.root_url : home;
     const ours = envs.find((env) => env.name === OURS_ENV)?.value;
     plan = planRootUrl(current, names, ours, home);
     if (plan.root_url !== undefined) forgejo.root_url = plan.root_url;
-    if (plan.ours !== undefined) forgejo.additional_envs = withMarkers(envs, plan.ours);
+    if (plan.ours !== undefined) forgejo.additional_envs = withMarker(envs, plan.ours);
   });
 
   if (changed) await ctx.emitCheckpoint("update", plan!.message);

@@ -10,10 +10,13 @@ const LAN_ENVS = [
   { name: "FORGEJO__server__DOMAIN", value: "192.168.1.20" },
   { name: "FORGEJO__server__SSH_DOMAIN", value: "192.168.1.20" },
 ];
-const MOVED_ENVS = [
-  { name: "HEXOS_SET_ROOT_URL", value: TARGET },
-  { name: "FORGEJO__session__COOKIE_SECURE", value: "false" },
-  { name: "HEXOS_SET_COOKIE_SECURE", value: "1" },
+const MOVED_ENVS = [{ name: "HEXOS_SET_ROOT_URL", value: TARGET }];
+const COOKIE = "FORGEJO__session__COOKIE_SECURE";
+const OLD_MARKER = "HEXOS_SET_COOKIE_SECURE";
+// What an earlier draft of the hook wrote beside the address marker.
+const OLD_PAIR = [
+  { name: COOKIE, value: "false" },
+  { name: OLD_MARKER, value: "1" },
 ];
 
 function makeCtx(values: Record<string, unknown>, names: string[]) {
@@ -100,13 +103,60 @@ test("the hook goes back home and drops only what it added once Anywhere is off"
   expect(values.forgejo.additional_envs).toEqual(LAN_ENVS);
 });
 
-test("sign-in at the home address keeps working: the session cookie is not marked Secure after the move", async () => {
-  const values = installed();
-  const { ctx } = makeCtx(values, [NAME]);
+test("the move never turns the Secure cookie off for the https address", async () => {
+  for (const names of [[NAME], ["forgejo.new-name.example.com"], []]) {
+    const values = installed();
+    await anywhere(makeCtx(values, [NAME]).ctx as any);
+    await anywhere(makeCtx(values, names).ctx as any);
+    expect(values.forgejo.additional_envs.map((env) => env.name)).not.toContain(COOKIE);
+    expect(values.forgejo.additional_envs.map((env) => env.name)).not.toContain(OLD_MARKER);
+  }
+});
 
-  await anywhere(ctx as any);
+test("the moved message tells the owner where to sign in", () => {
+  expect(planRootUrl(HOME, [NAME], undefined, HOME).message).toContain("Sign in to Forgejo there");
+});
 
-  expect(values.forgejo.additional_envs).toContainEqual({ name: "FORGEJO__session__COOKIE_SECURE", value: "false" });
+test("an earlier draft's exact cookie pair is taken out on any run, and nothing else is", async () => {
+  for (const [names, root] of [
+    [[NAME], TARGET],
+    [["forgejo.new-name.example.com"], "https://forgejo.new-name.example.com"],
+    [[], HOME],
+  ] as const) {
+    const values = { forgejo: { root_url: TARGET, additional_envs: [...LAN_ENVS, ...MOVED_ENVS, ...OLD_PAIR] } };
+    await anywhere(makeCtx(values, [...names]).ctx as any);
+    expect(values.forgejo.root_url).toBe(root);
+    expect(values.forgejo.additional_envs.filter((env) => env.name.includes("COOKIE"))).toEqual([]);
+    expect(values.forgejo.additional_envs.slice(0, 2)).toEqual(LAN_ENVS);
+  }
+});
+
+test("the earlier draft's pair is taken out after a script update too, and on an owner's own address", async () => {
+  const own = "https://git.owner-domain.example";
+  const values = { forgejo: { root_url: own, additional_envs: [...LAN_ENVS, ...OLD_PAIR] } };
+  await afterUpdate(makeCtx(values, [NAME]).ctx as any);
+  expect(values.forgejo.root_url).toBe(own);
+  expect(values.forgejo.additional_envs).toEqual(LAN_ENVS);
+});
+
+test("an edited, doubled or lone cookie entry is the owner's and is left exactly as it is", async () => {
+  const cases: { name: string; value: string }[][] = [
+    [{ name: COOKIE, value: "true" }, { name: OLD_MARKER, value: "1" }],
+    [{ name: COOKIE, value: "False" }, { name: OLD_MARKER, value: "1" }],
+    [{ name: COOKIE, value: "false" }, { name: OLD_MARKER, value: "0" }],
+    [{ name: COOKIE, value: "false" }, { name: OLD_MARKER, value: "yes" }],
+    [{ name: COOKIE, value: "false" }, { name: OLD_MARKER, value: "1" }, { name: OLD_MARKER, value: "1" }],
+    [{ name: COOKIE, value: "false" }, { name: COOKIE, value: "false" }, { name: OLD_MARKER, value: "1" }],
+    [{ name: OLD_MARKER, value: "1" }],
+    [{ name: COOKIE, value: "false" }],
+  ];
+  for (const extra of cases) {
+    for (const names of [[NAME], []]) {
+      const values = { forgejo: { root_url: TARGET, additional_envs: [...LAN_ENVS, ...MOVED_ENVS, ...extra] } };
+      await anywhere(makeCtx(values, names).ctx as any);
+      expect(values.forgejo.additional_envs.filter((env) => env.name === COOKIE || env.name === OLD_MARKER)).toEqual(extra);
+    }
+  }
 });
 
 test("a COOKIE_SECURE the owner set is kept through the move, a rename and the way back", async () => {
@@ -124,13 +174,18 @@ test("a COOKIE_SECURE the owner set is kept through the move, a rename and the w
   expect(values.forgejo.additional_envs).toEqual([...LAN_ENVS, own]);
 });
 
-test("a rename keeps exactly one cookie setting", async () => {
-  const values = { forgejo: { root_url: TARGET, additional_envs: [...LAN_ENVS, ...MOVED_ENVS] } };
+test("a rename moves the marker and keeps the owner's other envs in place", async () => {
+  const other = { name: "FORGEJO__mailer__ENABLED", value: "true" };
+  const values = { forgejo: { root_url: TARGET, additional_envs: [...LAN_ENVS, other, ...MOVED_ENVS] } };
 
   await anywhere(makeCtx(values, ["forgejo.new-name.example.com"]).ctx as any);
 
   expect(values.forgejo.root_url).toBe("https://forgejo.new-name.example.com");
-  expect(values.forgejo.additional_envs.filter((env) => env.name === "FORGEJO__session__COOKIE_SECURE")).toHaveLength(1);
+  expect(values.forgejo.additional_envs).toEqual([
+    ...LAN_ENVS,
+    other,
+    { name: "HEXOS_SET_ROOT_URL", value: "https://forgejo.new-name.example.com" },
+  ]);
 });
 
 test("the hook leaves an owner's own address alone and skips", async () => {

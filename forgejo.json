@@ -140,7 +140,7 @@
       "id": "anywhere-address",
       "title": "Enable Anywhere for Forgejo",
       "description": "Enabling Anywhere for Forgejo",
-      "summary": "Forgejo's links use its Anywhere address while one exists, and its home address when it doesn't. HexOS runs this again when the address changes.",
+      "summary": "Use the Anywhere address to sign in and share Forgejo links. Turn off Anywhere to switch back to the home address.",
       "kind": "maintain",
       "events": ["userAction"],
       "rerun": "converge",
