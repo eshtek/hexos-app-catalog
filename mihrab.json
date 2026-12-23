@@ -1,0 +1,168 @@
+{
+  "version": 6,
+  "custom": true,
+  "metadata": {
+    "name": "Mihrab",
+    "description": "Prayer times that match the published timetables of 28 authorities, on a page of their own and for your other apps. With Nextcloud, everyone gets their own city, and the Quran in their music player.",
+    "icon": "mihrab/icon.svg",
+    "version": "0.1.0",
+    "categories": [
+      "productivity"
+    ],
+    "keywords": [
+      "prayer times",
+      "salah",
+      "adhan",
+      "islam",
+      "muslim",
+      "quran",
+      "ramadan",
+      "hijri",
+      "qibla"
+    ],
+    "homepage": "https://github.com/MihrabHQ/mihrab-cli",
+    "sources": [
+      "https://github.com/MihrabHQ/mihrab-cli"
+    ],
+    "screenshots": [
+      "mihrab/screenshot.png"
+    ]
+  },
+  "script": {
+    "version": "1.0.0",
+    "changeLog": "Runs ghcr.io/mihrabhq/mihrab-cli 0.1.0."
+  },
+  "requirements": {
+    "locations": [
+      "ApplicationsPerformance"
+    ],
+    "specifications": [
+      "1CORE",
+      "256MB",
+      "256MBRAM"
+    ],
+    "permissions": [
+      "READ_WRITE_LOCATIONS"
+    ],
+    "ports": [
+      3847
+    ]
+  },
+  "installation_questions": [
+    {
+      "question": "City",
+      "description": "The city whose prayer times Mihrab opens with. Leave it empty to choose on its page. In Nextcloud, everyone chooses their own.",
+      "placeholder": "Stockholm",
+      "type": "text",
+      "key": "city",
+      "required": false
+    },
+    {
+      "question": "Country",
+      "description": "Only needed where several cities have the name, such as London. A name or a two-letter code.",
+      "placeholder": "SE",
+      "type": "text",
+      "key": "country",
+      "required": false
+    },
+    {
+      "question": "Check for newer timetables",
+      "description": "Once a week, Mihrab asks GitHub for corrections and Hijri months that were published since this version. Without it, Mihrab never uses the internet.",
+      "type": "boolean",
+      "key": "auto_sync",
+      "required": false,
+      "default": false
+    }
+  ],
+  "ensure_directories_exists": [
+    {
+      "path": "$LOCATION(ApplicationsPerformance)"
+    },
+    {
+      "path": "$LOCATION(ApplicationsPerformance)/mihrab/data",
+      "owner": {
+        "user": "apps"
+      },
+      "snapshot": {
+        "id": "data"
+      }
+    }
+  ],
+  "app_values": {
+    "image": {
+      "repository": "ghcr.io/mihrabhq/mihrab-cli",
+      "tag": "0.1.0",
+      "pull_policy": "missing"
+    },
+    "command": [
+      "serve",
+      "--host",
+      "0.0.0.0",
+      "--port",
+      "3847"
+    ],
+    "restart_policy": "unless-stopped",
+    "run_as_custom_user": true,
+    "run_as": {
+      "user": 568,
+      "group": 568
+    },
+    "envs": [
+      {
+        "name": "MIHRAB_CITY",
+        "value": "$IF($QUESTION(city), $QUESTION(city), \"\")"
+      },
+      {
+        "name": "MIHRAB_COUNTRY",
+        "value": "$IF($QUESTION(country), $QUESTION(country), \"\")"
+      },
+      {
+        "name": "MIHRAB_AUTO_SYNC",
+        "value": "$IF($QUESTION(auto_sync), 1, 0)"
+      },
+      {
+        "name": "XDG_CACHE_HOME",
+        "value": "/data/cache"
+      },
+      {
+        "name": "XDG_CONFIG_HOME",
+        "value": "/data/config"
+      }
+    ],
+    "ports": [
+      {
+        "bind_mode": "published",
+        "port_number": "$PORT(3847)",
+        "container_port": 3847,
+        "protocol": "tcp",
+        "host_ips": []
+      }
+    ],
+    "portals": [
+      {
+        "name": "Web UI",
+        "scheme": "http",
+        "use_node_ip": true,
+        "host": "",
+        "port": "$PORT(3847)",
+        "path": "/"
+      }
+    ],
+    "storage": [
+      {
+        "type": "host_path",
+        "mount_path": "/data",
+        "host_path_config": {
+          "path": "$LOCATION(ApplicationsPerformance)/mihrab/data"
+        }
+      }
+    ],
+    "resources": {
+      "enable_resource_limits": true,
+      "limits": {
+        "cpus": "$CPUS(25%, 1)",
+        "memory": "$MEMORY(2%, 512)"
+      }
+    }
+  }
+}
