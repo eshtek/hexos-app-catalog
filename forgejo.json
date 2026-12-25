@@ -2,7 +2,7 @@
   "version": 6,
   "script": {
     "version": "1.0.1",
-    "changeLog": "Forgejo's root URL follows its HexOS Anywhere address (never an address you set yourself), and comes back after a script update."
+    "changeLog": "Move Forgejo to its Anywhere address when you choose to, and back"
   },
   "requirements": {
     "locations": [
@@ -18,7 +18,8 @@
     "ports": [
       30142,
       30143
-    ]
+    ],
+    "one_address": "address"
   },
   "ensure_directories_exists": [
     {
@@ -44,10 +45,20 @@
       }
     }
   ],
+  "installation_questions": [
+    {
+      "question": "Web address",
+      "description": "Leave this as it is. To use Forgejo away from home, turn on its HexOS Anywhere address and click Enable Anywhere for Forgejo. Change it only if you run your own proxy: then enter the full address, including https:// and with no slash at the end.",
+      "type": "text",
+      "key": "address",
+      "required": true,
+      "default": "http://$SERVER_LAN_IP:$PORT(30142)"
+    }
+  ],
   "app_values": {
     "forgejo": {
       "db_password": "$RANDOM_STRING(32)",
-      "root_url": "http://$SERVER_LAN_IP:$PORT(30142)",
+      "root_url": "$QUESTION(address)",
       "additional_envs": [
         {
           "name": "FORGEJO__server__DOMAIN",
@@ -137,29 +148,59 @@
       ]
     },
     {
-      "id": "anywhere-address",
+      "id": "use-anywhere-address",
       "title": "Enable Anywhere for Forgejo",
       "description": "Enabling Anywhere for Forgejo",
-      "summary": "Use the Anywhere address to sign in and share Forgejo links. Turn off Anywhere to switch back to the home address.",
+      "summary": "Moves Forgejo to its Anywhere address. Sign-in at the home address then stops working. Use the Anywhere address at home too.",
       "kind": "maintain",
-      "events": ["userAction"],
+      "events": [
+        "userAction"
+      ],
       "rerun": "converge",
-      "rerunsOn": ["remote-address"],
-      "surfaces": ["card"],
+      "surfaces": [
+        "card"
+      ],
       "script": "forgejo/anywhere.ts",
-      "entrypoint": "anywhere",
+      "entrypoint": "useAnywhere",
       "timeout": 600,
       "retries": 0
     },
     {
-      "id": "restore-anywhere-address",
-      "title": "Restore Forgejo's Anywhere address after an update",
-      "description": "Restoring Forgejo's address",
+      "id": "anywhere-address",
+      "title": "Keep Anywhere working for Forgejo",
+      "description": "Keeping Anywhere working for Forgejo",
+      "summary": "After you move Forgejo to its Anywhere address, HexOS follows a rename. Turning the address off moves it home.",
       "kind": "maintain",
-      "events": ["onAfterUpgrade"],
-      "optional": true,
+      "events": [
+        "userAction"
+      ],
+      "rerun": "converge",
+      "rerunsOn": [
+        "remote-address"
+      ],
+      "surfaces": [
+        "card"
+      ],
       "script": "forgejo/anywhere.ts",
-      "entrypoint": "afterUpdate",
+      "entrypoint": "follow",
+      "timeout": 600,
+      "retries": 0
+    },
+    {
+      "id": "use-home-address",
+      "title": "Use its home address",
+      "description": "Moving Forgejo back to its home address",
+      "summary": "Moves Forgejo back to its home address. Sign-in at home works again.",
+      "kind": "maintain",
+      "events": [
+        "userAction"
+      ],
+      "rerun": "converge",
+      "surfaces": [
+        "card"
+      ],
+      "script": "forgejo/anywhere.ts",
+      "entrypoint": "useHome",
       "timeout": 600,
       "retries": 0
     }
