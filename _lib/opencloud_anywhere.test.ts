@@ -347,6 +347,79 @@ test("a restore that brought the folders back without the file: the click writes
   expect(b.live.opencloud).toMatchObject({ app_url: AWAY, extra_hosts: [own(NAME)] });
 });
 
+const OTHER = "files.k7q2m9.relay.hexos.com";
+const moved = (hosts: object[] = [own(NAME)]) => chart({ app_url: AWAY, extra_hosts: hosts });
+
+test("the follower keeps the entry and the file when the note is missing or names an old address", async () => {
+  upAlways();
+  for (const state of [undefined, { url: `https://${OTHER}`, previousUrl: HOME }]) {
+    const b = box(moved([LAN_ENTRY, own(NAME)]), { opencloud: [NAME] }, { state, service: SIGN_IN_SERVICE });
+    await follow(b.ctx);
+    await follow(b.ctx);
+    expect(b.live.opencloud).toMatchObject({ app_url: AWAY, extra_hosts: [LAN_ENTRY, own(NAME)] });
+    expect(b.service()).toBe(SIGN_IN_SERVICE);
+  }
+});
+
+test("a follow never takes the file while another name still leads to the container", async () => {
+  upAlways();
+  const b = box(chart({ app_url: OWN, extra_hosts: [own(OTHER)] }), { opencloud: [NAME] }, { state: { url: AWAY, previousUrl: HOME }, service: SIGN_IN_SERVICE });
+  await follow(b.ctx);
+  expect(b.service()).toBe(SIGN_IN_SERVICE);
+});
+
+test("a restart that fails is tried again on the next click, and a box that can't restart says what to do", async () => {
+  upAlways();
+  const b = box(moved(), { opencloud: [NAME] });
+  let restarts = 0;
+  const ctx = b.ctx as { restartApp?: () => Promise<void> };
+  ctx.restartApp = async () => {
+    if (++restarts === 1) throw new Error("restart failed");
+  };
+  await expect(useAnywhere(b.ctx)).rejects.toThrow("restart failed");
+  await useAnywhere(b.ctx);
+  expect(restarts).toBe(2);
+  expect(b.service()).toBe(SIGN_IN_SERVICE);
+
+  const old = box(moved(), { opencloud: [NAME] });
+  await expect(useAnywhere(old.ctx)).rejects.toThrow("Stop OpenCloud and start it again");
+  expect(old.service()).toBe(SIGN_IN_SERVICE);
+});
+
+test("a step that fails takes back the note and the file it wrote", async () => {
+  upAlways();
+  const failing = box(chart(), { opencloud: [NAME] });
+  (failing.ctx as unknown as { updateAppValues: () => Promise<boolean> }).updateAppValues = async () => {
+    throw new Error("app.update failed");
+  };
+  await expect(useAnywhere(failing.ctx)).rejects.toThrow("app.update failed");
+  expect([failing.state(), failing.service()]).toEqual([null, null]);
+
+  const blocked = box(chart(), { opencloud: [NAME] });
+  // A folder where the temporary file goes makes the write fail
+  mkdirSync(join((blocked.ctx.mounts[1] as { localPath: string }).localPath, "idp.yaml.hexos-tmp"));
+  await expect(useAnywhere(blocked.ctx)).rejects.toThrow("left as it was");
+  expect(blocked.updates).toHaveLength(0);
+  expect([blocked.state(), blocked.service()]).toEqual([null, null]);
+});
+
+test("going home without a note takes the entry and the file too", async () => {
+  upAlways();
+  const b = box(moved([LAN_ENTRY, own(NAME)]), { opencloud: [NAME] }, { service: SIGN_IN_SERVICE });
+  await useHome(b.ctx);
+  expect(b.live.opencloud).toMatchObject({ app_url: HOME, extra_hosts: [LAN_ENTRY] });
+  expect(b.service()).toBeNull();
+});
+
+test("an owner's own entry for the name on another address gets no file", async () => {
+  upAlways();
+  const theirs = { hostname: NAME, ip_address: "10.0.0.7" };
+  const b = box(chart({ extra_hosts: [theirs] }), { opencloud: [NAME] });
+  await useAnywhere(b.ctx);
+  expect(b.live.opencloud).toMatchObject({ app_url: AWAY, extra_hosts: [theirs] });
+  expect(b.service()).toBeNull();
+});
+
 test("the file is there before the name, so no start finds the name with nothing behind it", async () => {
   upAlways();
   const b = box(chart(), { opencloud: [NAME] });
@@ -373,9 +446,9 @@ test("a chart without host entries, a checked certificate and the owner's own id
 
 test("an entry the owner made for the name stays, and only HexOS's own old name goes", () => {
   const theirs = { hostname: NAME, ip_address: "10.0.0.7" };
-  expect(withOwnName([theirs], NAME, undefined)).toEqual([theirs]);
-  expect(withOwnName([theirs], undefined, NAME)).toEqual([theirs]);
-  expect(withOwnName([own("old.example"), own("other.example")], NAME, "old.example")).toEqual([own("other.example"), own(NAME)]);
+  expect(withOwnName([theirs], NAME, [])).toEqual([theirs]);
+  expect(withOwnName([theirs], undefined, [NAME])).toEqual([theirs]);
+  expect(withOwnName([own("old.example"), own("other.example")], NAME, ["old.example"])).toEqual([own("other.example"), own(NAME)]);
 });
 
 // ---- the script ----

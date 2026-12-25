@@ -254,12 +254,14 @@ export interface HostEntry {
 }
 
 const LOOPBACK = "127.0.0.1";
+const isLoopback = (entry: HostEntry) => entry.ip_address === LOOPBACK;
 const sameHost = (entry: HostEntry, name: string | undefined) => name !== undefined && entry.hostname.toLowerCase() === name;
-const isOwnName = (entry: HostEntry, name: string | undefined) => sameHost(entry, name) && entry.ip_address === LOOPBACK;
+const pointsHere = (hosts: readonly HostEntry[] | undefined, name: string | undefined) =>
+  hosts?.some((entry) => isLoopback(entry) && sameHost(entry, name)) === true;
 
-/** The container's host entries with `name` pointed at itself and `previous`, the name HexOS set before, gone. */
-export function withOwnName(hosts: readonly HostEntry[], name: string | undefined, previous: string | undefined): HostEntry[] {
-  const kept = hosts.filter((entry) => !isOwnName(entry, previous) || sameHost(entry, name));
+/** The container's host entries with `name` pointed at itself and HexOS's entries for the `former` names gone. */
+export function withOwnName(hosts: readonly HostEntry[], name: string | undefined, former: readonly (string | undefined)[]): HostEntry[] {
+  const kept = hosts.filter((entry) => !isLoopback(entry) || sameHost(entry, name) || !former.some((old) => sameHost(entry, old)));
   // An entry the owner made for the same name stays theirs
   return name === undefined || kept.some((entry) => sameHost(entry, name)) ? kept : [...kept, { hostname: name, ip_address: LOOPBACK }];
 }
@@ -372,7 +374,7 @@ async function landed(ctx: HookContext, plan: Plan, ownName: string | undefined)
   const has = (want: string | undefined, got: unknown) => want === undefined || (typeof got === "string" && same(want, got));
   return has(plan.appUrl, values.app_url) && has(plan.officeUrl, values.collaboration?.url) &&
     has(plan.editorCallback, values.collaboration?.wopi_src) &&
-    (ownName === undefined || hostsOf(values)?.some((entry) => isOwnName(entry, ownName)) === true);
+    (ownName === undefined || pointsHere(hostsOf(values), ownName));
 }
 
 async function run(ctx: HookContext, plan: Planner, enableCallback = false): Promise<void> {
@@ -418,29 +420,48 @@ async function run(ctx: HookContext, plan: Planner, enableCallback = false): Pro
     await ctx.skipCheckpoint("confirm");
     return;
   }
-  // A move, and the owner's click, set the name; a follow that moves nothing keeps what is there
   const hosts = hostsOf(values);
-  const previousName = hostOf(state?.url);
-  const target = hostOf(result.state?.url);
   const servicePath = configMount(ctx)?.localPath && `${configMount(ctx)!.localPath}/idp.yaml`;
   const service = servicePath ? readText(servicePath) : undefined;
-  const wantsName = enableCallback || result.appUrl !== undefined || hosts?.some((entry) => isOwnName(entry, previousName));
+  const isOurs = service === undefined || service === SIGN_IN_SERVICE;
+  // The names come from the settings too: a restore can bring back a note that is missing or names an old address
+  const former = [hostOf(state?.url), hostOf(current.appUrl)];
+  const name = hostOf(result.appUrl ?? current.appUrl);
+  // A move, and the owner's click, set the name; a follow that moves nothing keeps what is there
+  const wantsName = enableCallback || result.appUrl !== undefined;
   // OpenCloud has to skip the certificate check on itself, as the script sets it, and an idp.yaml the owner wrote is theirs
-  const ownName = hosts && servicePath && wantsName && values.insecure === true && (service === undefined || service === SIGN_IN_SERVICE)
-    ? target
-    : undefined;
-  const wroteService = ownName !== undefined && service === undefined;
-  const moveName = (entries: readonly HostEntry[]) => withOwnName(entries, ownName, previousName);
-  const nameChanges = hosts !== undefined && JSON.stringify(moveName(hosts)) !== JSON.stringify(hosts);
+  const canPoint = servicePath !== undefined && values.insecure === true && isOurs;
+  const setsName = canPoint && wantsName && result.state != null;
+  const leaves = former.filter((old) => old !== name || (values.insecure !== true && isOurs));
+  const moveName = (entries: readonly HostEntry[]) => withOwnName(entries, setsName ? name : undefined, leaves);
+  const wantedHosts = hosts && moveName(hosts);
+  const nameChanges = JSON.stringify(wantedHosts) !== JSON.stringify(hosts);
+  const ownName = pointsHere(wantedHosts, name) ? name : undefined;
+  const writesService = ownName !== undefined && canPoint && service === undefined;
+  const takeServiceBack = () => {
+    if (writesService && readText(servicePath!) === SIGN_IN_SERVICE) rmSync(servicePath!, { force: true });
+  };
+  // Takes back only what this run wrote, and keeps it when another run already set what it says
+  const takeBack = async () => {
+    try {
+      if (await landed(ctx, result, ownName).catch(() => false)) return;
+      takeServiceBack();
+      const ours = JSON.stringify(readState(statePath)) === JSON.stringify(result.state && parseState(JSON.stringify(result.state)));
+      if (ours) writeState(folder, statePath, state);
+    } catch {
+      // The first error is the one the owner needs
+    }
+  };
 
-  // The note goes first: a note that can't be saved stops the run before OpenCloud changes, and an
-  // update that fails puts the note back, so the note never says HexOS set an address it didn't
+  // The note and the file go first: when one can't be saved the run stops before OpenCloud changes, and
+  // an update that fails puts both back, so the note never says HexOS set an address it didn't
   try {
     writeState(folder, statePath, result.state);
     // Before the name: OpenCloud can't check a sign-in at a name nothing answers
-    if (wroteService) writeWhole(servicePath!, SIGN_IN_SERVICE);
+    if (writesService) writeWhole(servicePath!, SIGN_IN_SERVICE);
   } catch (error) {
-    ctx.fail("HexOS couldn't save its note in OpenCloud's folder, so OpenCloud was left as it was. Run this again.", [
+    await takeBack();
+    ctx.fail("HexOS couldn't save its files in OpenCloud's folders, so OpenCloud was left as it was. Run this again.", [
       { label: "Reason", value: error instanceof Error ? error.message : String(error) },
     ]);
   }
@@ -462,27 +483,36 @@ async function run(ctx: HookContext, plan: Planner, enableCallback = false): Pro
         if (result.officeUrl !== undefined) opencloud.collaboration = { ...(opencloud.collaboration ?? {}), url: result.officeUrl };
       });
     } catch (error) {
-      try {
-        // Take back only our own note, and keep it when another run already set what it says
-        const ours = JSON.stringify(readState(statePath)) === JSON.stringify(result.state && parseState(JSON.stringify(result.state)));
-        if (ours && !(await landed(ctx, result, ownName).catch(() => false))) writeState(folder, statePath, state);
-      } catch {
-        // The update's own error is the one the owner needs
-      }
+      await takeBack();
       throw error;
     }
   }
-  // After the name is gone: the service goes back to its own port the next time OpenCloud starts
-  if (servicePath && hosts && !ownName && service === SIGN_IN_SERVICE) rmSync(servicePath);
+  // The file stays while any name leads to the container itself, or no one could sign in after a restart.
+  // Once none does, the service goes back to its own port the next time OpenCloud starts
+  if (servicePath && service === SIGN_IN_SERVICE) {
+    const left = hostsOf(((await ctx.getAppValues!())?.opencloud ?? {}) as OpenCloudValues);
+    if (left && !left.some(isLoopback)) rmSync(servicePath, { force: true });
+  }
   // An older copy of OpenCloud's folders came back without the file while its settings kept the name,
   // so no update restarts OpenCloud to read the file
-  const restart = !changed && wroteService && ctx.restartApp !== undefined;
+  const restart = !changed && writesService;
   if (!changed && !restart) {
     await ctx.skipCheckpoint("update", result.message);
     await ctx.skipCheckpoint("confirm");
     return;
   }
-  if (restart) await ctx.restartApp!();
+  if (restart) {
+    if (typeof ctx.restartApp !== "function") {
+      ctx.fail("This server's HexOS can't restart OpenCloud. Stop OpenCloud and start it again, so people can sign in at its Anywhere address.");
+    }
+    try {
+      await ctx.restartApp!();
+    } catch (error) {
+      // Without the file, the next run knows a restart is still needed
+      takeServiceBack();
+      throw error;
+    }
+  }
   await ctx.emitCheckpoint("update", result.message);
   for (let attempt = 0; attempt < 40; attempt++) {
     if (await answers(`${home}/.well-known/openid-configuration`)) {
