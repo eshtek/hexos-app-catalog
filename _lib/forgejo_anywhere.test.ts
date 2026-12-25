@@ -196,3 +196,19 @@ test("the address is a setting an update keeps, home at first, and nothing turns
   expect(forgejo.requirements.one_address).toBe("address");
   expect(JSON.stringify(forgejo)).not.toContain("COOKIE_SECURE");
 });
+
+test("a names change while the click is still running doesn't lose the note", async () => {
+  const b = box(HOME, [NAME]);
+  const update = b.raw.updateAppValues;
+  b.raw.updateAppValues = async (change) => {
+    b.raw.updateAppValues = update;
+    await follow(b.ctx);
+    return update(change);
+  };
+  await useAnywhere(b.ctx);
+  expect([b.url(), b.note()]).toEqual([AWAY, AWAY]);
+
+  b.remote.names = [];
+  await follow(b.ctx);
+  expect([b.url(), b.note()]).toEqual([HOME, null]);
+});

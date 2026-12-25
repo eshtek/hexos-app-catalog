@@ -17,8 +17,8 @@ import type { HookContext } from "../_lib/hook_context";
  *
  * The script asks for the address (`address`), so a script update keeps the one Forgejo has. The
  * address HexOS set is noted in hexos/anywhere.json in Forgejo's data folder, not in
- * `additional_envs`, which a script update writes back whole. An address the owner typed is never written over. SSH stays on the home
- * address: Anywhere carries web traffic only.
+ * `additional_envs`, which a script update writes back whole. An address the owner typed is never
+ * written over. SSH stays on the home address: Anywhere carries web traffic only.
  */
 
 const HOSTNAME = /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/i;
@@ -46,7 +46,7 @@ export interface Now {
 /** `url` moves Forgejo there. `ours` is what the note says afterwards; null takes it away. */
 export type Plan = { url?: string; ours: string | null; message: string } | { skip: string };
 
-const ownAddress = "Forgejo uses an address of your own, so HexOS leaves it as it is";
+const ownAddress = "Forgejo uses an address of your own, so HexOS leaves it as it is. You can change it under Web address";
 const isAnywhere = ({ current, names, ours }: Now) =>
   (ours !== undefined && same(current, ours)) || names.some((name) => same(current, `https://${name}`));
 
@@ -77,8 +77,9 @@ export function planUseHome(now: Now): Plan {
 /** The names changed: only a Forgejo already at its Anywhere address moves. */
 export function planFollow(now: Now): Plan {
   if (!isAnywhere(now)) {
-    // The owner typed another address since: HexOS forgets the one it set
-    if (now.ours !== undefined) return { ours: null, message: "Forgejo's address was changed by hand, so HexOS leaves it as it is" };
+    // The owner typed another address since: HexOS forgets the one it set. A note beside the home
+    // address stays, since the click writes it just before Forgejo moves.
+    if (now.ours !== undefined && !isHome(now)) return { ours: null, message: "Forgejo's address was changed by hand, so HexOS leaves it as it is" };
     return { skip: "Forgejo keeps the address it has. Enable Anywhere for Forgejo moves it" };
   }
   const target = addressOf(now.names);
