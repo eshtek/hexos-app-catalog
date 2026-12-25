@@ -14,13 +14,14 @@ import type { HookContext } from "../_lib/hook_context";
  * - "Enable Anywhere for Forgejo" (useAnywhere) is the owner's click. Only it moves Forgejo.
  * - follow runs again whenever the Anywhere names change. It moves only a Forgejo that already uses its
  *   Anywhere address: to the new name after a rename, home once there is none.
- * - "Use its home address" (useHome) moves it back.
+ * - "Use its home address" (useHome) moves it back from any https address, also one HexOS has no note
+ *   of, and from the server's earlier home address.
  *
  * The script asks for the address (`address`), so a script update keeps the one Forgejo has. The
  * address HexOS set is noted in hexos/anywhere.json in Forgejo's data folder, not in
  * `additional_envs`, which a script update writes back whole. While Forgejo moves, the note has the old
- * and the new address, so a move that stops halfway is still known. An address the owner typed is never
- * written over. SSH stays on the home address: Anywhere carries web traffic only.
+ * and the new address, so a move that stops halfway is still known. Only that last click writes over
+ * an address the owner typed. SSH stays on the home address: Anywhere carries web traffic only.
  */
 
 const HOSTNAME = /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/i;
@@ -75,9 +76,10 @@ export function planUseAnywhere(now: Now): Plan {
 
 /** The way home, also with the names still there. */
 export function planUseHome(now: Now): Plan {
-  if (isHome(now)) return { ours: null, message: "Forgejo already uses its home address" };
-  if (!isAnywhere(now)) return { skip: ownAddress };
-  return { url: now.home, ours: null, message: `Forgejo is back on its home address, ${now.home}. Sign in there again.` };
+  const { current, home } = now;
+  if (same(current, home)) return { ours: null, message: "Forgejo already uses its home address" };
+  if (!isHome(now) && !/^https:/i.test(current)) return { skip: ownAddress };
+  return { url: home, ours: null, message: `Forgejo moved from ${current} to its home address, ${home}. Sign in there again.` };
 }
 
 /** The names changed: only a Forgejo already at its Anywhere address moves. */
@@ -146,8 +148,9 @@ async function run(ctx: HookContext, plan: (now: Now) => Plan): Promise<void> {
     const { url, message } = result;
     const settled = result.ours === null ? [] : [result.ours];
     // Until the update lands Forgejo can be at either address, so the note has both. It stays that way
-    // when the update fails, since a failed answer doesn't show where Forgejo is.
-    const pending = [...new Set([...settled, ...(isHome(now) ? [] : [now.current]), ...now.ours])];
+    // when the update fails, since a failed answer doesn't show where Forgejo is. An address HexOS
+    // doesn't know isn't noted: it's the owner's.
+    const pending = [...new Set([...settled, ...(isAnywhere(now) ? [now.current] : []), ...now.ours])];
     try {
       writeNote(folder, notePath, url === undefined ? settled : pending);
     } catch (error) {

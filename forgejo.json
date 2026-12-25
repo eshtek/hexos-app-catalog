@@ -190,7 +190,7 @@
       "id": "use-home-address",
       "title": "Use its home address",
       "description": "Moving Forgejo back to its home address",
-      "summary": "Moves Forgejo back to its home address. Sign-in at home works again.",
+      "summary": "Moves Forgejo to its home address from any https address, also one you typed. Sign-in at home works again.",
       "kind": "maintain",
       "events": [
         "userAction"

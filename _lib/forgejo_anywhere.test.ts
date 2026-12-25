@@ -108,14 +108,52 @@ test("an old note doesn't move or lose a Forgejo at its current Anywhere address
   expect([b.url(), b.note(), b.updates()]).toEqual([AWAY, AWAY, 0]);
 });
 
-test("an address the owner typed is never written over", async () => {
-  for (const step of [useAnywhere, useHome, follow]) {
+test("an address the owner typed is never written over, unless they click the way home", async () => {
+  for (const step of [useAnywhere, follow]) {
     for (const [names, note] of [[[NAME], []], [[], []], [[NAME], [AWAY]]] as const) {
       const b = box(OWN, [...names], ...note);
       await step(b.ctx);
       expect([b.url(), b.updates()]).toEqual([OWN, 0]);
     }
   }
+});
+
+test("the way home leaves an https address HexOS doesn't know, and names it", async () => {
+  // The note is gone and so is the name: a restored data folder, then Anywhere off
+  for (const url of [AWAY, "https://10.0.0.8:8443"]) {
+    const b = box(url, []);
+    await follow(b.ctx);
+    expect(b.url()).toBe(url);
+    await useHome(b.ctx);
+    expect([b.url(), b.note()]).toEqual([HOME, null]);
+    expect(b.said.at(-1)).toContain(url);
+  }
+  // Plain http with a name isn't an address the click left Forgejo at
+  const http = box("http://git.lan:3000", []);
+  await useHome(http.ctx);
+  expect([http.url(), http.updates()]).toEqual(["http://git.lan:3000", 0]);
+});
+
+test("a way home that fails doesn't claim the owner's address", async () => {
+  const b = box(OWN, []);
+  const update = b.raw.updateAppValues;
+  b.raw.updateAppValues = async () => {
+    throw new Error("app.update failed");
+  };
+  await expect(useHome(b.ctx)).rejects.toThrow("app.update failed");
+  expect(b.note()).toBeNull();
+  b.raw.updateAppValues = update;
+  b.remote.names = [NAME];
+  await follow(b.ctx);
+  expect(b.url()).toBe(OWN);
+});
+
+test("the way home brings a server's old address up to date", async () => {
+  const b = box("http://192.168.1.99:30142", [NAME]);
+  await useHome(b.ctx);
+  expect([b.url(), b.note()]).toEqual([HOME, null]);
+  await useHome(b.ctx);
+  expect(b.updates()).toBe(1);
 });
 
 test("a home address from before the server's address changed still counts as home", async () => {
@@ -241,7 +279,7 @@ test("Anywhere going off or renamed during the click is caught, once", async () 
 });
 
 test("the owner's own https address with an IP isn't home", async () => {
-  for (const step of [useAnywhere, useHome, follow]) {
+  for (const step of [useAnywhere, follow]) {
     const b = box("https://10.0.0.8:8443", [NAME]);
     await step(b.ctx);
     expect([b.url(), b.updates()]).toEqual(["https://10.0.0.8:8443", 0]);
