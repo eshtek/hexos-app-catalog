@@ -1,0 +1,143 @@
+{
+  "version": 6,
+  "script": {
+    "version": "1.0.0",
+    "changeLog": "Penpot is a design tool your team opens in a browser. You create your account on its own sign-in page."
+  },
+  "requirements": {
+    "locations": [
+      "ApplicationsPerformance",
+      "ApplicationsCapacity"
+    ],
+    "specifications": [
+      "2CORE",
+      "6GB",
+      "4GBRAM"
+    ],
+    "permissions": [
+      "READ_WRITE_LOCATIONS"
+    ],
+    "ports": [
+      31027
+    ],
+    "one_address": "address"
+  },
+  "installation_questions": [
+    {
+      "question": "Let people create accounts",
+      "description": "Penpot starts with no accounts, so leave this on and create yours when you first open it. It sends no email, so nothing needs confirming and a lost password can't be reset. Once everyone has an account, turn this off on the Settings tab.",
+      "type": "boolean",
+      "key": "sign_ups",
+      "required": false,
+      "default": true
+    },
+    {
+      "question": "Web address",
+      "description": "Penpot works only at this address. Leave it as it is at home, and update it if the server's address changes. To use Penpot away from home, turn on its HexOS Anywhere address and enter it here, starting with https:// and with no slash at the end. Its home address then stops working.",
+      "type": "text",
+      "key": "address",
+      "required": true,
+      "default": "http://$SERVER_LAN_IP:$PORT(31027)"
+    }
+  ],
+  "ensure_directories_exists": [
+    {
+      "path": "$LOCATION(ApplicationsPerformance)"
+    },
+    {
+      "path": "$LOCATION(ApplicationsCapacity)"
+    },
+    {
+      "path": "$LOCATION(ApplicationsCapacity)/penpot/assets",
+      "owner": {
+        "user": "apps",
+        "group": "apps"
+      },
+      "snapshot": {
+        "id": "data"
+      }
+    },
+    {
+      "path": "$LOCATION(ApplicationsPerformance)/penpot/postgres_data",
+      "owner": {
+        "user": "netdata",
+        "group": "docker"
+      },
+      "snapshot": {
+        "id": "db"
+      }
+    }
+  ],
+  "app_values": {
+    "penpot": {
+      "public_uri": "$QUESTION(address)",
+      "secret_key": "$RANDOM_STRING(64)",
+      "db_password": "$RANDOM_STRING(16)",
+      "redis_password": "$RANDOM_STRING(16)",
+      "flags": [
+        {
+          "enable": true,
+          "name": "login-with-password"
+        },
+        {
+          "enable": "$QUESTION(sign_ups)",
+          "name": "registration"
+        },
+        {
+          "enable": false,
+          "name": "email-verification"
+        },
+        {
+          "enable": false,
+          "name": "admin-console"
+        },
+        {
+          "enable": false,
+          "name": "telemetry"
+        },
+        {
+          "enable": true,
+          "name": "log-emails"
+        },
+        {
+          "enable": true,
+          "name": "prepl-server"
+        },
+        {
+          "enable": true,
+          "name": "mcp"
+        }
+      ]
+    },
+    "network": {
+      "web_port": {
+        "bind_mode": "published",
+        "port_number": "$PORT(31027)"
+      }
+    },
+    "storage": {
+      "assets": "$HOST_PATH($LOCATION(ApplicationsCapacity)/penpot/assets)",
+      "postgres_data": "$HOST_PATH($LOCATION(ApplicationsPerformance)/penpot/postgres_data)"
+    },
+    "resources": {
+      "limits": {
+        "cpus": 2,
+        "memory": "$MEMORY(10%, 4096)"
+      }
+    }
+  },
+  "hooks": [
+    {
+      "id": "prepare-folders",
+      "title": "Prepare Penpot's folders",
+      "description": "Preparing folders",
+      "events": [
+        "onBeforeInstall",
+        "onBeforeUpgrade"
+      ],
+      "script": "penpot/prepare_folders.ts",
+      "entrypoint": "prepare",
+      "timeout": 60
+    }
+  ]
+}
