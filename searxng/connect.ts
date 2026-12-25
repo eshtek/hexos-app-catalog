@@ -4,10 +4,14 @@ import { readFileSync, writeFileSync } from "node:fs";
 import type { HookContext } from "../_lib/hook_context";
 
 /**
- * Gives a chat app private web search through SearXNG: Open WebUI (read at 0.12) and AnythingLLM
- * (read at 1.19). SearXNG answers only html until its settings allow json, and reads them at its
- * start, so each link first adds json to settings.yml in its own folder and restarts it.
+ * Gives a chat app private web search through SearXNG: Open WebUI (read at 0.12), AnythingLLM
+ * (read at 1.19) and Vane (read at 1.12.2). SearXNG answers only html until its settings allow
+ * json, and reads them at its start, so each link first adds json to settings.yml in its own folder
+ * and restarts it.
  */
+
+/** json among the formats, as a list item (quoted or not) or inside a one-line list. */
+const ALLOWS_JSON = /^\s+- ["']?json["']?\s*(#.*)?$|^\s+formats:\s*\[[^\]#]*\bjson\b[^\]#]*\]/m;
 
 const FORMATS = "search:\n  formats:\n    - html\n    - json\n";
 
@@ -17,7 +21,7 @@ async function allowJson(ctx: HookContext, app: string) {
   if (!config) ctx.fail("HexOS couldn't find SearXNG's settings folder");
   const path = `${config.localPath}/settings.yml`;
   const settings = readFileSync(path, "utf-8");
-  if (/^\s+- json\s*$/m.test(settings)) {
+  if (ALLOWS_JSON.test(settings)) {
     await ctx.skipCheckpoint("formats", `SearXNG already answers ${app}`);
     return;
   }
@@ -59,10 +63,10 @@ function unreachable(ctx: HookContext, reason: string): never {
   return ctx.fail("Open WebUI stopped answering while HexOS signed in. Run this again.", [{ label: "Reason", value: reason }]);
 }
 
-/** Waits a little for Open WebUI, which turns away every sign-in while it's still starting. */
-async function openWebUiAnswers(ctx: HookContext, url: string): Promise<boolean> {
+/** Waits a little for an app that may still be starting: Open WebUI turns away every sign-in until it's up. */
+async function appAnswers(ctx: HookContext, url: string, path: string): Promise<boolean> {
   for (let attempt = 0; attempt < 10; attempt++) {
-    const response = await fetch(`${url}/health`, { signal: AbortSignal.timeout(5_000) }).catch(() => undefined);
+    const response = await fetch(`${url}${path}`, { signal: AbortSignal.timeout(5_000) }).catch(() => undefined);
     await response?.body?.cancel();
     if (response?.ok) return true;
     await ctx.sleep(5_000);
@@ -92,7 +96,7 @@ async function askAccount(ctx: HookContext): Promise<{ email: string; password: 
 
 /** An administrator's token: the run's sign-in, else the owner's, asked for. */
 async function adminToken(ctx: HookContext, url: string): Promise<string> {
-  if (!(await openWebUiAnswers(ctx, url))) ctx.fail("Open WebUI isn't answering yet. Wait a minute for it to start, then run this again.");
+  if (!(await appAnswers(ctx, url, "/health"))) ctx.fail("Open WebUI isn't answering yet. Wait a minute for it to start, then run this again.");
   // One the owner already had in a collection run never took the run's sign-in, so it isn't tried
   if (ctx.signIn?.email && !ctx.keptApps?.includes(ctx.linkedApp?.("open-webui")?.name ?? "open-webui")) {
     const result = await signIn(url, ctx.signIn.email, ctx.signIn.password);
@@ -171,5 +175,33 @@ export async function anythingLlm(ctx: HookContext) {
   if (!address.ok) refused(address);
   const engine = await send("/api/admin/system-preferences", { agent_search_provider: "searxng-engine" });
   if (!engine.ok) refused(engine);
+  await ctx.emitCheckpoint("configure");
+}
+
+/**
+ * Points Vane's search at SearXNG. Vane reads SearXNG's address from its env only while it has
+ * none, so a SearXNG that moved needs the API, which takes no sign-in. Vane adds the search path
+ * and json to the address itself.
+ */
+export async function vane(ctx: HookContext) {
+  await ctx.registerCheckpoints([
+    { id: "formats", message: "Letting SearXNG answer Vane" },
+    { id: "configure", message: "Pointing Vane's search at SearXNG" },
+  ]);
+  const url = await ctx.getInstalledAppUrl("vane");
+  if (!url) ctx.fail("Vane isn't installed, or HexOS can't find its port");
+  await allowJson(ctx, "Vane");
+
+  // Vane may have been installed a moment ago. Its page, not /api/providers, which waits on every
+  // connection, so one that's switched off holds it up
+  if (!(await appAnswers(ctx, url, "/"))) ctx.fail("Vane isn't answering yet. Wait a minute for it to start, then run this again.");
+  const response = await fetch(`${url}/api/config`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ key: "search.searxngURL", value: ctx.baseUrl }),
+    signal: AbortSignal.timeout(30_000),
+  }).catch((error: unknown) => new Error(reasonOf(error)));
+  if (response instanceof Error) ctx.fail("Vane stopped answering. Run this again.", [{ label: "Reason", value: response.message }]);
+  if (!response.ok) ctx.fail("Vane didn't take SearXNG's address", [{ label: "Reason", value: `${response.status} ${(await response.text().catch(() => "")).slice(0, 200)}` }]);
   await ctx.emitCheckpoint("configure");
 }

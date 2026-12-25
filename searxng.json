@@ -1,8 +1,8 @@
 {
   "version": 6,
   "script": {
-    "version": "1.2.0",
-    "changeLog": "SearXNG can give AnythingLLM private web search, as it does Open WebUI."
+    "version": "1.3.0",
+    "changeLog": "SearXNG can give Vane its web search, as it does Open WebUI and AnythingLLM."
   },
   "requirements": {
     "locations": [
@@ -101,6 +101,34 @@
       "rerun": "converge",
       "script": "searxng/connect.ts",
       "entrypoint": "anythingLlm",
+      "timeout": 300,
+      "retries": 0
+    },
+    {
+      "id": "connect-vane",
+      "title": "Connect to Vane",
+      "description": "Gives Vane the web search it needs to answer.",
+      "kind": "connect",
+      "conditions": [
+        {
+          "role": "visibility",
+          "type": "appInstalled",
+          "app": "vane"
+        },
+        {
+          "role": "availability",
+          "type": "appRunning",
+          "app": "vane"
+        },
+        {
+          "role": "availability",
+          "type": "appRunning",
+          "app": "searxng"
+        }
+      ],
+      "rerun": "converge",
+      "script": "searxng/connect.ts",
+      "entrypoint": "vane",
       "timeout": 300,
       "retries": 0
     }
