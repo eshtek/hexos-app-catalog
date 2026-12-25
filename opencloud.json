@@ -1,8 +1,8 @@
 {
   "version": 6,
   "script": {
-    "version": "1.0.5",
-    "changeLog": "Set OpenCloud's first admin password so its setup can finish"
+    "version": "1.0.6",
+    "changeLog": "Sign in from a browser away from home with Require sign-in on"
   },
   "sign_in": {
     "username": true,
