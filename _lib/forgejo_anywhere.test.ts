@@ -22,13 +22,13 @@ afterEach(() => {
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
-function box(url: string, names: string[], note?: string) {
+function box(url: string, names: string[], ...note: string[]) {
   const dir = mkdtempSync(join(tmpdir(), "forgejo-"));
   dirs.push(dir);
   const notePath = join(dir, "hexos/anywhere.json");
-  if (note) {
+  if (note.length) {
     mkdirSync(join(dir, "hexos"));
-    writeFileSync(notePath, JSON.stringify({ url: note }));
+    writeFileSync(notePath, JSON.stringify({ urls: note }));
   }
   const live = { forgejo: { root_url: url, additional_envs: structuredClone(LAN_ENVS) } };
   const remote = { names };
@@ -60,7 +60,7 @@ function box(url: string, names: string[], note?: string) {
     said,
     url: () => live.forgejo.root_url,
     updates: () => updates,
-    note: () => (existsSync(notePath) ? (JSON.parse(readFileSync(notePath, "utf-8")) as { url: string }).url : null),
+    note: () => (existsSync(notePath) ? (JSON.parse(readFileSync(notePath, "utf-8")) as { urls: string[] }).urls.join(" ") : null),
   };
 }
 
@@ -110,8 +110,8 @@ test("an old note doesn't move or lose a Forgejo at its current Anywhere address
 
 test("an address the owner typed is never written over", async () => {
   for (const step of [useAnywhere, useHome, follow]) {
-    for (const [names, note] of [[[NAME], undefined], [[], undefined], [[NAME], AWAY]] as const) {
-      const b = box(OWN, [...names], note);
+    for (const [names, note] of [[[NAME], []], [[], []], [[NAME], [AWAY]]] as const) {
+      const b = box(OWN, [...names], ...note);
       await step(b.ctx);
       expect([b.url(), b.updates()]).toEqual([OWN, 0]);
     }
@@ -133,21 +133,119 @@ test("the click without an Anywhere address, or with a name that isn't a hostnam
   }
 });
 
-test("a failed update puts the note back, and keeps it when the address did land", async () => {
+/** Runs `step` until the server stops at its update, before or after the change lands. */
+async function stopAtUpdate(b: ReturnType<typeof box>, step: typeof follow, landed: boolean) {
+  const update = b.raw.updateAppValues;
+  await new Promise<void>((stopped) => {
+    b.raw.updateAppValues = async (change) => {
+      if (landed) await update(change);
+      stopped();
+      return new Promise<boolean>(() => {});
+    };
+    void step(b.ctx);
+  });
+  b.raw.updateAppValues = update;
+}
+
+test("a stop during a rename, before or after it lands, leaves Forgejo followed", async () => {
+  for (const landed of [false, true]) {
+    const b = box(AWAY, [RENAMED], AWAY);
+    await stopAtUpdate(b, follow, landed);
+    expect(b.note()).toBe(`https://${RENAMED} ${AWAY}`);
+    b.remote.names = ["third.k7q2m9.example.com"];
+    await follow(b.ctx);
+    expect([b.url(), b.note()]).toEqual(["https://third.k7q2m9.example.com", "https://third.k7q2m9.example.com"]);
+  }
+});
+
+test("an update that lands after its run stopped, and after another run, is still followed", async () => {
+  // From home, with a run in between that finds Forgejo at home
+  const click = box(HOME, [NAME]);
+  await stopAtUpdate(click, useAnywhere, false);
+  await follow(click.ctx);
+  click.live.forgejo.root_url = AWAY;
+  click.remote.names = [];
+  await follow(click.ctx);
+  expect(click.url()).toBe(HOME);
+
+  // From one name to the next, twice, with no note to start with
+  const b = box(AWAY, [RENAMED, NAME]);
+  await stopAtUpdate(b, follow, false);
+  b.remote.names = ["third.k7q2m9.example.com"];
+  await stopAtUpdate(b, follow, false);
+  expect(b.note()?.split(" ").sort()).toEqual([AWAY, `https://${RENAMED}`, "https://third.k7q2m9.example.com"].sort());
+});
+
+test("a stop on the way home, before or after it lands, still ends at home", async () => {
+  for (const landed of [false, true]) {
+    const b = box(AWAY, [], AWAY);
+    await stopAtUpdate(b, follow, landed);
+    await follow(b.ctx);
+    expect(b.url()).toBe(HOME);
+  }
+});
+
+test("an update that landed without an answer is still followed", async () => {
+  for (const [from, to] of [[HOME, AWAY], [`https://${RENAMED}`, AWAY]] as const) {
+    const b = box(from, [NAME], ...(from === HOME ? [] : [from]));
+    const { updateAppValues, getAppValues } = b.raw;
+    b.raw.updateAppValues = async (change) => {
+      await updateAppValues(change);
+      b.raw.getAppValues = async () => {
+        throw new Error("no connection");
+      };
+      throw new Error("lost the connection");
+    };
+    await expect(useAnywhere(b.ctx)).rejects.toThrow("lost the connection");
+    expect(b.url()).toBe(to);
+    Object.assign(b.raw, { updateAppValues, getAppValues });
+    b.remote.names = [];
+    await follow(b.ctx);
+    expect(b.url()).toBe(HOME);
+  }
+});
+
+test("a click that failed leaves Forgejo at home until the owner clicks again", async () => {
   const b = box(HOME, [NAME]);
+  const update = b.raw.updateAppValues;
   b.raw.updateAppValues = async () => {
     throw new Error("app.update failed");
   };
   await expect(useAnywhere(b.ctx)).rejects.toThrow("app.update failed");
-  expect(b.note()).toBeNull();
+  b.raw.updateAppValues = update;
+  await follow(b.ctx);
+  expect([b.url(), b.updates()]).toEqual([HOME, 0]);
+  await useAnywhere(b.ctx);
+  expect(b.url()).toBe(AWAY);
+});
 
-  const landed = box(HOME, [NAME]);
-  landed.raw.updateAppValues = async (change) => {
-    change(landed.live);
-    throw new Error("lost the connection");
-  };
-  await expect(useAnywhere(landed.ctx)).rejects.toThrow("lost the connection");
-  expect(landed.note()).toBe(AWAY);
+test("Anywhere going off or renamed during the click is caught, once", async () => {
+  for (const [names, end] of [[[], HOME], [[RENAMED], `https://${RENAMED}`]] as const) {
+    const b = box(HOME, [NAME]);
+    const update = b.raw.updateAppValues;
+    b.raw.updateAppValues = async (change) => {
+      b.remote.names = [...names];
+      return update(change);
+    };
+    await useAnywhere(b.ctx);
+    expect([b.url(), b.note(), b.updates()]).toEqual([end, end === HOME ? null : end, 2]);
+    expect(b.said.at(-1)).toContain(end);
+  }
+
+  // Names that keep changing don't keep it running
+  const b = box(HOME, [NAME]);
+  let reads = 0;
+  b.raw.readRemoteAddresses = async () => ({ names: [`n${++reads}.k7q2m9.example.com`] });
+  await useAnywhere(b.ctx);
+  expect(b.updates()).toBe(2);
+});
+
+test("the owner's own https address with an IP isn't home", async () => {
+  for (const step of [useAnywhere, useHome, follow]) {
+    const b = box("https://10.0.0.8:8443", [NAME]);
+    await step(b.ctx);
+    expect([b.url(), b.updates()]).toEqual(["https://10.0.0.8:8443", 0]);
+  }
 });
 
 test("an address that changed while the step ran is left alone", async () => {
@@ -158,6 +256,9 @@ test("an address that changed while the step ran is left alone", async () => {
     return update(change);
   };
   await expect(useAnywhere(b.ctx)).rejects.toThrow("changed while this ran");
+  expect(b.url()).toBe(OWN);
+  b.raw.updateAppValues = update;
+  await follow(b.ctx);
   expect([b.url(), b.note()]).toEqual([OWN, null]);
 });
 
