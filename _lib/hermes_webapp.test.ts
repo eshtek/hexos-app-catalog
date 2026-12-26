@@ -23,6 +23,8 @@ let updates: number;
 let asked: string[];
 let answers: boolean;
 let web: ReturnType<typeof spyOn>;
+let clock: ReturnType<typeof spyOn>;
+let now: number;
 
 const ctx = (overrides: Partial<HookContext> = {}): HookContext =>
   ({
@@ -31,11 +33,13 @@ const ctx = (overrides: Partial<HookContext> = {}): HookContext =>
     emitCheckpoint: async () => {},
     skipCheckpoint: async () => {},
     log: () => {},
-    sleep: async () => {},
+    sleep: async (ms: number) => void (now += ms),
+    readRemoteAddresses: async () => ({ names: [] }),
     getAppValues: async () => structuredClone(values),
     updateAppValues: async (change: (next: Record<string, unknown>) => void) => {
       const next = structuredClone(values);
       change(next);
+      if (Bun.deepEquals(next, values)) return false;
       updates++;
       values = next;
       return true;
@@ -51,13 +55,18 @@ beforeEach(() => {
   updates = 0;
   asked = [];
   answers = true;
+  now = 0;
+  clock = spyOn(Date, "now").mockImplementation(() => now);
   web = spyOn(globalThis, "fetch").mockImplementation((async (url: string) => {
     asked.push(String(url));
     if (!answers) throw new Error("refused");
     return new Response("", { status: 401 });
   }) as unknown as typeof fetch);
 });
-afterEach(() => web.mockRestore());
+afterEach(() => {
+  web.mockRestore();
+  clock.mockRestore();
+});
 
 test("a new install publishes the Webapp first, behind the sign-in, and not the dashboard", () => {
   const script = JSON.parse(readFileSync(join(import.meta.dir, "../hermes-agent.json"), "utf-8"));
@@ -83,35 +92,115 @@ test("the Webapp listens on the addresses the owner gave the dashboard", () => {
   expect(values.network.webapp_port.host_ips).toEqual(["10.0.0.5"]);
 });
 
-test("the dashboard comes back when the Webapp doesn't answer", async () => {
+test("the dashboard comes back when the Webapp doesn't answer for five minutes", async () => {
   answers = false;
-  let waited = 0;
-  const sleep = async (ms: number) => void (waited += ms);
-  const patience = spyOn(AbortSignal, "timeout").mockImplementation((ms: number) => {
-    waited += ms;
-    return new AbortController().signal;
-  });
-  await expect(afterUpdate(ctx({ sleep }))).rejects.toThrow("back on its old dashboard");
-  patience.mockRestore();
-  expect(waited).toBeLessThanOrEqual(300_000);
+  await expect(afterUpdate(ctx())).rejects.toThrow("back on its old dashboard");
+  // A closed port refuses at once, and a page that hangs costs three seconds a try: both get the same time
+  expect(now).toBe(300_000);
   expect(values).toEqual(installedBefore());
   expect(updates).toBe(2);
+  now = 0;
+  web.mockImplementation((async () => {
+    now += 3_000;
+    throw new Error("timed out");
+  }) as unknown as typeof fetch);
+  await expect(afterUpdate(ctx())).rejects.toThrow("back on its old dashboard");
+  expect(now).toBeLessThan(310_000);
+});
+
+test("an app with a public address stays on the page that address opens", async () => {
+  for (const readRemoteAddresses of [async () => ({ names: ["hermes.example.com"] }), undefined]) {
+    await afterUpdate(ctx({ readRemoteAddresses }));
+    toWebapp(values);
+    answers = false;
+    await afterUpdate(ctx({ readRemoteAddresses }));
+    expect(values.network.webapp_port.bind_mode).toBe("published");
+    values = installedBefore();
+  }
+  expect(updates).toBe(0);
+  expect(asked).toEqual([]);
+});
+
+test("a switch that was cut short is checked at the next run, and the dashboard comes back if the page is dead", async () => {
+  toWebapp(values);
+  await afterUpdate(ctx());
+  expect(asked).toEqual(["http://10.0.0.5:30629/"]);
+  expect(updates).toBe(0);
+  answers = false;
+  await expect(afterUpdate(ctx())).rejects.toThrow("back on its old dashboard");
+  expect(values).toEqual(installedBefore());
+});
+
+test("the owner is told what to do when the dashboard can't come back either", async () => {
+  answers = false;
+  const save = ctx().updateAppValues!;
+  let calls = 0;
+  const updateAppValues = async (change: (next: Record<string, unknown>) => void) => {
+    if (++calls === 2) throw new Error("TrueNAS is busy");
+    return save(change);
+  };
+  await expect(afterUpdate(ctx({ updateAppValues }))).rejects.toThrow("set Dashboard Port to Publish");
+});
+
+test("settings the owner changes during the step are left as they are", async () => {
+  const save = ctx().updateAppValues!;
+  // Before the switch: the sign-in goes off between the read and the change
+  const early = async (change: (next: Record<string, unknown>) => void) => {
+    values.hermes_agent.enable_basic_auth = false;
+    return save(change);
+  };
+  await afterUpdate(ctx({ updateAppValues: early }));
+  expect(updates).toBe(0);
+  expect(asked).toEqual([]);
+  expect(values.network).toEqual(installedBefore().network);
+  // After it: the owner moves the Webapp to another port while HexOS waits
+  values = installedBefore();
+  answers = false;
+  const sleep = async (ms: number) => {
+    now += ms;
+    values.network.webapp_port.port_number = 31000;
+  };
+  await expect(afterUpdate(ctx({ sleep }))).rejects.toThrow("HexOS left them");
+  expect(values.network.webapp_port).toMatchObject({ bind_mode: "published", port_number: 31000 });
+  expect(values.network.dashboard_port.bind_mode).toBe("");
+});
+
+test("the page is checked at an address the port is bound to", async () => {
+  const at = async (host_ips: string[], host: string | undefined = "10.0.0.5") => {
+    values = installedBefore();
+    values.network.dashboard_port.host_ips = host_ips;
+    asked = [];
+    await afterUpdate(ctx({ host }));
+    return asked;
+  };
+  expect(await at(["10.0.0.9"])).toEqual(["http://10.0.0.9:30629/"]);
+  expect(await at(["10.0.0.9", "10.0.0.5"])).toEqual(["http://10.0.0.5:30629/"]);
+  expect(await at(["0.0.0.0"])).toEqual(["http://10.0.0.5:30629/"]);
+  expect(await at(["fd00::9"])).toEqual(["http://[fd00::9]:30629/"]);
+  // Nowhere HexOS can look: the app stays on the dashboard
+  expect(await at(["127.0.0.1"])).toEqual([]);
+  expect(values.network.dashboard_port.bind_mode).toBe("published");
+  values = installedBefore();
+  const nowhere = ctx();
+  delete (nowhere as { host?: string }).host;
+  await afterUpdate(nowhere);
+  expect(values).toEqual(installedBefore());
 });
 
 test("settings TrueNAS saved with a change it refused go back", async () => {
   const save = ctx().updateAppValues!;
   let calls = 0;
   const updateAppValues = async (change: (next: Record<string, unknown>) => void) => {
-    await save(change);
+    const changed = await save(change);
     if (++calls === 1) throw new Error("port 30629 is used by another app");
-    return true;
+    return changed;
   };
   await expect(afterUpdate(ctx({ updateAppValues }))).rejects.toThrow("stays on its old dashboard");
   expect(values).toEqual(installedBefore());
   expect(asked).toEqual([]);
 });
 
-test("an app already moved, without a sign-in, or on an older chart stays as it is", async () => {
+test("an app already moved with a page that answers, without a sign-in, or on an older chart stays as it is", async () => {
   const moved = installedBefore();
   toWebapp(moved);
   const open = installedBefore();
