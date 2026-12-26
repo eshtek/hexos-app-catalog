@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
-import { readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterUpdate, toWebapp, wantsWebapp } from "../hermes-agent/open_webapp";
 import type { HookContext } from "./hook_context";
@@ -25,10 +26,13 @@ let answers: boolean;
 let web: ReturnType<typeof spyOn>;
 let clock: ReturnType<typeof spyOn>;
 let now: number;
+let folder: string;
+const note = () => join(folder, ".hexos-webapp.json");
 
 const ctx = (overrides: Partial<HookContext> = {}): HookContext =>
   ({
     host: "10.0.0.5",
+    mounts: [{ hostPath: "/mnt/fast/hermes-agent/data", containerPath: null, localPath: folder }],
     registerCheckpoints: async () => {},
     emitCheckpoint: async () => {},
     skipCheckpoint: async () => {},
@@ -56,6 +60,7 @@ beforeEach(() => {
   asked = [];
   answers = true;
   now = 0;
+  folder = mkdtempSync(join(tmpdir(), "hermes-webapp-"));
   clock = spyOn(Date, "now").mockImplementation(() => now);
   web = spyOn(globalThis, "fetch").mockImplementation((async (url: string) => {
     asked.push(String(url));
@@ -66,6 +71,7 @@ beforeEach(() => {
 afterEach(() => {
   web.mockRestore();
   clock.mockRestore();
+  rmSync(folder, { recursive: true, force: true });
 });
 
 test("a new install publishes the Webapp first, behind the sign-in, and not the dashboard", () => {
@@ -84,6 +90,7 @@ test("an app on the dashboard moves to the Webapp and keeps its sign-in and othe
   expect(values.network.gateway_port).toEqual(installedBefore().network.gateway_port);
   expect(values.hermes_agent).toEqual(installedBefore().hermes_agent);
   expect(asked).toEqual(["http://10.0.0.5:30629/"]);
+  expect(existsSync(note())).toBe(false);
 });
 
 test("the Webapp listens on the addresses the owner gave the dashboard", () => {
@@ -99,6 +106,7 @@ test("the dashboard comes back when the Webapp doesn't answer for five minutes",
   expect(now).toBe(300_000);
   expect(values).toEqual(installedBefore());
   expect(updates).toBe(2);
+  expect(existsSync(note())).toBe(false);
   now = 0;
   web.mockImplementation((async () => {
     now += 3_000;
@@ -121,14 +129,110 @@ test("an app with a public address stays on the page that address opens", async 
   expect(asked).toEqual([]);
 });
 
-test("a switch that was cut short is checked at the next run, and the dashboard comes back if the page is dead", async () => {
+/** A run that stops while it waits for the page: its settings are in, and nothing after them ran. */
+async function cutShort() {
+  answers = false;
+  const stop = async () => {
+    throw new Error("HexOS restarted");
+  };
+  await expect(afterUpdate(ctx({ sleep: stop }))).rejects.toThrow("HexOS restarted");
+  expect(values.network.webapp_port.bind_mode).toBe("published");
+  asked = [];
+  updates = 0;
+}
+
+test("an app on the Webapp without a note keeps it, however long it takes to start", async () => {
+  // A new install, and an app that moved at an earlier update
   toWebapp(values);
+  const moved = structuredClone(values);
+  answers = false;
+  await afterUpdate(ctx());
+  expect(values).toEqual(moved);
+  expect(updates).toBe(0);
+  expect(asked).toEqual([]);
+});
+
+test("a run cut short after the switch goes back at the next run when the page is dead", async () => {
+  values.network.dashboard_port.host_ips = ["10.0.0.9"];
+  const before = structuredClone(values);
+  await cutShort();
+  // The note says nothing about the sign-in
+  expect(readFileSync(note(), "utf-8")).not.toMatch(/kept|password|admin/);
+  await expect(afterUpdate(ctx())).rejects.toThrow("back on its old dashboard");
+  expect(asked[0]).toBe("http://10.0.0.9:30629/");
+  expect(values).toEqual(before);
+  expect(existsSync(note())).toBe(false);
+});
+
+test("a run cut short is finished whatever TrueNAS keeps for a port that was off", async () => {
+  delete values.network.webapp_port.bind_mode;
+  const before = structuredClone(values);
+  await cutShort();
+  // TrueNAS drops the addresses of a port that isn't published
+  delete values.network.dashboard_port.host_ips;
+  await expect(afterUpdate(ctx())).rejects.toThrow("back on its old dashboard");
+  expect(values).toEqual(before);
+});
+
+test("a note whose Webapp answers now is removed and nothing else changes", async () => {
+  await cutShort();
+  const moved = structuredClone(values);
+  answers = true;
   await afterUpdate(ctx());
   expect(asked).toEqual(["http://10.0.0.5:30629/"]);
+  expect(existsSync(note())).toBe(false);
+  expect(values).toEqual(moved);
   expect(updates).toBe(0);
+});
+
+test("a note doesn't undo ports or a sign-in the owner changed since", async () => {
+  for (const change of [
+    () => (values.network.webapp_port.host_ips = ["10.0.0.9"]),
+    () => (values.network.webapp_port.port_number = 31000),
+    () => (values.hermes_agent.enable_basic_auth = false),
+  ]) {
+    values = installedBefore();
+    await cutShort();
+    change();
+    const chosen = structuredClone(values);
+    await afterUpdate(ctx());
+    expect(values).toEqual(chosen);
+    expect(updates).toBe(0);
+    expect(existsSync(note())).toBe(false);
+  }
+});
+
+test("a note this step didn't leave counts as none, and a planted link isn't written through", async () => {
+  toWebapp(values);
   answers = false;
-  await expect(afterUpdate(ctx())).rejects.toThrow("back on its old dashboard");
+  const real = join(folder, "real.json");
+  const { dashboard_port, webapp_port } = values.network;
+  const wrote = { dashboard_port, webapp_port };
+  writeFileSync(real, JSON.stringify({ before: installedBefore().network, wrote }));
+  symlinkSync(real, note());
+  await afterUpdate(ctx());
+  rmSync(note());
+  for (const text of ["{", "null", JSON.stringify({ before: { dashboard_port: { bind_mode: "published", port_number: "22" }, webapp_port }, wrote })]) {
+    writeFileSync(note(), text);
+    await afterUpdate(ctx());
+    rmSync(note(), { force: true });
+  }
+  expect(updates).toBe(0);
+  values = installedBefore();
+  answers = true;
+  writeFileSync(real, "mine");
+  symlinkSync(real, `${note()}.tmp`);
+  await afterUpdate(ctx());
+  expect(values.network.webapp_port.bind_mode).toBe("published");
+  expect(readFileSync(real, "utf-8")).toBe("mine");
+});
+
+test("an app whose note can't be kept stays on the dashboard", async () => {
+  await afterUpdate(ctx({ mounts: [] }));
+  const mounts = [{ hostPath: "/x", containerPath: "/opt/data", localPath: join(folder, "missing") }] as HookContext["mounts"];
+  await expect(afterUpdate(ctx({ mounts }))).rejects.toThrow("stays on its old dashboard");
   expect(values).toEqual(installedBefore());
+  expect(updates).toBe(0);
 });
 
 test("the owner is told what to do when the dashboard can't come back either", async () => {
@@ -140,6 +244,9 @@ test("the owner is told what to do when the dashboard can't come back either", a
     return save(change);
   };
   await expect(afterUpdate(ctx({ updateAppValues }))).rejects.toThrow("set Dashboard Port to Publish");
+  // The next update tries again
+  await expect(afterUpdate(ctx())).rejects.toThrow("back on its old dashboard");
+  expect(values).toEqual(installedBefore());
 });
 
 test("settings the owner changes during the step are left as they are", async () => {
@@ -153,15 +260,23 @@ test("settings the owner changes during the step are left as they are", async ()
   expect(updates).toBe(0);
   expect(asked).toEqual([]);
   expect(values.network).toEqual(installedBefore().network);
-  // After it: the owner moves the Webapp to another port while HexOS waits
+  // The dashboard moves to another address then: the page is checked where the update put it
+  values = installedBefore();
+  const moved = async (change: (next: Record<string, unknown>) => void) => {
+    values.network.dashboard_port.host_ips = ["10.0.0.9"];
+    return save(change);
+  };
+  await afterUpdate(ctx({ updateAppValues: moved }));
+  expect(asked).toEqual(["http://10.0.0.9:30629/"]);
+  // After it: the owner moves the Webapp to another address while HexOS waits
   values = installedBefore();
   answers = false;
   const sleep = async (ms: number) => {
     now += ms;
-    values.network.webapp_port.port_number = 31000;
+    values.network.webapp_port.host_ips = ["10.0.0.7"];
   };
   await expect(afterUpdate(ctx({ sleep }))).rejects.toThrow("HexOS left them");
-  expect(values.network.webapp_port).toMatchObject({ bind_mode: "published", port_number: 31000 });
+  expect(values.network.webapp_port).toMatchObject({ bind_mode: "published", host_ips: ["10.0.0.7"] });
   expect(values.network.dashboard_port.bind_mode).toBe("");
 });
 

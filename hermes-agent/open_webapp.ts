@@ -1,4 +1,5 @@
 // Type imports only: each script is compiled standalone, so runtime imports of sibling files wouldn't resolve.
+import { lstatSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import type { HookContext } from "../_lib/hook_context";
 
 /**
@@ -9,7 +10,8 @@ import type { HookContext } from "../_lib/hook_context";
  * An owner who turns the dashboard back on is moved again at the next update.
  *
  * The Webapp takes the dashboard's sign-in. If it can't be turned on or doesn't answer, the dashboard comes
- * back. That includes a Webapp an earlier run turned on without finishing.
+ * back. A note in Hermes's data folder names a switch nobody saw answer, so a run that was cut short is
+ * finished by the next one. Without the note, an app on the Webapp is left alone.
  */
 
 const WEBAPP_PORT = 30629;
@@ -19,6 +21,17 @@ interface Port {
   bind_mode?: string;
   port_number?: number;
   host_ips?: unknown[];
+}
+
+interface Ports {
+  dashboard_port: Port;
+  webapp_port: Port;
+}
+
+/** The two ports before the switch and as it set them. */
+interface Note {
+  before: Ports;
+  wrote: Ports;
 }
 
 /** Whether the app is still on the dashboard alone, on a chart that has the Webapp, with a sign-in. */
@@ -41,16 +54,60 @@ export function toWebapp(values: Record<string, unknown>): void {
   network.dashboard_port = { ...network.dashboard_port, bind_mode: "" };
 }
 
-/** Whether the app opens the Webapp and has a dashboard to go back to. */
-function onWebapp(values: Record<string, unknown>, port?: number): boolean {
-  const network = values.network as Record<string, Port | undefined> | undefined;
+const portsOf = (values: Record<string, unknown>): Ports => {
+  const { dashboard_port, webapp_port } = values.network as Ports;
+  return structuredClone({ dashboard_port, webapp_port });
+};
+
+/** TrueNAS drops the addresses of a port that isn't published, so they only count on one that is. */
+function samePort(a: Port | undefined, b: Port): boolean {
+  if (!a || (a.bind_mode ?? "") !== (b.bind_mode ?? "") || a.port_number !== b.port_number) return false;
+  return b.bind_mode !== "published" || JSON.stringify(a.host_ips ?? []) === JSON.stringify(b.host_ips ?? []);
+}
+
+/** Whether the app still has the ports the switch gave it, behind its sign-in. */
+function untouched(values: Record<string, unknown>, { wrote }: Note): boolean {
+  const network = values.network as Partial<Ports> | undefined;
   const hermes = values.hermes_agent as { enable_basic_auth?: unknown } | undefined;
   return (
-    network?.dashboard_port?.bind_mode === "" &&
-    network.webapp_port?.bind_mode === "published" &&
-    (port === undefined || network.webapp_port.port_number === port) &&
+    samePort(network?.dashboard_port, wrote.dashboard_port) &&
+    samePort(network?.webapp_port, wrote.webapp_port) &&
     hermes?.enable_basic_auth === true
   );
+}
+
+const isPort = (value: unknown): value is Port => {
+  const port = value as Port | null | undefined;
+  return (
+    typeof port === "object" &&
+    port !== null &&
+    (!port.bind_mode || port.bind_mode === "published") &&
+    Number.isInteger(port.port_number) &&
+    port.port_number! > 0 &&
+    port.port_number! < 65_536 &&
+    (port.host_ips === undefined || (Array.isArray(port.host_ips) && port.host_ips.every((ip) => typeof ip === "string")))
+  );
+};
+
+/** Hermes can write in this folder too, so a note that isn't one this step leaves counts as none. */
+function readNote(path: string): Note | null {
+  try {
+    const file = lstatSync(path);
+    if (!file.isFile() || file.size > 10_000) return null;
+    const { before, wrote } = JSON.parse(readFileSync(path, "utf-8")) as Note;
+    const ports = [before.dashboard_port, before.webapp_port, wrote.dashboard_port, wrote.webapp_port];
+    return ports.every(isPort) ? { before, wrote } : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Written whole through a new file, so a stopped run never leaves half of one and a planted link isn't followed. */
+function writeNote(path: string, note: Note): void {
+  const temporary = `${path}.tmp`;
+  rmSync(temporary, { force: true });
+  writeFileSync(temporary, `${JSON.stringify(note, null, 2)}\n`, { flag: "wx" });
+  renameSync(temporary, path);
 }
 
 /** An address the port is bound to: the server's own unless the owner picked others. */
@@ -70,30 +127,36 @@ export async function afterUpdate(ctx: HookContext) {
     await ctx.skipCheckpoint("switch", why);
     await ctx.skipCheckpoint("confirm");
   };
-  const before = typeof ctx.updateAppValues === "function" ? await ctx.getAppValues?.() : undefined;
-  const switching = !!before && wantsWebapp(before);
-  if (!before || (!switching && !onWebapp(before))) return leave("Hermes stays on the page it opens now");
+  const current = typeof ctx.updateAppValues === "function" ? await ctx.getAppValues?.() : undefined;
+  // A folder the chart mounts itself comes without its container path
+  const data =
+    ctx.mounts.find((mount) => mount.containerPath === "/opt/data") ??
+    ctx.mounts.find((mount) => mount.hostPath.endsWith("/hermes-agent/data"));
+  if (!current || !data) return leave("Hermes stays on the page it opens now");
+  const notePath = `${data.localPath}/.hexos-webapp.json`;
+  const forget = () => rmSync(notePath, { force: true });
+
+  let note = readNote(notePath);
+  const switching = wantsWebapp(current);
+  if (!switching && !(note && untouched(current, note))) {
+    // The owner has changed the ports since, or there never was a switch to finish
+    if (note) forget();
+    return leave("Hermes stays on the page it opens now");
+  }
   // HexOS finds a public address's port by the page's name, and the Webapp's page has another name
   const remote = await ctx.readRemoteAddresses?.();
   if (!remote || remote.names.length > 0) return leave("Hermes stays on the page its public address opens");
 
-  const network = before.network as Record<string, Port>;
-  const port = switching ? WEBAPP_PORT : network.webapp_port.port_number;
-  const address = boundAddress((switching ? network.dashboard_port : network.webapp_port).host_ips, ctx.host);
-  if (!address || !port) return leave("HexOS can't check Hermes's page at the address it uses");
-
-  /** Resolves to false when there was nothing of this run's to undo. */
-  const goBack = async (): Promise<boolean> => {
+  /** Resolves to false when the ports aren't the ones the switch set. */
+  const goBack = async (from: Note): Promise<boolean> => {
     try {
-      return await ctx.updateAppValues!((values) => {
-        // Ports the owner changed meanwhile are theirs
-        if (!onWebapp(values, port)) return;
-        const now = values.network as Record<string, Port>;
-        const { host_ips } = now.webapp_port;
-        now.dashboard_port = { ...now.dashboard_port, bind_mode: "published", ...(host_ips ? { host_ips } : {}) };
-        now.webapp_port = { ...now.webapp_port, bind_mode: "" };
+      const undone = await ctx.updateAppValues!((values) => {
+        if (untouched(values, from)) Object.assign(values.network as Ports, structuredClone(from.before));
       });
+      forget();
+      return undone;
     } catch (error) {
+      // The note stays, so the next update tries again
       ctx.log(`TrueNAS refused the dashboard: ${String(error)}`);
       return ctx.fail(
         "Hermes has no page right now: its Webapp didn't start and HexOS couldn't turn the old dashboard back on. In TrueNAS, edit Hermes, set Dashboard Port to Publish and Webapp Port to None, then save.",
@@ -102,34 +165,50 @@ export async function afterUpdate(ctx: HookContext) {
   };
 
   if (switching) {
+    let written: Note | undefined;
     let changed = false;
     try {
-      changed = await ctx.updateAppValues!(toWebapp);
+      changed = await ctx.updateAppValues!((values) => {
+        if (!wantsWebapp(values)) return;
+        const before = portsOf(values);
+        if (!boundAddress(before.dashboard_port.host_ips, ctx.host)) return;
+        const next = structuredClone(values);
+        toWebapp(next);
+        const switched = { before, wrote: portsOf(next) };
+        // Before TrueNAS is asked, so a run that stops at any point after this is known
+        writeNote(notePath, switched);
+        written = switched;
+        toWebapp(values);
+      });
     } catch (error) {
-      ctx.log(`TrueNAS refused the Webapp: ${String(error)}`);
+      ctx.log(`Turning on the Webapp failed: ${String(error)}`);
       // TrueNAS keeps the settings of a change it refused, a taken port for one, so they go back too
-      await goBack();
-      ctx.fail("TrueNAS couldn't turn on Hermes's Webapp, so Hermes stays on its old dashboard.");
+      if (written) await goBack(written);
+      ctx.fail("HexOS couldn't turn on Hermes's Webapp, so Hermes stays on its old dashboard.");
     }
-    if (!changed) return leave("Hermes's settings changed during the update, so HexOS left them");
+    if (!changed || !written) return leave("Hermes stays on the page it opens now");
+    note = written;
     await ctx.emitCheckpoint("switch");
   } else {
     await ctx.skipCheckpoint("switch", "Hermes already opens its Webapp");
   }
 
+  const { host_ips, port_number } = note!.wrote.webapp_port;
+  const url = `http://${boundAddress(host_ips, ctx.host)}:${port_number}/`;
   // Well inside the hook's own time, so a page that hangs still leaves room to go back
   const deadline = Date.now() + PATIENCE_MS;
   while (Date.now() < deadline) {
-    const up = await fetch(`http://${address}:${port}/`, { signal: AbortSignal.timeout(3_000) }).then(
+    const up = await fetch(url, { signal: AbortSignal.timeout(3_000) }).then(
       (response) => response.status < 500,
       () => false,
     );
     if (up) {
+      forget();
       await ctx.emitCheckpoint("confirm");
       return;
     }
     await ctx.sleep(5_000);
   }
-  if (!(await goBack())) ctx.fail("Hermes's Webapp didn't answer. Its settings changed meanwhile, so HexOS left them.");
+  if (!(await goBack(note!))) ctx.fail("Hermes's Webapp didn't answer. Its settings changed meanwhile, so HexOS left them.");
   ctx.fail("Hermes's Webapp didn't answer, so Hermes is back on its old dashboard.");
 }
