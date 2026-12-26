@@ -227,6 +227,37 @@ test("a note this step didn't leave counts as none, and a planted link isn't wri
   expect(readFileSync(real, "utf-8")).toBe("mine");
 });
 
+test("a note can't make the step publish another port or turn both pages off", async () => {
+  await cutShort();
+  const left = JSON.parse(readFileSync(note(), "utf-8"));
+  const moved = structuredClone(values);
+  for (const forge of [
+    (port: Record<string, unknown>) => (port.port_number = 80),
+    (port: Record<string, unknown>) => (port.port_number = 2222),
+    (port: Record<string, unknown>) => (port.bind_mode = ""),
+  ]) {
+    const forged = structuredClone(left);
+    forge(forged.before.dashboard_port);
+    writeFileSync(note(), JSON.stringify(forged));
+    await afterUpdate(ctx());
+    expect(values).toEqual(moved);
+  }
+  // Another setting that agrees on both sides stays out of what goes back
+  const extra = structuredClone(left);
+  extra.before.gateway_port = extra.wrote.gateway_port = { bind_mode: "published", port_number: 2222 };
+  writeFileSync(note(), JSON.stringify(extra));
+  await expect(afterUpdate(ctx())).rejects.toThrow("back on its old dashboard");
+  expect(values).toEqual(installedBefore());
+  values = structuredClone(moved);
+  updates = 0;
+  // A low port that agrees on both sides
+  left.before.dashboard_port.port_number = left.wrote.dashboard_port.port_number = 80;
+  values.network.dashboard_port.port_number = 80;
+  writeFileSync(note(), JSON.stringify(left));
+  await afterUpdate(ctx());
+  expect(updates).toBe(0);
+});
+
 test("an app whose note can't be kept stays on the dashboard", async () => {
   await afterUpdate(ctx({ mounts: [] }));
   const mounts = [{ hostPath: "/x", containerPath: "/opt/data", localPath: join(folder, "missing") }] as HookContext["mounts"];

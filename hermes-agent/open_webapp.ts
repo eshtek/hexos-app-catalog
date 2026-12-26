@@ -83,7 +83,7 @@ const isPort = (value: unknown): value is Port => {
     port !== null &&
     (!port.bind_mode || port.bind_mode === "published") &&
     Number.isInteger(port.port_number) &&
-    port.port_number! > 0 &&
+    port.port_number! >= 1024 &&
     port.port_number! < 65_536 &&
     (port.host_ips === undefined || (Array.isArray(port.host_ips) && port.host_ips.every((ip) => typeof ip === "string")))
   );
@@ -94,9 +94,15 @@ function readNote(path: string): Note | null {
   try {
     const file = lstatSync(path);
     if (!file.isFile() || file.size > 10_000) return null;
-    const { before, wrote } = JSON.parse(readFileSync(path, "utf-8")) as Note;
+    const note = JSON.parse(readFileSync(path, "utf-8")) as Note;
+    const before = portsOf({ network: note.before });
+    const wrote = portsOf({ network: note.wrote });
     const ports = [before.dashboard_port, before.webapp_port, wrote.dashboard_port, wrote.webapp_port];
-    return ports.every(isPort) ? { before, wrote } : null;
+    if (!ports.every(isPort)) return null;
+    // Only the switch this step makes: going back must not publish anything else
+    const switched = { hermes_agent: { enable_basic_auth: true }, network: structuredClone(before) };
+    toWebapp(switched);
+    return JSON.stringify(switched.network) === JSON.stringify(wrote) ? { before, wrote } : null;
   } catch {
     return null;
   }
