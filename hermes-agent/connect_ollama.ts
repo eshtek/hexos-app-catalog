@@ -11,9 +11,14 @@ import type { HookContext } from "../_lib/hook_context";
  * Without `context_length`, Hermes takes the model's largest window from Ollama and compresses a chat
  * only near it, while Ollama runs every chat at its own context (agent/agent_init_ollama.py). The
  * link sets `context_length` to the context Ollama runs at.
+ *
+ * Under 64,000 tokens Hermes 1.1.0 starts, then answers every message with "This conversation has
+ * grown too long" (MINIMUM_CONTEXT_LENGTH, agent/model_metadata.py). The link stops there and says
+ * what to change.
  */
 
 const APPS_UID = 568;
+const HERMES_MIN_CONTEXT = 64_000;
 
 const section = (model: string, url: string, contextLength?: number) => `model:
   default: ${JSON.stringify(model)}
@@ -65,8 +70,16 @@ export async function run(ctx: HookContext) {
 
   const path = `${data.localPath}/config.yaml`;
   const current = existsSync(path) ? readFileSync(path, "utf-8") : "";
+  const tooSmall = contextLength !== undefined && contextLength < HERMES_MIN_CONTEXT;
+  const explain = () =>
+    ctx.fail(
+      `Hermes needs a context size of 64K or more, and Ollama is set to ${Math.round(contextLength! / 1024)}K. In Ollama's Settings tab, set Context size to 64K, which uses more of your graphics card's memory. Then run this again.`,
+    );
+  // A Hermes already on this Ollama still gets the true size, so it never fills a chat Ollama cuts short
+  if (tooSmall && !current.includes(`base_url: ${JSON.stringify(`${url}/v1`)}`)) explain();
   const next = withModel(current, section(model, url, contextLength));
   if (next === current) {
+    if (tooSmall) explain();
     await ctx.skipCheckpoint("configure", `Hermes already uses ${model}`);
     return;
   }
@@ -74,5 +87,6 @@ export async function run(ctx: HookContext) {
   chownSync(path, APPS_UID, APPS_UID);
   if (typeof ctx.restartApp !== "function") ctx.fail("This server's HexOS needs an update first. Try again after it updates.");
   await ctx.restartApp();
+  if (tooSmall) explain();
   await ctx.emitCheckpoint("configure");
 }

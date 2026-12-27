@@ -685,8 +685,8 @@ describe("Hermes's link to Ollama", () => {
     const before = "# my settings\nagent:\n  max_turns: 60\n\n";
     const after = "\nterminal:\n  backend: local\n";
     const { path, mounts } = hermes(`${before}model:\n  default: "anthropic/claude"\n  provider: anthropic\n  context_length: 200000\n${after}`);
-    await connectHermes(harness({ mounts, contextLength: 32768 }).ctx);
-    expect(real.readFileSync(path, "utf-8")).toBe(`${before}${block(32768)}${after}`);
+    await connectHermes(harness({ mounts, contextLength: 131072 }).ctx);
+    expect(real.readFileSync(path, "utf-8")).toBe(`${before}${block(131072)}${after}`);
   });
 
   test("a box that doesn't say Ollama's context writes the model section with no context_length", async () => {
@@ -703,12 +703,12 @@ describe("Hermes's link to Ollama", () => {
 
   test("the model the owner chose on Ollama, still downloading, gets the context too", async () => {
     const { path, mounts } = hermes();
-    await connectHermes(harness({ mounts, tags: [], wanted: "qwen3:8b", contextLength: 32768 }).ctx);
+    await connectHermes(harness({ mounts, tags: [], wanted: "qwen3:8b", contextLength: 131072 }).ctx);
     expect(real.readFileSync(path, "utf-8")).toContain('  default: "qwen3:8b"\n');
-    expect(real.readFileSync(path, "utf-8")).toContain("  context_length: 32768\n");
+    expect(real.readFileSync(path, "utf-8")).toContain("  context_length: 131072\n");
   });
 
-  test.each([undefined, 32768])("a run that changes nothing (context %p) writes nothing and doesn't restart Hermes", async (contextLength) => {
+  test.each([undefined, 131072])("a run that changes nothing (context %p) writes nothing and doesn't restart Hermes", async (contextLength) => {
     const { path, mounts } = hermes();
     await connectHermes(harness({ mounts, contextLength }).ctx);
     const text = real.readFileSync(path, "utf-8");
@@ -722,12 +722,42 @@ describe("Hermes's link to Ollama", () => {
   });
 
   test("a new context from Ollama is written and Hermes restarts", async () => {
-    const { path, mounts } = hermes(block(32768));
+    const { path, mounts } = hermes(block(131072));
     const { ctx, restarts } = harness({ mounts, contextLength: 65536 });
     await connectHermes(ctx);
     expect(real.readFileSync(path, "utf-8")).toBe(block(65536));
     expect(restarts()).toBe(1);
   });
+
+  // Seen on Hermes 1.1.0: at 16K and 32K it starts, then answers every message with "This conversation has grown too long"
+  const TOO_SMALL = (size: string) => `Hermes needs a context size of 64K or more, and Ollama is set to ${size}. In Ollama's Settings tab, set Context size to 64K`;
+
+  test.each([[8192, "8K"], [16384, "16K"], [32768, "32K"]] as const)("an Ollama at %d tokens is refused with what to change, and Hermes keeps the model it had", async (contextLength, size) => {
+    const before = 'model:\n  default: "anthropic/claude"\n  provider: anthropic\n';
+    const { path, mounts } = hermes(before);
+    const { ctx, restarts } = harness({ mounts, contextLength });
+    await expect(connectHermes(ctx)).rejects.toThrow(TOO_SMALL(size));
+    expect(real.readFileSync(path, "utf-8")).toBe(before);
+    expect(restarts()).toBe(0);
+  });
+
+  test("a Hermes already on this Ollama gets the smaller context, so it never overfills a chat, and the run says why", async () => {
+    const { path, mounts } = hermes(block(65536));
+    const first = harness({ mounts, contextLength: 16384 });
+    await expect(connectHermes(first.ctx)).rejects.toThrow(TOO_SMALL("16K"));
+    expect(real.readFileSync(path, "utf-8")).toBe(block(16384));
+    expect(first.restarts()).toBe(1);
+    const again = harness({ mounts, contextLength: 16384 });
+    await expect(connectHermes(again.ctx)).rejects.toThrow(TOO_SMALL("16K"));
+    expect(again.restarts()).toBe(0);
+  });
+
+  test("a context of exactly 64,000 tokens is enough", async () => {
+    const { path, mounts } = hermes();
+    await connectHermes(harness({ mounts, contextLength: 64000 }).ctx);
+    expect(real.readFileSync(path, "utf-8")).toBe(block(64000));
+  });
+
   // Hermes read Ollama's list without a check, so an Ollama still starting failed the link with
   // "fetch failed" where the others said what to do
   test("an Ollama that doesn't answer fails with what to do, and nothing is written", async () => {
