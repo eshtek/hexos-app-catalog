@@ -1,5 +1,5 @@
 // Type imports only: each script is compiled standalone, so runtime imports of sibling files wouldn't resolve.
-import { chownSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { chownSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 
 import type { HookContext } from "../_lib/hook_context";
 
@@ -52,12 +52,12 @@ function parsed(config: string): Config | undefined {
   }
 }
 
-/** The active model section when it points at this Ollama. A comment or another section never counts. */
+/** The active model section when it is the kind this link writes, at this Ollama. A comment, another section or another provider never counts. */
 function linkedModel(config: string, url: string): Record<string, unknown> | undefined {
   const model = parsed(config)?.model;
   if (!model || typeof model !== "object" || Array.isArray(model)) return undefined;
-  const { base_url } = model as { base_url?: unknown };
-  return typeof base_url === "string" && base_url.replace(/\/+$/, "") === `${url}/v1` ? (model as Record<string, unknown>) : undefined;
+  const { provider, base_url } = model as { provider?: unknown; base_url?: unknown };
+  return provider === "custom" && typeof base_url === "string" && base_url.replace(/\/+$/, "") === `${url}/v1` ? (model as Record<string, unknown>) : undefined;
 }
 
 /**
@@ -123,12 +123,22 @@ export async function run(ctx: HookContext) {
   await ctx.emitCheckpoint("locate");
 
   const path = `${data.localPath}/config.yaml`;
-  const current = existsSync(path) ? readFileSync(path, "utf-8") : "";
+  const existed = existsSync(path);
+  const current = existed ? readFileSync(path, "utf-8") : "";
   const save = async (next: string) => {
     if (typeof ctx.restartApp !== "function") ctx.fail("This server's HexOS needs an update first. Try again after it updates.");
     writeFileSync(path, next);
     chownSync(path, APPS_UID, APPS_UID);
-    await ctx.restartApp();
+    try {
+      await ctx.restartApp();
+    } catch (error) {
+      // Hermes may still run on the old settings, so they go back and the next try restarts it. A file someone changed meanwhile stays.
+      if (existsSync(path) && readFileSync(path, "utf-8") === next) {
+        if (existed) writeFileSync(path, current);
+        else rmSync(path);
+      }
+      throw error;
+    }
   };
   const linked = linkedModel(current, url);
   // A box that doesn't say Ollama's context leaves the one Hermes has on this Ollama
@@ -140,7 +150,9 @@ export async function run(ctx: HookContext) {
     if (next !== undefined) await save(next);
     refuse(
       ctx,
-      `Hermes needs a context size of 64K or more, and ${contextLength ? "Ollama" : "Hermes"} is set to ${Math.round(runsAt / 1024)}K. In Ollama's Settings tab, set Context size to 64K, which uses more of your graphics card's memory. Then run this again.`,
+      contextLength
+        ? `Hermes needs a context size of 64K or more, and Ollama is set to ${Math.round(runsAt / 1024)}K. In Ollama's Settings tab, set Context size to 64K, which uses more of your graphics card's memory. Then run this again.`
+        : `Hermes needs a context size of 64K or more and is set to ${Math.round(runsAt / 1024)}K, and HexOS can't see Ollama's size on this server. Update HexOS, set Context size to 64K in Ollama's Settings tab, then run this again.`,
     );
   }
 
