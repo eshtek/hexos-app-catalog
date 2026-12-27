@@ -1,8 +1,8 @@
 {
   "version": 6,
   "script": {
-    "version": "1.0.2",
-    "changeLog": "Runs models on the graphics built into a Ryzen AI Max, which HexOS turns on through Integrated graphics"
+    "version": "1.0.3",
+    "changeLog": "Uses far less of your server's memory in long chats"
   },
   "requirements": {
     "locations": [
@@ -116,6 +116,10 @@
         {
           "name": "OLLAMA_NOPRUNE",
           "value": "1"
+        },
+        {
+          "name": "LLAMA_ARG_CACHE_RAM",
+          "value": "0"
         },
         {
           "name": "HEXOS_MODEL",
