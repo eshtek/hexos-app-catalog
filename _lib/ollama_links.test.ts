@@ -730,6 +730,7 @@ describe("Hermes's link to Ollama", () => {
   });
 
   // Seen on Hermes 1.1.0: at 16K and 32K it starts, then answers every message with "This conversation has grown too long"
+  const MARKER = ".hexos-restart-pending";
   const TOO_SMALL = (size: string) => `Hermes needs a context size of 64K or more, and Ollama is set to ${size}. In Ollama's Settings tab, set Context size to 64K`;
 
   test.each([[8192, "8K"], [16384, "16K"], [32768, "32K"]] as const)("an Ollama at %d tokens is refused with what to change, and Hermes keeps the model it had", async (contextLength, size) => {
@@ -784,33 +785,40 @@ describe("Hermes's link to Ollama", () => {
     expect(restarts()).toBe(0);
   });
 
-  // Left on disk after a failed restart, the new text would read as done on the next try, and Hermes would keep running on the old one
-  test.each([[16384, "a size that's too small"], [131072, "a new size"]] as const)("a restart that fails puts the settings back, and the next try restarts Hermes (Ollama at %d, %s)", async (contextLength) => {
-    const { path, mounts } = hermes(block(65536));
-    const broken = { ...harness({ mounts, contextLength }).ctx, restartApp: async () => Promise.reject(new Error("restart failed")) } as HookContext;
+  // Without the marker, the next try finds nothing to change and reports success while Hermes runs on its old settings
+  test.each([[16384, "a size that's too small"], [131072, "a new size"]] as const)("after a restart that failed, the next try restarts Hermes and keeps an edit made meanwhile (Ollama at %d, %s)", async (contextLength) => {
+    const { data, path, mounts } = hermes(block(65536));
+    const edit = "agent:\n  max_turns: 60\n";
+    const broken = {
+      ...harness({ mounts, contextLength }).ctx,
+      restartApp: async () => {
+        real.appendFileSync(path, edit);
+        throw new Error("restart failed");
+      },
+    } as HookContext;
     await expect(connectHermes(broken)).rejects.toThrow("restart failed");
-    expect(real.readFileSync(path, "utf-8")).toBe(block(65536));
+    expect(real.readFileSync(path, "utf-8")).toBe(block(contextLength) + edit);
+    expect(folderFiles(data)).toEqual([MARKER, "config.yaml"]);
+
     const again = harness({ mounts, contextLength });
-    await connectHermes(again.ctx).catch(() => {});
-    expect(real.readFileSync(path, "utf-8")).toBe(block(contextLength));
+    if (contextLength < 64000) await expect(connectHermes(again.ctx)).rejects.toThrow(TOO_SMALL("16K"));
+    else await connectHermes(again.ctx);
     expect(again.restarts()).toBe(1);
+    expect(real.readFileSync(path, "utf-8")).toBe(block(contextLength) + edit);
+    expect(folderFiles(data)).toEqual(["config.yaml"]);
+
+    const settled = harness({ mounts, contextLength });
+    await connectHermes(settled.ctx).catch(() => {});
+    expect(settled.restarts()).toBe(0);
   });
 
-  test("a restart that fails leaves an edit made meanwhile, and a file the link made itself goes away", async () => {
-    const failing = (mounts: HookContext["mounts"], meanwhile = () => {}) =>
-      connectHermes({
-        ...harness({ mounts, contextLength: 131072 }).ctx,
-        restartApp: async () => {
-          meanwhile();
-          throw new Error("restart failed");
-        },
-      } as HookContext);
-    const edited = hermes(block(65536));
-    await expect(failing(edited.mounts, () => real.writeFileSync(edited.path, "mine: true\n"))).rejects.toThrow("restart failed");
-    expect(real.readFileSync(edited.path, "utf-8")).toBe("mine: true\n");
-    const fresh = hermes();
-    await expect(failing(fresh.mounts)).rejects.toThrow("restart failed");
-    expect(folderFiles(fresh.data)).toEqual([]);
+  test("a restart that failed earlier never restarts a Hermes that has moved to another provider, while the context is too small", async () => {
+    const { data, path, mounts } = hermes(OTHER);
+    real.writeFileSync(join(data, MARKER), "");
+    const { ctx, restarts } = harness({ mounts, contextLength: 16384 });
+    await expect(connectHermes(ctx)).rejects.toThrow(TOO_SMALL("16K"));
+    expect(real.readFileSync(path, "utf-8")).toBe(OTHER);
+    expect(restarts()).toBe(0);
   });
 
   test("a server that starts to report Ollama's size clears the refusal of a small saved one", async () => {
@@ -834,6 +842,7 @@ describe("Hermes's link to Ollama", () => {
     const ctx = { ...harness({ mounts, contextLength }).ctx, restartApp: undefined } as HookContext;
     await expect(connectHermes(ctx)).rejects.toThrow("This server's HexOS needs an update first.");
     expect(real.readFileSync(path, "utf-8")).toBe(block(65536));
+    expect(folderFiles(join(path, ".."))).toEqual(["config.yaml"]);
   });
 
   test.each([

@@ -123,22 +123,18 @@ export async function run(ctx: HookContext) {
   await ctx.emitCheckpoint("locate");
 
   const path = `${data.localPath}/config.yaml`;
-  const existed = existsSync(path);
-  const current = existed ? readFileSync(path, "utf-8") : "";
+  const current = existsSync(path) ? readFileSync(path, "utf-8") : "";
+  // Stays until Hermes has restarted, so a try after a failed restart never reads the written file as done
+  const pending = `${data.localPath}/.hexos-restart-pending`;
   const save = async (next: string) => {
     if (typeof ctx.restartApp !== "function") ctx.fail("This server's HexOS needs an update first. Try again after it updates.");
-    writeFileSync(path, next);
-    chownSync(path, APPS_UID, APPS_UID);
-    try {
-      await ctx.restartApp();
-    } catch (error) {
-      // Hermes may still run on the old settings, so they go back and the next try restarts it. A file someone changed meanwhile stays.
-      if (existsSync(path) && readFileSync(path, "utf-8") === next) {
-        if (existed) writeFileSync(path, current);
-        else rmSync(path);
-      }
-      throw error;
+    writeFileSync(pending, "");
+    if (next !== current) {
+      writeFileSync(path, next);
+      chownSync(path, APPS_UID, APPS_UID);
     }
+    await ctx.restartApp();
+    rmSync(pending, { force: true });
   };
   const linked = linkedModel(current, url);
   // A box that doesn't say Ollama's context leaves the one Hermes has on this Ollama
@@ -148,6 +144,7 @@ export async function run(ctx: HookContext) {
     // A Hermes already on this Ollama still gets the true size, so it never fills a chat Ollama cuts short
     const next = linked && linked.context_length !== runsAt ? withContextLength(current, runsAt) : undefined;
     if (next !== undefined) await save(next);
+    else if (linked && existsSync(pending)) await save(current);
     refuse(
       ctx,
       contextLength
@@ -157,7 +154,7 @@ export async function run(ctx: HookContext) {
   }
 
   const next = withModel(current, section(model, url, runsAt));
-  if (next === current) {
+  if (next === current && !existsSync(pending)) {
     await ctx.skipCheckpoint("configure", `Hermes already uses ${model}`);
     return;
   }
