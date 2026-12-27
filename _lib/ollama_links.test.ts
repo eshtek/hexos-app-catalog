@@ -752,6 +752,77 @@ describe("Hermes's link to Ollama", () => {
     expect(again.restarts()).toBe(0);
   });
 
+  test("only the limit changes in an existing link: the owner's model, extra fields, quoting and comments stay", async () => {
+    const mine = (length: string) =>
+      `# main\nmodel:\n    # my pick\n    default: my-model:7b\n    provider: custom\n    base_url: '${OLLAMA}/v1/'\n${length}    temperature: 0.2\nagent:\n  max_turns: 60\n`;
+    const { path, mounts } = hermes(mine("    context_length: 65536  # mine\n"));
+    const { ctx, restarts } = harness({ mounts, contextLength: 16384 });
+    await expect(connectHermes(ctx)).rejects.toThrow(TOO_SMALL("16K"));
+    expect(real.readFileSync(path, "utf-8")).toBe(mine("    context_length: 16384  # mine\n"));
+    expect(restarts()).toBe(1);
+
+    const none = hermes(mine(""));
+    await expect(connectHermes(harness({ mounts: none.mounts, contextLength: 16384 }).ctx)).rejects.toThrow(TOO_SMALL("16K"));
+    expect(real.readFileSync(none.path, "utf-8")).toBe(mine("").replace("model:\n", "model:\n    context_length: 16384\n"));
+  });
+
+  const OTHER = 'model:\n  default: "anthropic/claude"\n  provider: anthropic\n';
+  test.each([
+    ["this Ollama only in a comment", `# base_url: "${OLLAMA}/v1"\n${OTHER}`],
+    ["this Ollama in a comment inside the model section", `${OTHER}  # base_url: "${OLLAMA}/v1"\n`],
+    ["this Ollama only for a side task", `${OTHER}auxiliary:\n  vision:\n    base_url: "${OLLAMA}/v1"\n`],
+    ["another Ollama", `model:\n  default: "a"\n  provider: custom\n  base_url: "http://other.test:30068/v1"\n`],
+    ["this Ollama written on one line, which can't be changed for sure", `model: { default: "a", base_url: "${OLLAMA}/v1" }\n`],
+    ["two model sections, where the wrong one would change", `${OTHER}model:\n  default: "a"\n  base_url: "${OLLAMA}/v1"\n`],
+    ["a file that isn't valid YAML", `model:\n  base_url: "${OLLAMA}/v1"\n bad: [\n`],
+  ])("a context that's too small leaves the file alone and doesn't restart Hermes: %s", async (_name, text) => {
+    const { path, mounts } = hermes(text);
+    const { ctx, restarts } = harness({ mounts, contextLength: 16384 });
+    await expect(connectHermes(ctx)).rejects.toThrow(TOO_SMALL("16K"));
+    expect(real.readFileSync(path, "utf-8")).toBe(text);
+    expect(restarts()).toBe(0);
+  });
+
+  test("the refusal is a skip, so a collection goes on, and a box without skip fails with the same words", async () => {
+    const { mounts } = hermes();
+    await expect(connectHermes(harness({ mounts, contextLength: 16384 }).ctx)).rejects.toBeInstanceOf(Skipped);
+    const old = { ...harness({ mounts, contextLength: 16384 }).ctx, skip: undefined } as HookContext;
+    const run = connectHermes(old);
+    await expect(run).rejects.toThrow(TOO_SMALL("16K"));
+    await expect(run).rejects.not.toBeInstanceOf(Skipped);
+  });
+
+  test.each([16384, 131072])("a box that can't restart Hermes writes nothing (Ollama at %d)", async (contextLength) => {
+    const { path, mounts } = hermes(block(65536));
+    const ctx = { ...harness({ mounts, contextLength }).ctx, restartApp: undefined } as HookContext;
+    await expect(connectHermes(ctx)).rejects.toThrow("This server's HexOS needs an update first.");
+    expect(real.readFileSync(path, "utf-8")).toBe(block(65536));
+  });
+
+  test.each([
+    ["fails", async () => Promise.reject(new Error("middleware restarting"))],
+    ["comes back without Ollama", async () => ({ cards: [] })],
+  ])("a read of Ollama's settings that %s stops the link and keeps the file", async (_name, readLocalAiHardware) => {
+    const { path, mounts } = hermes(block(65536));
+    const { ctx, restarts } = harness({ mounts });
+    await expect(connectHermes({ ...ctx, readLocalAiHardware } as HookContext)).rejects.toThrow("HexOS couldn't read Ollama's settings.");
+    expect(real.readFileSync(path, "utf-8")).toBe(block(65536));
+    expect(restarts()).toBe(0);
+  });
+
+  test("a box that doesn't say Ollama's context keeps the one Hermes has on this Ollama, and refuses one that's too small", async () => {
+    for (const older of [{}, { readLocalAiHardware: undefined }]) {
+      const kept = hermes(block(131072));
+      const { ctx, restarts } = harness({ mounts: kept.mounts });
+      await connectHermes({ ...ctx, ...older } as HookContext);
+      expect(real.readFileSync(kept.path, "utf-8")).toBe(block(131072));
+      expect(restarts()).toBe(0);
+      const small = hermes(block(16384));
+      await expect(connectHermes({ ...harness({ mounts: small.mounts }).ctx, ...older } as HookContext)).rejects.toThrow("and Hermes is set to 16K");
+      expect(real.readFileSync(small.path, "utf-8")).toBe(block(16384));
+    }
+  });
+
   test("a context of exactly 64,000 tokens is enough", async () => {
     const { path, mounts } = hermes();
     await connectHermes(harness({ mounts, contextLength: 64000 }).ctx);

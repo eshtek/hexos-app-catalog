@@ -39,20 +39,74 @@ export function withModel(config: string, block: string): string {
   return [...lines.slice(0, start), block.trimEnd(), ...lines.slice(end)].join("\n");
 }
 
+type Config = { model?: unknown; [key: string]: unknown } | null;
+
+/** The file as Hermes reads it, or undefined when it can't be read as YAML here. */
+function parsed(config: string): Config | undefined {
+  try {
+    const value = Bun.YAML.parse(config) as unknown;
+    if (value === null || value === undefined) return null;
+    return typeof value === "object" && !Array.isArray(value) ? (value as Config) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The active model section when it points at this Ollama. A comment or another section never counts. */
+function linkedModel(config: string, url: string): Record<string, unknown> | undefined {
+  const model = parsed(config)?.model;
+  if (!model || typeof model !== "object" || Array.isArray(model)) return undefined;
+  const { base_url } = model as { base_url?: unknown };
+  return typeof base_url === "string" && base_url.replace(/\/+$/, "") === `${url}/v1` ? (model as Record<string, unknown>) : undefined;
+}
+
+/**
+ * The file with only the active model's `context_length` changed, or undefined when it can't be
+ * done for sure: the result is read back, and anything else that moved refuses it.
+ */
+export function withContextLength(config: string, contextLength: number): string | undefined {
+  const before = parsed(config);
+  if (!before?.model || typeof before.model !== "object") return undefined;
+  const lines = config.split("\n");
+  const start = lines.findIndex((line) => /^model:/.test(line));
+  const indent = lines.slice(start + 1).find((line) => /^\s+[^\s#]/.test(line))?.match(/^\s+/)?.[0];
+  if (start === -1 || !indent) return undefined;
+  let end = start + 1;
+  while (end < lines.length && /^(\s|#|$)/.test(lines[end])) end++;
+  const at = lines.findIndex((line, index) => index > start && index < end && line.startsWith(`${indent}context_length:`));
+  const line = `${indent}context_length: ${contextLength}`;
+  if (at === -1) lines.splice(start + 1, 0, line);
+  else lines[at] = line + (lines[at].match(/\s+#.*$/)?.[0] ?? "");
+  const next = lines.join("\n");
+  const wanted = { ...before, model: { ...before.model, context_length: contextLength } };
+  return Bun.deepEquals(parsed(next), wanted) ? next : undefined;
+}
+
+const tokens = (value: unknown): number | undefined =>
+  typeof value === "number" && Number.isInteger(value) && value > 0 ? value : undefined;
+
 /**
  * The model Ollama is set to, which may still be downloading, else the first it has, and the
- * context Ollama runs at. A box from before the context was read doesn't say it.
+ * context Ollama runs at. A box from before the context was read doesn't say it. A read that failed
+ * stops the link, since writing without the context would drop the one Hermes has.
  */
 async function ollamaSettings(ctx: HookContext, url: string): Promise<{ model?: string; contextLength?: number }> {
   const hardware = await ctx.readLocalAiHardware?.().catch(() => undefined);
-  const length = hardware?.ollama?.contextLength;
-  const contextLength = typeof length === "number" && Number.isInteger(length) && length > 0 ? length : undefined;
+  if (ctx.readLocalAiHardware && !hardware?.ollama)
+    ctx.fail("HexOS couldn't read Ollama's settings. Wait a minute, then run this again.");
+  const contextLength = tokens(hardware?.ollama?.contextLength);
   if (hardware?.ollama?.wanted) return { model: hardware.ollama.wanted, contextLength };
   const tags = (await fetch(`${url}/api/tags`, { signal: AbortSignal.timeout(15_000) })
     .then((response) => (response.ok ? response.json() : undefined))
     .catch(() => undefined)) as { models?: Array<{ name: string }> } | undefined;
   if (!tags) ctx.fail("Ollama didn't answer. Wait a minute for it to start, then run this again.");
   return { model: tags.models?.[0]?.name, contextLength };
+}
+
+/** Ends the link for something only the owner can change, so a collection doesn't offer Try again. */
+function refuse(ctx: HookContext, message: string): never {
+  if (ctx.skip) ctx.skip(message);
+  return ctx.fail(message);
 }
 
 export async function run(ctx: HookContext) {
@@ -70,23 +124,31 @@ export async function run(ctx: HookContext) {
 
   const path = `${data.localPath}/config.yaml`;
   const current = existsSync(path) ? readFileSync(path, "utf-8") : "";
-  const tooSmall = contextLength !== undefined && contextLength < HERMES_MIN_CONTEXT;
-  const explain = () =>
-    ctx.fail(
-      `Hermes needs a context size of 64K or more, and Ollama is set to ${Math.round(contextLength! / 1024)}K. In Ollama's Settings tab, set Context size to 64K, which uses more of your graphics card's memory. Then run this again.`,
+  const save = async (next: string) => {
+    if (typeof ctx.restartApp !== "function") ctx.fail("This server's HexOS needs an update first. Try again after it updates.");
+    writeFileSync(path, next);
+    chownSync(path, APPS_UID, APPS_UID);
+    await ctx.restartApp();
+  };
+  const linked = linkedModel(current, url);
+  // A box that doesn't say Ollama's context leaves the one Hermes has on this Ollama
+  const runsAt = contextLength ?? tokens(linked?.context_length);
+
+  if (runsAt !== undefined && runsAt < HERMES_MIN_CONTEXT) {
+    // A Hermes already on this Ollama still gets the true size, so it never fills a chat Ollama cuts short
+    const next = linked && linked.context_length !== runsAt ? withContextLength(current, runsAt) : undefined;
+    if (next !== undefined) await save(next);
+    refuse(
+      ctx,
+      `Hermes needs a context size of 64K or more, and ${contextLength ? "Ollama" : "Hermes"} is set to ${Math.round(runsAt / 1024)}K. In Ollama's Settings tab, set Context size to 64K, which uses more of your graphics card's memory. Then run this again.`,
     );
-  // A Hermes already on this Ollama still gets the true size, so it never fills a chat Ollama cuts short
-  if (tooSmall && !current.includes(`base_url: ${JSON.stringify(`${url}/v1`)}`)) explain();
-  const next = withModel(current, section(model, url, contextLength));
+  }
+
+  const next = withModel(current, section(model, url, runsAt));
   if (next === current) {
-    if (tooSmall) explain();
     await ctx.skipCheckpoint("configure", `Hermes already uses ${model}`);
     return;
   }
-  writeFileSync(path, next);
-  chownSync(path, APPS_UID, APPS_UID);
-  if (typeof ctx.restartApp !== "function") ctx.fail("This server's HexOS needs an update first. Try again after it updates.");
-  await ctx.restartApp();
-  if (tooSmall) explain();
+  await save(next);
   await ctx.emitCheckpoint("configure");
 }
