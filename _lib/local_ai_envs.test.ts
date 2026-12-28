@@ -88,7 +88,7 @@ test("running it again keeps what the owner changed, a model picked by hand amon
   expect(values).toEqual(before);
 });
 
-function box(options: { models?: string[]; wanted?: string; values: Values }) {
+function box(options: { models?: string[]; wanted?: string; hardware?: () => Promise<unknown>; values: Values }) {
   const checkpoints: string[] = [];
   globalThis.fetch = (async (input: string, init?: RequestInit) => {
     if (!options.models) throw new TypeError("fetch failed");
@@ -100,7 +100,7 @@ function box(options: { models?: string[]; wanted?: string; values: Values }) {
   }) as unknown as typeof fetch;
   const ctx = {
     getInstalledAppUrl: async () => AI.url,
-    readLocalAiHardware: async () => ({ cards: [], ollama: { models: [], wanted: options.wanted, contextLength: 16384 } }),
+    readLocalAiHardware: options.hardware ?? (async () => ({ cards: [], ollama: { models: [], wanted: options.wanted, contextLength: 16384 } })),
     updateAppValues: async (change: (values: Record<string, unknown>) => void) => {
       const before = JSON.stringify(options.values);
       change(options.values);
@@ -136,6 +136,22 @@ test("the link takes the household's model, else the first that isn't for search
 test("no answer and no model each say what to do", async () => {
   await expect(paperless(box({ values: {} }).ctx)).rejects.toThrow("Ollama didn't answer");
   await expect(paperless(box({ models: ["bge-m3:latest", "gpt-oss:120b-cloud"], values: {} }).ctx)).rejects.toThrow("Ollama has no model yet");
+});
+
+test("nothing is written when HexOS can't read which model it set", async () => {
+  for (const hardware of [async () => ({ cards: [] }), async () => Promise.reject(new Error("no hardware"))]) {
+    const values: Values = { karakeep: {} };
+    await expect(karakeep(box({ models: ["qwen3.5:9b"], hardware, values }).ctx)).rejects.toThrow("couldn't read which model");
+    expect(values).toEqual({ karakeep: {} });
+  }
+});
+
+test("a model the owner cleared is filled again", () => {
+  const values: Values = { karakeep: {} };
+  withLocalAi(values, KARAKEEP, AI);
+  values.karakeep.additional_envs = values.karakeep.additional_envs!.filter((env) => env.name !== "INFERENCE_TEXT_MODEL");
+  withLocalAi(values, KARAKEEP, { ...AI, model: "qwen3.5:9b" });
+  expect(read(values, "karakeep").INFERENCE_TEXT_MODEL).toBe("qwen3.5:9b");
 });
 
 test("both scripts offer the link while Ollama is installed, and follow a changed model", () => {

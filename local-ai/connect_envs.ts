@@ -126,7 +126,9 @@ export function withLocalAi(values: Record<string, unknown>, app: EnvApp, ai: Lo
 }
 
 async function localAi(ctx: HookContext, url: string): Promise<LocalAi> {
-  const hardware = await ctx.readLocalAiHardware?.().catch(() => undefined);
+  // A box from before this sets no model, so the first one is right there
+  const hardware = await ctx.readLocalAiHardware?.().catch(() => ({ ollama: undefined }));
+  if (hardware && !hardware.ollama) ctx.fail("HexOS couldn't read which model Ollama is set to. Run this again.");
   const tags = (await fetch(`${url}/api/tags`, { signal: AbortSignal.timeout(15_000) })
     .then((response) => (response.ok ? response.json() : undefined))
     .catch(() => undefined)) as { models?: Array<{ name: string; remote_host?: string }> } | undefined;
