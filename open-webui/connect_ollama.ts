@@ -140,13 +140,17 @@ export function withConnection(current: OllamaConfig, url: string, ours: number)
   return { ENABLE_OLLAMA_API: true, OLLAMA_BASE_URLS: next, OLLAMA_API_CONFIGS: keyed };
 }
 
-/** The model Ollama is set to, else the first it has. */
+/** The model Ollama is set to, else the first on this box that writes answers: not one for search, and not one Ollama runs in its cloud. */
 async function ollamaModel(ctx: HookContext, url: string): Promise<string | undefined> {
   const hardware = await ctx.readLocalAiHardware?.().catch(() => undefined);
   if (hardware?.ollama?.wanted) return hardware.ollama.wanted;
   const response = await fetch(`${trimmed(url)}/api/tags`, { signal: AbortSignal.timeout(15_000) });
-  return ((await response.json()) as { models?: Array<{ name: string }> }).models?.[0]?.name;
+  const { models } = (await response.json()) as { models?: Array<{ name: string; remote_host?: string }> };
+  return models?.find(({ name, remote_host }) => !remote_host && !/embed|bge-|cloud$/i.test(name))?.name;
 }
+
+/** 1000 is what Open WebUI allows its small jobs itself while it has no settings for them. */
+const QUICK = { think: false, max_tokens: 1000 };
 
 /**
  * Open WebUI has the chat's model name each chat, tag it, suggest questions and write search words.
@@ -160,17 +164,21 @@ async function quickSmallJobs(ctx: HookContext, headers: Record<string, string>,
   const read = await fetch(at, { headers, signal: AbortSignal.timeout(30_000) });
   const current = read.ok ? ((await read.json().catch(() => undefined)) as Json | undefined) : undefined;
   if (!isRecord(current) || !("SYSTEM_MODEL_PARAMS" in current)) return;
-  if (current.SYSTEM_MODEL || current.SYSTEM_MODEL_EXTERNAL || Object.keys(current.SYSTEM_MODEL_PARAMS ?? {}).length) return;
+  const params = JSON.stringify(current.SYSTEM_MODEL_PARAMS ?? {});
+  // One HexOS turned on before follows a changed model
+  const ours = params === JSON.stringify(QUICK);
+  const chosen = Object.entries(current).some(([name, value]) => value && (name === "SYSTEM_MODEL" || name.endsWith("_GENERATION_MODEL") || (name === "SYSTEM_MODEL_EXTERNAL" && !ours)));
+  if (chosen || (params !== "{}" && !ours)) return;
   const model = await ollamaModel(ctx, url);
   if (!model) return;
   const place = (config.OLLAMA_BASE_URLS ?? []).findIndex((each) => trimmed(each) === trimmed(url));
-  const ours = config.OLLAMA_API_CONFIGS?.[String(place)];
-  const prefix = isRecord(ours) && ours.prefix_id ? `${ours.prefix_id}.` : "";
+  const connection = config.OLLAMA_API_CONFIGS?.[String(place)];
+  const prefix = isRecord(connection) && connection.prefix_id ? `${connection.prefix_id}.` : "";
+  if (ours && current.SYSTEM_MODEL_EXTERNAL === prefix + model) return;
   const saved = await fetch(`${at}/update`, {
     method: "POST",
     headers,
-    // 1000 is what Open WebUI allows these jobs itself while it has no settings for them
-    body: JSON.stringify({ ...current, SYSTEM_MODEL_EXTERNAL: prefix + model, SYSTEM_MODEL_PARAMS: { think: false, max_tokens: 1000 } }),
+    body: JSON.stringify({ ...current, SYSTEM_MODEL_EXTERNAL: prefix + model, SYSTEM_MODEL_PARAMS: QUICK }),
     signal: AbortSignal.timeout(30_000),
   });
   if (!saved.ok) throw new Error(`${saved.status} ${(await saved.text()).slice(0, 200)}`);

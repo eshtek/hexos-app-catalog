@@ -208,9 +208,16 @@ describe("Open WebUI's link to Ollama", () => {
   const QUICK = { think: false, max_tokens: 1000 };
 
   test("the small jobs stop thinking, and a chat with a model from outside has Ollama's model do them", async () => {
-    const { contextFor, state } = openWebUi({ small: SMALL, models: ["gemma4:12b", "qwen3.5:4b"], signIn: RUN_SIGN_IN });
+    const { contextFor, state } = openWebUi({ small: SMALL, models: ["embeddinggemma:latest", "gpt-oss:120b-cloud", "gemma4:12b", "qwen3.5:4b"], signIn: RUN_SIGN_IN });
     await connectOllama(contextFor("open-webui"));
     expect(state.small).toEqual({ ...SMALL, SYSTEM_MODEL_EXTERNAL: "gemma4:12b", SYSTEM_MODEL_PARAMS: QUICK });
+  });
+
+  test("running the link again gives the small jobs the model Ollama has now", async () => {
+    const before = { ...SMALL, SYSTEM_MODEL_EXTERNAL: "removed:9b", SYSTEM_MODEL_PARAMS: QUICK };
+    const { contextFor, state } = openWebUi({ small: before, models: ["gemma4:12b"], signIn: RUN_SIGN_IN });
+    await connectOllama(contextFor("open-webui"));
+    expect(state.small).toEqual({ ...before, SYSTEM_MODEL_EXTERNAL: "gemma4:12b" });
   });
 
   test("the small jobs' model carries the prefix the owner gave the connection", async () => {
@@ -221,7 +228,7 @@ describe("Open WebUI's link to Ollama", () => {
   });
 
   test("small jobs the owner set up stay as they are, and so do all of them while Ollama has no model", async () => {
-    for (const own of [{ SYSTEM_MODEL: "tiny" }, { SYSTEM_MODEL_EXTERNAL: "gpt" }, { SYSTEM_MODEL_PARAMS: { temperature: 1 } }]) {
+    for (const own of [{ SYSTEM_MODEL: "tiny" }, { TITLE_GENERATION_MODEL: "gpt-5-mini" }, { SYSTEM_MODEL_EXTERNAL: "gpt" }, { SYSTEM_MODEL_PARAMS: { temperature: 1 } }]) {
       const { contextFor, state } = openWebUi({ small: { ...SMALL, ...own }, models: ["gemma4:12b"], signIn: RUN_SIGN_IN });
       await connectOllama(contextFor("open-webui"));
       expect(state.small).toEqual({ ...SMALL, ...own });
