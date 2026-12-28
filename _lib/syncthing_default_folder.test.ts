@@ -33,8 +33,8 @@ function ctxWith(folders: string[], appId = "syncthing") {
     waitForApp: async () => new Response("ok"),
     emitCheckpoint: async (id: string) => void done.push(`done ${id}`),
     skipCheckpoint: async (id: string) => void done.push(`skip ${id}`),
-    fail: (message: string) => {
-      throw new Error(message);
+    fail: (message: string, context: Array<{ label: string; value: string }> = []) => {
+      throw new Error([message, ...context.map(({ label, value }) => `${label}: ${value}`)].join("\n"));
     },
   } as unknown as HookContext;
   return { ctx, done };
@@ -56,8 +56,8 @@ function syncthingWith(path: string, folders: unknown[] = [], patchStatus = 200)
 const TO = (path: string) => [["/rest/config/defaults/folder", { path }]];
 
 describe("Syncthing's default folder", () => {
-  test.each(["", "~"])("is Documents on a fresh Syncthing, whose own default is %p", async (own) => {
-    const changes = syncthingWith(own);
+  test("is Documents on a fresh Syncthing, whose own default is blank", async () => {
+    const changes = syncthingWith("");
     const { ctx, done } = ctxWith(["Documents", "Downloads"]);
     await configure(ctx);
     expect(changes).toEqual(TO("/sync/Documents"));
@@ -84,8 +84,17 @@ describe("Syncthing's default folder", () => {
     expect(done).toEqual(["skip folder"]);
   });
 
-  test("stays the owner's when an install finds settings with one", async () => {
-    const changes = syncthingWith("/sync/Photos");
+  test("warns the owner when the app's folders can't be read", async () => {
+    const changes = syncthingWith("");
+    const { ctx, done } = ctxWith(["Documents"]);
+    const error = await configure({ ...ctx, mounts: [] } as unknown as HookContext).then(() => "", String);
+    expect(error).toContain("Choose a path under /sync");
+    expect(changes).toEqual([]);
+    expect(done).toEqual([]);
+  });
+
+  test.each(["/sync/Photos", "~"])("stays %p when an install finds settings with it and no folders", async (own) => {
+    const changes = syncthingWith(own);
     const { ctx, done } = ctxWith(["Documents"]);
     await configure(ctx);
     expect(changes).toEqual([]);
@@ -102,6 +111,7 @@ describe("Syncthing's default folder", () => {
     syncthingWith("", [], 500);
     const error = await configure(ctxWith(["Documents"]).ctx).then(() => "", String);
     expect(error).toContain("didn't take its default folder");
+    expect(error).toContain("Reason: 500");
     expect(error).not.toContain("test-key");
   });
 });

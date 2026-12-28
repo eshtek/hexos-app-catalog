@@ -36,6 +36,11 @@ export async function configure(ctx: HookContext) {
   await ctx.registerCheckpoints([{ id: "folder", message: "Choosing where Syncthing keeps new folders" }]);
   await ctx.waitForApp("/rest/noauth/health");
 
+  // Every Syncthing has its config mount, so an empty list means the folders couldn't be read
+  if (ctx.mounts.length === 0) {
+    ctx.fail("HexOS couldn't read Syncthing's folders. Choose a path under /sync for each folder you accept, or its files can be lost.");
+  }
+
   // The first mount in the script's order, Documents unless the owner turned that location off
   const folder = ctx.mounts.find((m) => m.containerPath?.startsWith("/sync/"))?.containerPath;
   if (!folder) return ctx.skipCheckpoint("folder", "Syncthing has no HexOS folder to keep new folders in");
@@ -46,8 +51,8 @@ export async function configure(ctx: HookContext) {
   try {
     const current = await request<{ path: string }>(ctx, key, "/defaults/folder");
     const folders = await request<unknown[]>(ctx, key, "/folders");
-    // Versions before 1.30 start with "~", their own home
-    if (folders.length > 0 || !["", "~"].includes(current.path)) {
+    // A fresh Syncthing has a blank path. Any other, "~" included, came with settings from before this install.
+    if (folders.length > 0 || current.path !== "") {
       return await ctx.skipCheckpoint("folder", "Syncthing keeps the folders it has");
     }
     await request(ctx, key, "/defaults/folder", { path: folder });
