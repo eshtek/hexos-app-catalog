@@ -1,8 +1,8 @@
 {
   "version": 6,
   "script": {
-    "version": "1.0.3",
-    "changeLog": "Uses far less of your server's memory in long chats"
+    "version": "1.0.4",
+    "changeLog": "Answers the first question much sooner after an update, on NVIDIA cards"
   },
   "requirements": {
     "locations": [
@@ -120,6 +120,10 @@
         {
           "name": "LLAMA_ARG_CACHE_RAM",
           "value": "0"
+        },
+        {
+          "name": "CUDA_CACHE_PATH",
+          "value": "/root/.ollama/nvidia-cache"
         },
         {
           "name": "HEXOS_MODEL",
