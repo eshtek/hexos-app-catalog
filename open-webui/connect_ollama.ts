@@ -143,7 +143,7 @@ export function withConnection(current: OllamaConfig, url: string, ours: number)
 /**
  * The model HexOS set Ollama to, else the first on this box that writes answers. None while that one
  * still downloads, and none from an Ollama too old to say what a model can do. Throws when HexOS
- * can't say which model it set, because the choice made here lasts.
+ * can't say which model it set or Ollama answers with an error, because the choice made here lasts.
  */
 async function ollamaModel(ctx: HookContext, url: string): Promise<string | undefined> {
   // A box from before this sets no model, so the first one is right there
@@ -151,11 +151,13 @@ async function ollamaModel(ctx: HookContext, url: string): Promise<string | unde
   if (hardware && !hardware.ollama) throw new Error("HexOS couldn't read Ollama's settings");
   const wanted = hardware?.ollama?.wanted;
   const response = await fetch(`${trimmed(url)}/api/tags`, { signal: AbortSignal.timeout(15_000) });
+  if (!response.ok) throw new Error(`Ollama answered ${response.status} for its models`);
   const { models = [] } = (await response.json()) as { models?: Array<{ name: string; remote_host?: string }> };
   // Ollama lists models it runs in its cloud too
   const local = models.filter(({ name, remote_host }) => !remote_host && !/cloud$/i.test(name) && (!wanted || name === wanted || name === `${wanted}:latest`));
   for (const { name } of local) {
     const shown = await fetch(`${trimmed(url)}/api/show`, { method: "POST", body: JSON.stringify({ model: name }), signal: AbortSignal.timeout(15_000) });
+    if (!shown.ok) throw new Error(`Ollama answered ${shown.status} for ${name}`);
     const { capabilities } = (await shown.json()) as { capabilities?: string[] };
     if (capabilities?.includes("completion")) return name;
   }

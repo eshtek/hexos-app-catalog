@@ -47,6 +47,8 @@ interface Options {
   silent?: boolean;
   /** Open WebUI answers 500 when its small-jobs settings are read, or saved. */
   smallFails?: "read" | "save";
+  /** Ollama answers 500 when its models are listed, or when one is read. */
+  ollamaFails?: "tags" | "show";
   /** HexOS can't read the hardware, or reads it without Ollama's settings. */
   hardware?: "fails" | "no-ollama";
   /** The account's role; Open WebUI's admin API answers 401 to any other. */
@@ -80,6 +82,7 @@ function openWebUi(options: Options = {}) {
     const method = init?.method ?? "GET";
     if (url.host !== WEBUI) {
       if (url.pathname === "/api/version" && answering.has(url.host)) return json({ version: "0.12.0" });
+      if (options.ollamaFails && url.pathname === `/api/${options.ollamaFails}`) return json({ error: "no" }, 500);
       if (url.pathname === "/api/tags" && answering.has(url.host)) return json({ models: (options.models ?? []).map((name) => ({ name })) });
       if (url.pathname === "/api/show" && answering.has(url.host)) {
         const { model } = JSON.parse(String(init?.body)) as { model: string };
@@ -273,7 +276,7 @@ describe("Open WebUI's link to Ollama", () => {
   test("small jobs that couldn't be set up never fail a new or an old link, and the step says how to try again", async () => {
     const old = { ENABLE_OLLAMA_API: true, OLLAMA_BASE_URLS: ["http://box.test:30068"], OLLAMA_API_CONFIGS: {} };
     for (const ollama of [old, { ...old, OLLAMA_BASE_URLS: [] }]) {
-      for (const broken of [{ smallFails: "read" }, { smallFails: "save" }, { hardware: "fails" }, { hardware: "no-ollama" }] as const) {
+      for (const broken of [{ smallFails: "read" }, { smallFails: "save" }, { hardware: "fails" }, { hardware: "no-ollama" }, { ollamaFails: "tags" }, { ollamaFails: "show" }] as const) {
         const { contextFor, state, checkpoints, notes } = openWebUi({ ollama, small: SMALL, models: ["gemma4:12b"], signIn: RUN_SIGN_IN, ...broken });
         await connectOllama(contextFor("open-webui"));
         expect(state.ollama.OLLAMA_BASE_URLS).toEqual(["http://box.test:30068"]);
