@@ -37,6 +37,10 @@ interface Options {
   web?: Record<string, unknown>;
   /** What doesn't answer: everything, the sign-in, reading settings, or saving them. */
   outage?: "down" | "signin" | "read" | "save";
+  /** Open WebUI's settings for its small jobs; undefined for one from before 0.14, which has no such address. */
+  small?: Record<string, unknown>;
+  /** The models Ollama has. */
+  models?: string[];
   /** The account's role; Open WebUI's admin API answers 401 to any other. */
   role?: "admin" | "user";
   /** The run's sign-in. */
@@ -56,6 +60,7 @@ function openWebUi(options: Options = {}) {
   const updates: unknown[] = [];
   const state = {
     ollama: structuredClone(options.ollama ?? { ENABLE_OLLAMA_API: true, OLLAMA_BASE_URLS: ["http://box.test:30068"], OLLAMA_API_CONFIGS: {} }),
+    small: { ...options.small },
     web: { ...(options.web ?? { ENABLE_WEB_SEARCH: false, WEB_SEARCH_RESULT_COUNT: 3 }) },
   };
   const answering = new Set(options.answering ?? ["box.test:30068"]);
@@ -65,6 +70,7 @@ function openWebUi(options: Options = {}) {
     const method = init?.method ?? "GET";
     if (url.host !== WEBUI) {
       if (url.pathname === "/api/version" && answering.has(url.host)) return json({ version: "0.12.0" });
+      if (url.pathname === "/api/tags" && answering.has(url.host)) return json({ models: (options.models ?? []).map((name) => ({ name })) });
       throw new TypeError("fetch failed");
     }
     if (options.outage === "down") throw new TypeError("fetch failed");
@@ -80,6 +86,11 @@ function openWebUi(options: Options = {}) {
     if (options.outage === "save" && method === "POST") throw new TypeError("fetch failed");
     const signedIn = (init?.headers as Record<string, string> | undefined)?.Authorization === "Bearer admin-token";
     if (!signedIn || (options.role ?? "admin") !== "admin") return json({ detail: "You do not have permission to access this resource." }, 401);
+    if (url.pathname === "/api/v1/system_model/config" && method === "GET") return options.small ? json(state.small) : json({ detail: "Not Found" }, 404);
+    if (url.pathname === "/api/v1/system_model/config/update" && method === "POST") {
+      state.small = JSON.parse(String(init?.body));
+      return json(state.small);
+    }
     if (url.pathname === "/ollama/config" && method === "GET") return json(state.ollama);
     if (url.pathname === "/ollama/config/update" && method === "POST") {
       const body = JSON.parse(String(init?.body)) as OllamaConfig;
@@ -191,6 +202,33 @@ describe("Open WebUI's link to Ollama", () => {
     const { contextFor, updates } = openWebUi({ ollama, signIn: RUN_SIGN_IN, contextLength: 65536 });
     await connectOllama(contextFor("open-webui"));
     expect(updates).toEqual([{ ENABLE_OLLAMA_API: true, OLLAMA_BASE_URLS: ["http://box.test:30068"], OLLAMA_API_CONFIGS: {} }]);
+  });
+
+  const SMALL = { SYSTEM_MODEL: "", SYSTEM_MODEL_EXTERNAL: "", SYSTEM_MODEL_PARAMS: {}, ENABLE_TITLE_GENERATION: true };
+  const QUICK = { think: false, max_tokens: 1000 };
+
+  test("the small jobs stop thinking, and a chat with a model from outside has Ollama's model do them", async () => {
+    const { contextFor, state } = openWebUi({ small: SMALL, models: ["gemma4:12b", "qwen3.5:4b"], signIn: RUN_SIGN_IN });
+    await connectOllama(contextFor("open-webui"));
+    expect(state.small).toEqual({ ...SMALL, SYSTEM_MODEL_EXTERNAL: "gemma4:12b", SYSTEM_MODEL_PARAMS: QUICK });
+  });
+
+  test("the small jobs' model carries the prefix the owner gave the connection", async () => {
+    const ollama = { ENABLE_OLLAMA_API: true, OLLAMA_BASE_URLS: ["http://box.test:30068"], OLLAMA_API_CONFIGS: { "0": { prefix_id: "home" } } };
+    const { contextFor, state } = openWebUi({ ollama, small: SMALL, models: ["gemma4:12b"], signIn: RUN_SIGN_IN });
+    await connectOllama(contextFor("open-webui"));
+    expect(state.small.SYSTEM_MODEL_EXTERNAL).toBe("home.gemma4:12b");
+  });
+
+  test("small jobs the owner set up stay as they are, and so do all of them while Ollama has no model", async () => {
+    for (const own of [{ SYSTEM_MODEL: "tiny" }, { SYSTEM_MODEL_EXTERNAL: "gpt" }, { SYSTEM_MODEL_PARAMS: { temperature: 1 } }]) {
+      const { contextFor, state } = openWebUi({ small: { ...SMALL, ...own }, models: ["gemma4:12b"], signIn: RUN_SIGN_IN });
+      await connectOllama(contextFor("open-webui"));
+      expect(state.small).toEqual({ ...SMALL, ...own });
+    }
+    const { contextFor, state } = openWebUi({ small: SMALL, signIn: RUN_SIGN_IN });
+    await connectOllama(contextFor("open-webui"));
+    expect(state.small).toEqual(SMALL);
   });
 
   test("a connection to another computer that's switched off is kept, and this one is added", async () => {

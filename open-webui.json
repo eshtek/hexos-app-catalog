@@ -1,8 +1,8 @@
 {
   "version": 6,
   "script": {
-    "version": "1.0.0",
-    "changeLog": "Open WebUI chats with the models on your own graphics card through Ollama."
+    "version": "1.0.1",
+    "changeLog": "Chat titles and document questions come sooner, because the model no longer thinks before the small jobs behind them. Run Connect to Ollama again to turn this on."
   },
   "sign_in": {
     "username": true,
