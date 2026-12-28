@@ -28,7 +28,9 @@ export interface EnvApp {
   container?: string;
   /** The env that holds the AI's address. */
   address: string;
-  /** Every env this link may write; one of these with another address means the owner has their own AI. */
+  /** An env only this link writes like this, so another AI on the same box isn't taken for Ollama. */
+  mark: { name: string; value: string };
+  /** Every env this link may write. Any of them without the mark is the owner's own AI. */
   names: string[];
   envs(ai: LocalAi): Record<string, string | undefined>;
 }
@@ -38,6 +40,7 @@ export const PAPERLESS: EnvApp = {
   group: "paperless",
   container: "paperless",
   address: "PAPERLESS_AI_LLM_ENDPOINT",
+  mark: { name: "PAPERLESS_AI_LLM_EXTRA_PARAMS", value: '{"reasoning_effort": "none"}' },
   names: [
     "PAPERLESS_AI_ENABLED",
     "PAPERLESS_AI_LLM_BACKEND",
@@ -54,7 +57,6 @@ export const PAPERLESS: EnvApp = {
     PAPERLESS_AI_LLM_BACKEND: "openai-like",
     PAPERLESS_AI_LLM_ENDPOINT: `${url}/v1`,
     PAPERLESS_AI_LLM_MODEL: model,
-    PAPERLESS_AI_LLM_EXTRA_PARAMS: '{"reasoning_effort": "none"}',
     PAPERLESS_AI_LLM_CONTEXT_SIZE: contextLength ? String(contextLength) : undefined,
     // Chat over documents needs these; suggestions don't
     PAPERLESS_AI_LLM_EMBEDDING_BACKEND: embedding && "ollama",
@@ -67,6 +69,8 @@ export const KARAKEEP: EnvApp = {
   title: "Karakeep",
   group: "karakeep",
   address: "OPENAI_BASE_URL",
+  // Karakeep keeps its AI off without a key; Ollama takes any
+  mark: { name: "OPENAI_API_KEY", value: "hexos-ollama" },
   names: [
     "OPENAI_BASE_URL",
     "OPENAI_API_KEY",
@@ -80,8 +84,6 @@ export const KARAKEEP: EnvApp = {
   ],
   envs: ({ url, model }) => ({
     OPENAI_BASE_URL: `${url}/v1`,
-    // Karakeep keeps its AI off without a key; Ollama takes any
-    OPENAI_API_KEY: "ollama",
     OPENAI_REASONING_EFFORT: "none",
     OPENAI_IMAGE_REASONING_EFFORT: "none",
     INFERENCE_TEXT_MODEL: model,
@@ -106,8 +108,9 @@ export function withLocalAi(values: Record<string, unknown>, app: EnvApp, ai: Lo
   // The same name on another of the app's containers is another env
   const ours = (env: Env) => app.names.includes(env.name) && env.container === app.container;
   const address = envs.find((env) => ours(env) && env.name === app.address)?.value;
-  if (envs.some(ours) && hostOf(address) !== hostOf(ai.url)) return "owners";
-  const wanted = Object.entries(app.envs(ai)).flatMap(([name, value]): Env[] =>
+  const linked = hostOf(address) === hostOf(ai.url) && envs.some((env) => ours(env) && env.name === app.mark.name && env.value === app.mark.value);
+  if (envs.some(ours) && !linked) return "owners";
+  const wanted = Object.entries({ ...app.envs(ai), [app.mark.name]: app.mark.value }).flatMap(([name, value]): Env[] =>
     value ? [{ ...(app.container ? { container: app.container } : {}), name, value }] : [],
   );
   values[app.group] = { ...group, additional_envs: [...envs.filter((env) => !ours(env)), ...wanted] };
@@ -118,11 +121,12 @@ async function localAi(ctx: HookContext, url: string): Promise<LocalAi> {
   const hardware = await ctx.readLocalAiHardware?.().catch(() => undefined);
   const tags = (await fetch(`${url}/api/tags`, { signal: AbortSignal.timeout(15_000) })
     .then((response) => (response.ok ? response.json() : undefined))
-    .catch(() => undefined)) as { models?: Array<{ name: string }> } | undefined;
+    .catch(() => undefined)) as { models?: Array<{ name: string; remote_host?: string }> } | undefined;
   if (!tags) ctx.fail("Ollama didn't answer. Wait a minute for it to start, then run this again.");
-  const names = (tags.models ?? []).map(({ name }) => name);
+  // Ollama lists models it runs in its cloud too, and the owner's documents stay on this box
+  const names = (tags.models ?? []).filter(({ name, remote_host }) => !remote_host && !/cloud$/i.test(name)).map(({ name }) => name);
   const embedding = names.find((name) => /embed|bge-/i.test(name));
-  const model = hardware?.ollama?.wanted ?? names.find((name) => name !== embedding);
+  const model = hardware?.ollama?.wanted ?? names.find((name) => !/embed|bge-/i.test(name));
   if (!model) ctx.fail("Ollama has no model yet. Open Ollama in HexOS and run Choose a model, then run this again.");
   return { url, model, embedding, contextLength: hardware?.ollama?.contextLength };
 }

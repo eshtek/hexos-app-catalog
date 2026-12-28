@@ -48,6 +48,10 @@ test("an AI the owner set up is left alone, at another address or with only a ke
   for (const envs of [
     [{ name: "OPENAI_API_KEY", value: "sk-own" }],
     [{ name: "OPENAI_BASE_URL", value: "https://openrouter.ai/api/v1" }],
+    [
+      { name: "OPENAI_BASE_URL", value: "http://192.168.1.20:4000/v1" },
+      { name: "OPENAI_API_KEY", value: "sk-litellm" },
+    ],
     [{ name: "OLLAMA_BASE_URL", value: "http://192.168.1.50:11434" }],
   ]) {
     const values: Values = { karakeep: { additional_envs: envs } };
@@ -94,7 +98,7 @@ function box(options: { models?: string[]; wanted?: string; values: Values }) {
 
 test("the link takes the household's model, else the first that isn't for search, and changes nothing the second time", async () => {
   const values: Values = { paperless: {} };
-  const { ctx, checkpoints } = box({ models: ["embeddinggemma:latest", "qwen3.5:9b"], values });
+  const { ctx, checkpoints } = box({ models: ["gpt-oss:120b-cloud", "embeddinggemma:latest", "qwen3.5:9b"], values });
   await paperless(ctx);
   await paperless(ctx);
   expect(read(values, "paperless")).toMatchObject({ PAPERLESS_AI_LLM_MODEL: "qwen3.5:9b", PAPERLESS_AI_LLM_EMBEDDING_MODEL: "embeddinggemma:latest" });
@@ -106,7 +110,7 @@ test("the link takes the household's model, else the first that isn't for search
 
 test("no answer and no model each say what to do", async () => {
   await expect(paperless(box({ values: {} }).ctx)).rejects.toThrow("Ollama didn't answer");
-  await expect(paperless(box({ models: ["bge-m3:latest"], values: {} }).ctx)).rejects.toThrow("Ollama has no model yet");
+  await expect(paperless(box({ models: ["bge-m3:latest", "gpt-oss:120b-cloud"], values: {} }).ctx)).rejects.toThrow("Ollama has no model yet");
 });
 
 test("both scripts offer the link while Ollama is installed, and follow a changed model", () => {
