@@ -88,7 +88,8 @@ describe("Syncthing's default folder", () => {
     const changes = syncthingWith("");
     const { ctx, done } = ctxWith(["Documents"]);
     const error = await configure({ ...ctx, mounts: [] } as unknown as HookContext).then(() => "", String);
-    expect(error).toContain("Choose a path under /sync");
+    expect(error).toContain("a path that is linked to a folder on your server");
+    expect(error).not.toContain("/sync");
     expect(changes).toEqual([]);
     expect(done).toEqual([]);
   });

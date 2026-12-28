@@ -38,7 +38,7 @@ export async function configure(ctx: HookContext) {
 
   // Every Syncthing has its config mount, so an empty list means the folders couldn't be read
   if (ctx.mounts.length === 0) {
-    ctx.fail("HexOS couldn't read Syncthing's folders. Choose a path under /sync for each folder you accept, or its files can be lost.");
+    ctx.fail("HexOS couldn't read Syncthing's folders. Before you accept a folder in Syncthing, check the app's storage settings for a path that is linked to a folder on your server, and put it there. Files on any other path can be lost.");
   }
 
   // The first mount in the script's order, Documents unless the owner turned that location off
