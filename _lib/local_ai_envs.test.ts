@@ -34,6 +34,7 @@ test("Paperless-ngx gets Ollama as an OpenAI address with thinking off, beside t
     PAPERLESS_AI_LLM_MODEL: "qwen3.5:4b",
     PAPERLESS_AI_LLM_EXTRA_PARAMS: '{"reasoning_effort": "none"}',
     PAPERLESS_AI_LLM_CONTEXT_SIZE: "16384",
+    HEXOS_LOCAL_AI_MODEL: "qwen3.5:4b",
   });
 });
 
@@ -69,13 +70,32 @@ test("running it again follows a new model and port, and never writes a name twi
   const names = values.paperless.additional_envs!.map((env) => env.name);
   expect(new Set(names).size).toBe(names.length);
   expect(read(values, "paperless")).toMatchObject({ PAPERLESS_AI_LLM_ENDPOINT: "http://192.168.1.20:30100/v1", PAPERLESS_AI_LLM_MODEL: "gemma4:12b" });
-  expect(names).not.toContain("PAPERLESS_AI_LLM_EMBEDDING_MODEL");
+});
+
+test("running it again keeps what the owner changed, a model picked by hand among it", () => {
+  const values: Values = { karakeep: {} };
+  withLocalAi(values, KARAKEEP, AI);
+  const change = (name: string, value: string) => {
+    values.karakeep.additional_envs = values.karakeep.additional_envs!.map((env) => (env.name === name ? { ...env, value } : env));
+  };
+  change("INFERENCE_IMAGE_MODEL", "gemma4:12b");
+  change("INFERENCE_CONTEXT_LENGTH", "4096");
+  expect(withLocalAi(values, KARAKEEP, { ...AI, model: "qwen3.5:9b" })).toBe("linked");
+  expect(read(values, "karakeep")).toMatchObject({ INFERENCE_TEXT_MODEL: "qwen3.5:9b", INFERENCE_IMAGE_MODEL: "gemma4:12b", INFERENCE_CONTEXT_LENGTH: "4096", HEXOS_LOCAL_AI_MODEL: "qwen3.5:9b" });
+  change("OPENAI_BASE_URL", "https://openrouter.ai/api/v1");
+  const before = structuredClone(values);
+  expect(withLocalAi(values, KARAKEEP, AI)).toBe("owners");
+  expect(values).toEqual(before);
 });
 
 function box(options: { models?: string[]; wanted?: string; values: Values }) {
   const checkpoints: string[] = [];
-  globalThis.fetch = (async () => {
+  globalThis.fetch = (async (input: string, init?: RequestInit) => {
     if (!options.models) throw new TypeError("fetch failed");
+    if (input.endsWith("/api/show")) {
+      const { model } = JSON.parse(String(init?.body)) as { model: string };
+      return Response.json({ capabilities: /embed|minilm|bge/.test(model) ? ["embedding"] : ["completion"] });
+    }
     return Response.json({ models: options.models.map((name) => ({ name })) });
   }) as unknown as typeof fetch;
   const ctx = {
@@ -98,14 +118,19 @@ function box(options: { models?: string[]; wanted?: string; values: Values }) {
 
 test("the link takes the household's model, else the first that isn't for search, and changes nothing the second time", async () => {
   const values: Values = { paperless: {} };
-  const { ctx, checkpoints } = box({ models: ["gpt-oss:120b-cloud", "embeddinggemma:latest", "qwen3.5:9b"], values });
+  const { ctx, checkpoints } = box({ models: ["gpt-oss:120b-cloud", "all-minilm:latest", "qwen3.5:9b"], values });
   await paperless(ctx);
   await paperless(ctx);
-  expect(read(values, "paperless")).toMatchObject({ PAPERLESS_AI_LLM_MODEL: "qwen3.5:9b", PAPERLESS_AI_LLM_EMBEDDING_MODEL: "embeddinggemma:latest" });
+  expect(read(values, "paperless")).toMatchObject({ PAPERLESS_AI_LLM_MODEL: "qwen3.5:9b", PAPERLESS_AI_LLM_EMBEDDING_MODEL: "all-minilm:latest" });
   expect(checkpoints).toEqual(["locate", "configure", "locate", "skipped:configure"]);
   const own: Values = { karakeep: {} };
   await karakeep(box({ models: ["qwen3.5:9b"], wanted: "gemma4:12b", values: own }).ctx);
   expect(read(own, "karakeep").INFERENCE_IMAGE_MODEL).toBe("gemma4:12b");
+  for (const wrong of ["all-minilm:latest", "gpt-oss:120b-cloud"]) {
+    const values: Values = { karakeep: {} };
+    await karakeep(box({ models: ["all-minilm:latest", "qwen3.5:9b"], wanted: wrong, values }).ctx);
+    expect(read(values, "karakeep").INFERENCE_TEXT_MODEL).toBe("qwen3.5:9b");
+  }
 });
 
 test("no answer and no model each say what to do", async () => {
