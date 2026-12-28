@@ -152,11 +152,12 @@ test("running it again keeps what the owner changed, a model picked by hand amon
   expect(values).toEqual(before);
 });
 
-function box(options: { models?: string[]; /** Models Ollama runs on another computer. */ remote?: string[]; /** How often Ollama doesn't answer first. */ starting?: number; unreadable?: string; wanted?: string; hardware?: () => Promise<unknown>; values: Values }) {
+function box(options: { models?: string[]; /** Models Ollama runs on another computer. */ remote?: string[]; unreadable?: string; wanted?: string; hardware?: () => Promise<unknown>; values: Values }) {
   const checkpoints: string[] = [];
-  let starting = options.starting ?? 0;
+  const asked: string[] = [];
   globalThis.fetch = (async (input: string, init?: RequestInit) => {
-    if (!options.models || starting-- > 0) throw new TypeError("fetch failed");
+    asked.push(input);
+    if (!options.models) throw new TypeError("fetch failed");
     if (input.endsWith("/api/show")) {
       const { model } = JSON.parse(String(init?.body)) as { model: string };
       if (model === options.unreadable) return Response.json({ error: "no" }, { status: 500 });
@@ -172,7 +173,6 @@ function box(options: { models?: string[]; /** Models Ollama runs on another com
       change(options.values);
       return JSON.stringify(options.values) !== before;
     },
-    sleep: async () => {},
     registerCheckpoints: async () => {},
     emitCheckpoint: async (id: string) => void checkpoints.push(id),
     skipCheckpoint: async (id: string) => void checkpoints.push(`skipped:${id}`),
@@ -180,7 +180,7 @@ function box(options: { models?: string[]; /** Models Ollama runs on another com
       throw new Error(message);
     },
   } as unknown as HookContext;
-  return { ctx, checkpoints };
+  return { ctx, checkpoints, asked };
 }
 
 test("the link takes the household's model, else the first that isn't for search, and changes nothing the second time", async () => {
@@ -239,10 +239,34 @@ test("a model set without its tag that runs elsewhere or only searches is never 
   expect(read(other, "karakeep").INFERENCE_TEXT_MODEL).toBe("me/private-model");
 });
 
-test("an Ollama that just started gets a minute to answer", async () => {
-  const values: Values = { karakeep: {} };
-  await karakeep(box({ models: ["qwen3.5:9b"], starting: 11, values }).ctx);
-  expect(read(values, "karakeep").INFERENCE_TEXT_MODEL).toBe("qwen3.5:9b");
+test("an Ollama that doesn't answer is asked once, and nothing is written", async () => {
+  for (const [link, group] of [
+    [paperless, "paperless"],
+    [karakeep, "karakeep"],
+  ] as const) {
+    const values: Values = { [group]: {} };
+    const { ctx, asked } = box({ values });
+    await expect(link(ctx)).rejects.toThrow("Wait a minute for it to start");
+    expect(asked).toEqual([`${AI.url}/api/tags`]);
+    expect(values).toEqual({ [group]: {} });
+  }
+});
+
+test("one record left of a link is an unfinished reset, and nothing is written", () => {
+  for (const [app, group] of [
+    [PAPERLESS, "paperless"],
+    [KARAKEEP, "karakeep"],
+  ] as const) {
+    for (const record of ["HEXOS_LOCAL_AI_MODEL", "HEXOS_LOCAL_AI_URL", "HEXOS_LOCAL_AI_CONTEXT"]) {
+      const values: Values = { [group]: {} };
+      withLocalAi(values, app, AI);
+      values[group].additional_envs = values[group].additional_envs!.filter((env) => env.name === record);
+      const before = structuredClone(values);
+      expect(before[group].additional_envs).toHaveLength(1);
+      expect(withLocalAi(values, app, AI)).toBe("owners");
+      expect(values).toEqual(before);
+    }
+  }
 });
 
 test("no answer and no model each say what to do", async () => {

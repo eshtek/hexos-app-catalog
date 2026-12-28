@@ -112,7 +112,8 @@ export function withLocalAi(values: Record<string, unknown>, app: EnvApp, ai: Lo
   const setContext = Number(now.get(CONTEXT_MARK)) || undefined;
   const next = written({ ...ai, contextLength: ai.contextLength ?? setContext });
   if (setUrl === undefined) {
-    if ([MODEL_MARK, ...app.names].some((name) => now.has(name))) return "owners";
+    // A record left alone is a reset that was never finished
+    if ([MODEL_MARK, CONTEXT_MARK, ...app.names].some((name) => now.has(name))) return "owners";
     const added = Object.entries(next).flatMap(([name, value]): Env[] => (value ? [{ ...(app.container ? { container: app.container } : {}), name, value }] : []));
     values[app.group] = { ...group, additional_envs: [...envs, ...added] };
     return "linked";
@@ -122,20 +123,6 @@ export function withLocalAi(values: Record<string, unknown>, app: EnvApp, ai: Lo
   const moved = envs.map((env) => (env.container === app.container && env.value === before[env.name] ? { ...env, value: next[env.name] ?? env.value } : env));
   values[app.group] = { ...group, additional_envs: moved };
   return "linked";
-}
-
-type Tags = { models?: Array<{ name: string; remote_host?: string }> };
-
-/** Ollama's models. One that just started takes a moment to answer. */
-async function ollamaTags(ctx: HookContext, url: string): Promise<Tags> {
-  for (let attempt = 0; attempt < 12; attempt++) {
-    if (attempt) await ctx.sleep(5_000);
-    const tags = await fetch(`${url}/api/tags`, { signal: AbortSignal.timeout(15_000) })
-      .then((response) => (response.ok ? (response.json() as Promise<Tags>) : undefined))
-      .catch(() => undefined);
-    if (tags) return tags;
-  }
-  return ctx.fail("Ollama didn't answer. Wait a minute for it to start, then run this again.");
 }
 
 /** A model's whole name, as Ollama compares them (`types/model/name.go` in 0.40.25): any case, with its defaults left out or not. */
@@ -151,7 +138,12 @@ async function localAi(ctx: HookContext, url: string): Promise<LocalAi> {
   // A box from before this sets no model, so the first one is right there
   const hardware = await ctx.readLocalAiHardware?.().catch(() => ({ ollama: undefined }));
   if (hardware && !hardware.ollama) ctx.fail("HexOS couldn't read which model Ollama is set to. Run this again.");
-  const { models = [] } = await ollamaTags(ctx, url);
+  // Asked once: after a change of model, HexOS already waits up to three minutes for Ollama before it runs this
+  const tags = await fetch(`${url}/api/tags`, { signal: AbortSignal.timeout(15_000) })
+    .then((response) => (response.ok ? (response.json() as Promise<{ models?: Array<{ name: string; remote_host?: string }> }>) : undefined))
+    .catch(() => undefined);
+  if (!tags) ctx.fail("Ollama didn't answer. Wait a minute for it to start, then run this again.");
+  const { models = [] } = tags;
   // Ollama lists models it runs elsewhere too, and the owner's documents stay on this box
   const local = ({ name, remote_host }: { name: string; remote_host?: string }) => !remote_host && !/cloud$/i.test(name);
   const names = models.filter(local).map(({ name }) => name);
