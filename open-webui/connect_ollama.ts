@@ -142,10 +142,13 @@ export function withConnection(current: OllamaConfig, url: string, ours: number)
 
 /**
  * The model HexOS set Ollama to, else the first on this box that writes answers. None while that one
- * still downloads, and none from an Ollama too old to say what a model can do.
+ * still downloads, and none from an Ollama too old to say what a model can do. Throws when HexOS
+ * can't say which model it set, because the choice made here lasts.
  */
 async function ollamaModel(ctx: HookContext, url: string): Promise<string | undefined> {
-  const hardware = await ctx.readLocalAiHardware?.().catch(() => undefined);
+  // A box from before this sets no model, so the first one is right there
+  const hardware = await ctx.readLocalAiHardware?.();
+  if (hardware && !hardware.ollama) throw new Error("HexOS couldn't read Ollama's settings");
   const wanted = hardware?.ollama?.wanted;
   const response = await fetch(`${trimmed(url)}/api/tags`, { signal: AbortSignal.timeout(15_000) });
   const { models = [] } = (await response.json()) as { models?: Array<{ name: string; remote_host?: string }> };
@@ -158,6 +161,8 @@ async function ollamaModel(ctx: HookContext, url: string): Promise<string | unde
   }
   return undefined;
 }
+
+const SMALL_JOBS_FAILED = "Open WebUI uses this Ollama, but its small jobs, like chat titles, couldn't be set up. Run Connect to Ollama again to try once more.";
 
 /** 1000 is what Open WebUI allows its small jobs itself while it has no settings for them. */
 const QUICK = { think: false, max_tokens: 1000 };
@@ -172,11 +177,15 @@ const QUICK = { think: false, max_tokens: 1000 };
 async function quickSmallJobs(ctx: HookContext, headers: Record<string, string>, url: string, config: OllamaConfig): Promise<"changed" | "kept"> {
   const at = `${ctx.baseUrl}/api/v1/system_model/config`;
   const read = await fetch(at, { headers, signal: AbortSignal.timeout(30_000) });
-  const current = read.ok ? ((await read.json().catch(() => undefined)) as Json | undefined) : undefined;
+  if (read.status === 404) return "kept";
+  if (!read.ok) throw new Error(`${read.status} ${(await read.text()).slice(0, 200)}`);
+  const current = (await read.json()) as Json;
   if (!isRecord(current) || !("SYSTEM_MODEL_PARAMS" in current)) return "kept";
   // Nothing says who filled these in, so a model picked here once stays too
   const chosen = Object.entries(current).some(([name, value]) => value && (name === "SYSTEM_MODEL" || name === "SYSTEM_MODEL_EXTERNAL" || name.endsWith("_GENERATION_MODEL")));
-  if (chosen || Object.keys(current.SYSTEM_MODEL_PARAMS ?? {}).length) return "kept";
+  const params = Object.entries(current.SYSTEM_MODEL_PARAMS ?? {});
+  const quick = params.length === Object.keys(QUICK).length && params.every(([name, value]) => (QUICK as Json)[name] === value);
+  if (chosen || (params.length && !quick)) return "kept";
   const model = await ollamaModel(ctx, url);
   if (!model) return "kept";
   const place = (config.OLLAMA_BASE_URLS ?? []).findIndex((each) => trimmed(each) === trimmed(url));
@@ -256,8 +265,8 @@ export async function connect(ctx: HookContext) {
     });
   if (JSON.stringify(next) === JSON.stringify(before)) {
     const jobs = await smallJobs();
-    if (jobs === "changed") await ctx.emitCheckpoint("configure");
-    else await ctx.skipCheckpoint("configure", jobs === "failed" ? "Open WebUI already uses this Ollama, but HexOS couldn't speed up its small jobs" : "Open WebUI already uses this Ollama");
+    if (jobs === "kept") await ctx.skipCheckpoint("configure", "Open WebUI already uses this Ollama");
+    else await ctx.emitCheckpoint("configure", jobs === "failed" ? SMALL_JOBS_FAILED : undefined);
     return;
   }
 
@@ -269,6 +278,5 @@ export async function connect(ctx: HookContext) {
   }).catch((error: unknown) => new Error(reasonOf(error)));
   if (response instanceof Error) ctx.fail("Open WebUI stopped answering. Run this again.", [{ label: "Reason", value: response.message }]);
   if (!response.ok) ctx.fail("Open WebUI didn't take Ollama's address", [{ label: "Reason", value: (await response.text()).slice(0, 200) }]);
-  await smallJobs();
-  await ctx.emitCheckpoint("configure");
+  await ctx.emitCheckpoint("configure", (await smallJobs()) === "failed" ? SMALL_JOBS_FAILED : undefined);
 }
