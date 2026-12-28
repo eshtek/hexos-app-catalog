@@ -169,6 +169,20 @@ const SMALL_JOBS_FAILED = "Open WebUI uses this Ollama, but its small jobs, like
 /** 1000 is what Open WebUI allows its small jobs itself while it has no settings for them. */
 const QUICK = { think: false, max_tokens: 1000 };
 
+/** Open WebUI's small-jobs settings while HexOS may fill them in, else undefined: the owner chose, or it has none. */
+async function openSmallJobs(at: string, headers: Record<string, string>): Promise<Json | undefined> {
+  const read = await fetch(at, { headers, signal: AbortSignal.timeout(30_000) });
+  if (read.status === 404) return undefined;
+  if (!read.ok) throw new Error(`${read.status} ${(await read.text()).slice(0, 200)}`);
+  const current = (await read.json()) as Json;
+  if (!isRecord(current) || !("SYSTEM_MODEL_PARAMS" in current)) return undefined;
+  // Nothing says who filled these in, so a model picked here once stays too
+  const chosen = Object.entries(current).some(([name, value]) => value && (name === "SYSTEM_MODEL" || name === "SYSTEM_MODEL_EXTERNAL" || name.endsWith("_GENERATION_MODEL")));
+  const params = Object.entries(current.SYSTEM_MODEL_PARAMS ?? {});
+  const quick = params.length === Object.keys(QUICK).length && params.every(([name, value]) => (QUICK as Json)[name] === value);
+  return chosen || (params.length && !quick) ? undefined : current;
+}
+
 /**
  * Open WebUI has the chat's model name each chat, tag it, suggest questions and write search words.
  * A model that thinks first makes the owner wait up to a minute for those, so they run without it.
@@ -178,21 +192,15 @@ const QUICK = { think: false, max_tokens: 1000 };
  */
 async function quickSmallJobs(ctx: HookContext, headers: Record<string, string>, url: string, config: OllamaConfig): Promise<"changed" | "kept"> {
   const at = `${ctx.baseUrl}/api/v1/system_model/config`;
-  const read = await fetch(at, { headers, signal: AbortSignal.timeout(30_000) });
-  if (read.status === 404) return "kept";
-  if (!read.ok) throw new Error(`${read.status} ${(await read.text()).slice(0, 200)}`);
-  const current = (await read.json()) as Json;
-  if (!isRecord(current) || !("SYSTEM_MODEL_PARAMS" in current)) return "kept";
-  // Nothing says who filled these in, so a model picked here once stays too
-  const chosen = Object.entries(current).some(([name, value]) => value && (name === "SYSTEM_MODEL" || name === "SYSTEM_MODEL_EXTERNAL" || name.endsWith("_GENERATION_MODEL")));
-  const params = Object.entries(current.SYSTEM_MODEL_PARAMS ?? {});
-  const quick = params.length === Object.keys(QUICK).length && params.every(([name, value]) => (QUICK as Json)[name] === value);
-  if (chosen || (params.length && !quick)) return "kept";
+  if (!(await openSmallJobs(at, headers))) return "kept";
   const model = await ollamaModel(ctx, url);
   if (!model) return "kept";
   const place = (config.OLLAMA_BASE_URLS ?? []).findIndex((each) => trimmed(each) === trimmed(url));
   const connection = config.OLLAMA_API_CONFIGS?.[String(place)];
   const prefix = isRecord(connection) && connection.prefix_id ? `${connection.prefix_id}.` : "";
+  // Finding the model takes a while, and a save replaces every setting, so what the owner saved meanwhile is read first
+  const current = await openSmallJobs(at, headers);
+  if (!current) return "kept";
   const saved = await fetch(`${at}/update`, {
     method: "POST",
     headers,

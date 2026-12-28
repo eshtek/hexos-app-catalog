@@ -45,8 +45,10 @@ interface Options {
   wanted?: string;
   /** An Ollama too old to say what a model can do. */
   silent?: boolean;
-  /** Open WebUI answers 500 when its small-jobs settings are read, or saved. */
-  smallFails?: "read" | "save";
+  /** Open WebUI answers 500 when its small-jobs settings are read, read a second time, or saved. */
+  smallFails?: "read" | "reread" | "save";
+  /** What the owner saves in Open WebUI's small-jobs settings while HexOS asks Ollama about its models. */
+  ownerSaves?: Record<string, unknown>;
   /** Ollama answers 500 when its models are listed, or when one is read. */
   ollamaFails?: "tags" | "show";
   /** HexOS can't read the hardware, or reads it without Ollama's settings. */
@@ -75,6 +77,7 @@ function openWebUi(options: Options = {}) {
     small: { ...options.small },
     web: { ...(options.web ?? { ENABLE_WEB_SEARCH: false, WEB_SEARCH_RESULT_COUNT: 3 }) },
   };
+  let smallReads = 0;
   const answering = new Set(options.answering ?? ["box.test:30068"]);
   const json = (value: unknown, status = 200) => Response.json(value, { status });
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -86,6 +89,7 @@ function openWebUi(options: Options = {}) {
       if (url.pathname === "/api/tags" && answering.has(url.host)) return json({ models: (options.models ?? []).map((name) => ({ name })) });
       if (url.pathname === "/api/show" && answering.has(url.host)) {
         const { model } = JSON.parse(String(init?.body)) as { model: string };
+        Object.assign(state.small, options.ownerSaves);
         return json(options.silent ? {} : { capabilities: /embed|minilm/.test(model) ? ["embedding"] : ["completion", "thinking"] });
       }
       throw new TypeError("fetch failed");
@@ -103,7 +107,7 @@ function openWebUi(options: Options = {}) {
     if (options.outage === "save" && method === "POST") throw new TypeError("fetch failed");
     const signedIn = (init?.headers as Record<string, string> | undefined)?.Authorization === "Bearer admin-token";
     if (!signedIn || (options.role ?? "admin") !== "admin") return json({ detail: "You do not have permission to access this resource." }, 401);
-    if (url.pathname === "/api/v1/system_model/config" && method === "GET" && options.smallFails === "read") return json({ detail: "no" }, 500);
+    if (url.pathname === "/api/v1/system_model/config" && method === "GET" && options.smallFails === (smallReads++ ? "reread" : "read")) return json({ detail: "no" }, 500);
     if (url.pathname === "/api/v1/system_model/config" && method === "GET") return options.small ? json(state.small) : json({ detail: "Not Found" }, 404);
     if (url.pathname === "/api/v1/system_model/config/update" && method === "POST") {
       if (options.smallFails === "save") return json({ detail: "no" }, 500);
@@ -276,7 +280,7 @@ describe("Open WebUI's link to Ollama", () => {
   test("small jobs that couldn't be set up never fail a new or an old link, and the step says how to try again", async () => {
     const old = { ENABLE_OLLAMA_API: true, OLLAMA_BASE_URLS: ["http://box.test:30068"], OLLAMA_API_CONFIGS: {} };
     for (const ollama of [old, { ...old, OLLAMA_BASE_URLS: [] }]) {
-      for (const broken of [{ smallFails: "read" }, { smallFails: "save" }, { hardware: "fails" }, { hardware: "no-ollama" }, { ollamaFails: "tags" }, { ollamaFails: "show" }] as const) {
+      for (const broken of [{ smallFails: "read" }, { smallFails: "reread" }, { smallFails: "save" }, { hardware: "fails" }, { hardware: "no-ollama" }, { ollamaFails: "tags" }, { ollamaFails: "show" }] as const) {
         const { contextFor, state, checkpoints, notes } = openWebUi({ ollama, small: SMALL, models: ["gemma4:12b"], signIn: RUN_SIGN_IN, ...broken });
         await connectOllama(contextFor("open-webui"));
         expect(state.ollama.OLLAMA_BASE_URLS).toEqual(["http://box.test:30068"]);
@@ -285,6 +289,15 @@ describe("Open WebUI's link to Ollama", () => {
         expect(notes.join()).toContain("Run Connect to Ollama again");
       }
     }
+  });
+
+  test("what the owner saves while HexOS looks for a model stays", async () => {
+    const picked = openWebUi({ small: SMALL, models: ["gemma4:12b"], signIn: RUN_SIGN_IN, ownerSaves: { SYSTEM_MODEL_EXTERNAL: "owner:9b" } });
+    await connectOllama(picked.contextFor("open-webui"));
+    expect(picked.state.small).toEqual({ ...SMALL, SYSTEM_MODEL_EXTERNAL: "owner:9b" });
+    const other = openWebUi({ small: SMALL, models: ["gemma4:12b"], signIn: RUN_SIGN_IN, ownerSaves: { ENABLE_TITLE_GENERATION: false } });
+    await connectOllama(other.contextFor("open-webui"));
+    expect(other.state.small).toMatchObject({ SYSTEM_MODEL_EXTERNAL: "gemma4:12b", ENABLE_TITLE_GENERATION: false });
   });
 
   test("an Open WebUI without the small-jobs setting isn't a failure", async () => {
