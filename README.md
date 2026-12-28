@@ -46,6 +46,7 @@ Install scripts are JSON configurations that automate app deployment on HexOS â€
 | [Immich](immich.json) | Self-hosted photo & video management |
 | [Jellyfin](jellyfin.json) | Free media server |
 | [Jellystat](jellystat.json) | Statistics App for Jellyfin |
+| [Karakeep](karakeep.json) | Bookmarks, notes and images, tagged by your own AI |
 | [Kavita](kavita.json) | Reader for ebooks, comics and manga |
 | [Kodi](kodi.json) | Media player on the TV plugged into the server |
 | [LanguageTool](languagetool.json) | Spelling and grammar checks |

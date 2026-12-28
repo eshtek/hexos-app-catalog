@@ -1,0 +1,120 @@
+import { afterEach, expect, test } from "bun:test";
+import type { HookContext } from "./hook_context";
+import karakeepScript from "../karakeep.json";
+import paperlessScript from "../paperless-ngx.json";
+import { KARAKEEP, PAPERLESS, karakeep, paperless, withLocalAi } from "../local-ai/connect_envs";
+
+// The link writes the env names Paperless-ngx 3.6.3 (paperless/settings) and Karakeep 0.36.0
+// (packages/shared/config.ts) read, into the TrueNAS values each app keeps its envs in.
+
+type Env = { container?: string; name: string; value: string };
+type Values = Record<string, { additional_envs?: Env[]; [key: string]: unknown }>;
+
+const realFetch = globalThis.fetch;
+afterEach(() => {
+  globalThis.fetch = realFetch;
+});
+
+const AI = { url: "http://192.168.1.20:30068", model: "qwen3.5:4b", contextLength: 16384 };
+const read = (values: Values, group: string) => Object.fromEntries(values[group].additional_envs!.map((env) => [env.name, env.value]));
+
+test("Paperless-ngx gets Ollama as an OpenAI address with thinking off, beside the owner's other settings", () => {
+  const ocr: Env = { container: "paperless", name: "PAPERLESS_OCR_LANGUAGE", value: "deu" };
+  const tika: Env = { container: "tika", name: "PAPERLESS_AI_ENABLED", value: "x" };
+  const values: Values = { paperless: { secret_key: "s", additional_envs: [ocr, tika] } };
+  expect(withLocalAi(values, PAPERLESS, AI)).toBe("linked");
+  const envs = values.paperless.additional_envs!;
+  expect(values.paperless.secret_key).toBe("s");
+  expect(envs.slice(0, 2)).toEqual([ocr, tika]);
+  expect(envs.slice(2).every((env) => env.container === "paperless")).toBe(true);
+  expect(Object.fromEntries(envs.slice(2).map((env) => [env.name, env.value]))).toEqual({
+    PAPERLESS_AI_ENABLED: "true",
+    PAPERLESS_AI_LLM_BACKEND: "openai-like",
+    PAPERLESS_AI_LLM_ENDPOINT: "http://192.168.1.20:30068/v1",
+    PAPERLESS_AI_LLM_MODEL: "qwen3.5:4b",
+    PAPERLESS_AI_LLM_EXTRA_PARAMS: '{"reasoning_effort": "none"}',
+    PAPERLESS_AI_LLM_CONTEXT_SIZE: "16384",
+  });
+});
+
+test("Karakeep gets both thinking settings, and its envs name no container", () => {
+  const values: Values = { karakeep: { nextauth_secret: "s" } };
+  expect(withLocalAi(values, KARAKEEP, AI)).toBe("linked");
+  expect(read(values, "karakeep")).toMatchObject({ OPENAI_BASE_URL: "http://192.168.1.20:30068/v1", OPENAI_REASONING_EFFORT: "none", OPENAI_IMAGE_REASONING_EFFORT: "none", INFERENCE_TEXT_MODEL: "qwen3.5:4b" });
+  expect(values.karakeep.additional_envs!.every((env) => !("container" in env))).toBe(true);
+});
+
+test("an AI the owner set up is left alone, at another address or with only a key", () => {
+  for (const envs of [
+    [{ name: "OPENAI_API_KEY", value: "sk-own" }],
+    [{ name: "OPENAI_BASE_URL", value: "https://openrouter.ai/api/v1" }],
+    [{ name: "OLLAMA_BASE_URL", value: "http://192.168.1.50:11434" }],
+  ]) {
+    const values: Values = { karakeep: { additional_envs: envs } };
+    const before = structuredClone(values);
+    expect(withLocalAi(values, KARAKEEP, AI)).toBe("owners");
+    expect(values).toEqual(before);
+  }
+});
+
+test("running it again follows a new model and port, and never writes a name twice", () => {
+  const values: Values = { paperless: {} };
+  withLocalAi(values, PAPERLESS, { ...AI, embedding: "embeddinggemma:latest" });
+  expect(read(values, "paperless").PAPERLESS_AI_LLM_EMBEDDING_ENDPOINT).toBe(AI.url);
+  expect(withLocalAi(values, PAPERLESS, { url: "http://192.168.1.20:30100", model: "gemma4:12b" })).toBe("linked");
+  const names = values.paperless.additional_envs!.map((env) => env.name);
+  expect(new Set(names).size).toBe(names.length);
+  expect(read(values, "paperless")).toMatchObject({ PAPERLESS_AI_LLM_ENDPOINT: "http://192.168.1.20:30100/v1", PAPERLESS_AI_LLM_MODEL: "gemma4:12b" });
+  expect(names).not.toContain("PAPERLESS_AI_LLM_EMBEDDING_MODEL");
+});
+
+function box(options: { models?: string[]; wanted?: string; values: Values }) {
+  const checkpoints: string[] = [];
+  globalThis.fetch = (async () => {
+    if (!options.models) throw new TypeError("fetch failed");
+    return Response.json({ models: options.models.map((name) => ({ name })) });
+  }) as unknown as typeof fetch;
+  const ctx = {
+    getInstalledAppUrl: async () => AI.url,
+    readLocalAiHardware: async () => ({ cards: [], ollama: { models: [], wanted: options.wanted, contextLength: 16384 } }),
+    updateAppValues: async (change: (values: Record<string, unknown>) => void) => {
+      const before = JSON.stringify(options.values);
+      change(options.values);
+      return JSON.stringify(options.values) !== before;
+    },
+    registerCheckpoints: async () => {},
+    emitCheckpoint: async (id: string) => void checkpoints.push(id),
+    skipCheckpoint: async (id: string) => void checkpoints.push(`skipped:${id}`),
+    fail: (message: string) => {
+      throw new Error(message);
+    },
+  } as unknown as HookContext;
+  return { ctx, checkpoints };
+}
+
+test("the link takes the household's model, else the first that isn't for search, and changes nothing the second time", async () => {
+  const values: Values = { paperless: {} };
+  const { ctx, checkpoints } = box({ models: ["embeddinggemma:latest", "qwen3.5:9b"], values });
+  await paperless(ctx);
+  await paperless(ctx);
+  expect(read(values, "paperless")).toMatchObject({ PAPERLESS_AI_LLM_MODEL: "qwen3.5:9b", PAPERLESS_AI_LLM_EMBEDDING_MODEL: "embeddinggemma:latest" });
+  expect(checkpoints).toEqual(["locate", "configure", "locate", "skipped:configure"]);
+  const own: Values = { karakeep: {} };
+  await karakeep(box({ models: ["qwen3.5:9b"], wanted: "gemma4:12b", values: own }).ctx);
+  expect(read(own, "karakeep").INFERENCE_IMAGE_MODEL).toBe("gemma4:12b");
+});
+
+test("no answer and no model each say what to do", async () => {
+  await expect(paperless(box({ values: {} }).ctx)).rejects.toThrow("Ollama didn't answer");
+  await expect(paperless(box({ models: ["bge-m3:latest"], values: {} }).ctx)).rejects.toThrow("Ollama has no model yet");
+});
+
+test("both scripts offer the link while Ollama is installed, and follow a changed model", () => {
+  for (const [script, entrypoint] of [
+    [paperlessScript, "paperless"],
+    [karakeepScript, "karakeep"],
+  ] as const) {
+    const hook = (script.hooks as Array<Record<string, unknown>>).find((each) => each.id === "connect-ollama");
+    expect(hook).toMatchObject({ kind: "connect", rerun: "converge", rerunsOn: ["local-ai-model"], script: "local-ai/connect_envs.ts", entrypoint });
+  }
+});
