@@ -14,13 +14,11 @@ type Env = { container?: string; name: string; value: string };
 interface LocalAi {
   url: string;
   model: string;
-  /** A model Ollama has that turns text into search numbers. */
-  embedding?: string;
   /** The context Ollama runs at, in tokens. */
   contextLength?: number;
 }
 
-/** The model and Ollama's address this link set, in envs neither app reads: a setting that differs from them is the owner's. */
+/** The model and Ollama's address this link set, in envs neither app reads: a setting that differs from what they give is the owner's. */
 const MODEL_MARK = "HEXOS_LOCAL_AI_MODEL";
 const URL_MARK = "HEXOS_LOCAL_AI_URL";
 
@@ -32,7 +30,7 @@ export interface EnvApp {
   container?: string;
   /** The env that holds the AI's address. */
   address: string;
-  /** Every env this link may write. Any of them without the marks is the owner's own AI. */
+  /** The envs of any AI in the app. One of them without the marks is the owner's own AI. */
   names: string[];
   envs(ai: LocalAi): Record<string, string | undefined>;
 }
@@ -53,17 +51,13 @@ export const PAPERLESS: EnvApp = {
     "PAPERLESS_AI_LLM_EMBEDDING_ENDPOINT",
     "PAPERLESS_AI_LLM_EMBEDDING_MODEL",
   ],
-  envs: ({ url, model, embedding, contextLength }) => ({
+  envs: ({ url, model, contextLength }) => ({
     PAPERLESS_AI_ENABLED: "true",
     PAPERLESS_AI_LLM_BACKEND: "openai-like",
     PAPERLESS_AI_LLM_ENDPOINT: `${url}/v1`,
     PAPERLESS_AI_LLM_MODEL: model,
     PAPERLESS_AI_LLM_EXTRA_PARAMS: '{"reasoning_effort": "none"}',
     PAPERLESS_AI_LLM_CONTEXT_SIZE: contextLength ? String(contextLength) : undefined,
-    // Chat over documents needs these; suggestions don't
-    PAPERLESS_AI_LLM_EMBEDDING_BACKEND: embedding && "ollama",
-    PAPERLESS_AI_LLM_EMBEDDING_ENDPOINT: embedding && url,
-    PAPERLESS_AI_LLM_EMBEDDING_MODEL: embedding,
   }),
 };
 
@@ -82,7 +76,7 @@ export const KARAKEEP: EnvApp = {
     "INFERENCE_CONTEXT_LENGTH",
     "INFERENCE_JOB_TIMEOUT_SEC",
   ],
-  envs: ({ url, model }) => ({
+  envs: ({ url, model, contextLength = 16384 }) => ({
     OPENAI_BASE_URL: `${url}/v1`,
     // Karakeep keeps its AI off without a key; Ollama takes any
     OPENAI_API_KEY: "ollama",
@@ -90,46 +84,60 @@ export const KARAKEEP: EnvApp = {
     OPENAI_IMAGE_REASONING_EFFORT: "none",
     INFERENCE_TEXT_MODEL: model,
     INFERENCE_IMAGE_MODEL: model,
-    INFERENCE_CONTEXT_LENGTH: "8192",
+    // The part of a bookmark it sends; its answer has to fit in Ollama's context too
+    INFERENCE_CONTEXT_LENGTH: String(Math.min(8192, contextLength / 2)),
     INFERENCE_JOB_TIMEOUT_SEC: "300",
   }),
 };
 
 /**
  * Writes the app's AI settings, or changes nothing and answers "owners" when it uses another AI.
- * A second run only moves the address and the model this link set; the owner may have changed the rest.
+ * A second run only moves the address and the model where they are still what this link set. What the
+ * owner changed or removed since stays that way.
  */
 export function withLocalAi(values: Record<string, unknown>, app: EnvApp, ai: LocalAi): "linked" | "owners" {
   const group = values[app.group] as { additional_envs?: Env[] } | undefined;
   const envs = Array.isArray(group?.additional_envs) ? group.additional_envs : [];
+  const written = (each: LocalAi): Record<string, string | undefined> => ({ ...app.envs(each), [MODEL_MARK]: each.model, [URL_MARK]: each.url });
   // The same name on another of the app's containers is another env
   const now = new Map(envs.flatMap((env) => (env.container === app.container ? [[env.name, env.value] as const] : [])));
   const setUrl = now.get(URL_MARK);
-  const ours = [now.get(MODEL_MARK), setUrl, `${setUrl}/v1`];
-  if (app.names.some((name) => now.has(name)) && now.get(app.address) !== `${setUrl}/v1`) return "owners";
-  // The search model's address moves too when Ollama has no such model right now
-  const next = new Map(app.names.filter((name) => setUrl && now.get(name) === setUrl).map((name) => [name, ai.url]));
-  for (const [name, value] of Object.entries({ ...app.envs(ai), [MODEL_MARK]: ai.model, [URL_MARK]: ai.url })) {
-    const has = now.get(name);
-    if (value && (has === undefined || ours.includes(has))) next.set(name, value);
+  const next = written(ai);
+  if (setUrl === undefined) {
+    if ([MODEL_MARK, ...app.names].some((name) => now.has(name))) return "owners";
+    const added = Object.entries(next).flatMap(([name, value]): Env[] => (value ? [{ ...(app.container ? { container: app.container } : {}), name, value }] : []));
+    values[app.group] = { ...group, additional_envs: [...envs, ...added] };
+    return "linked";
   }
-  const kept = envs.map((env) => (env.container === app.container && next.has(env.name) ? { ...env, value: next.get(env.name)! } : env));
-  const added = [...next].filter(([name]) => !now.has(name)).map(([name, value]): Env => ({ ...(app.container ? { container: app.container } : {}), name, value }));
-  values[app.group] = { ...group, additional_envs: [...kept, ...added] };
+  const before = written({ ...ai, url: setUrl, model: now.get(MODEL_MARK) ?? "" });
+  if (now.get(app.address) !== before[app.address]) return "owners";
+  const moved = envs.map((env) => (env.container === app.container && env.value === before[env.name] ? { ...env, value: next[env.name] ?? env.value } : env));
+  values[app.group] = { ...group, additional_envs: moved };
   return "linked";
+}
+
+type Tags = { models?: Array<{ name: string; remote_host?: string }> };
+
+/** Ollama's models. One that just started takes a moment to answer. */
+async function ollamaTags(ctx: HookContext, url: string): Promise<Tags> {
+  for (let attempt = 0; attempt < 12; attempt++) {
+    if (attempt) await ctx.sleep(5_000);
+    const tags = await fetch(`${url}/api/tags`, { signal: AbortSignal.timeout(15_000) })
+      .then((response) => (response.ok ? (response.json() as Promise<Tags>) : undefined))
+      .catch(() => undefined);
+    if (tags) return tags;
+  }
+  return ctx.fail("Ollama didn't answer. Wait a minute for it to start, then run this again.");
 }
 
 async function localAi(ctx: HookContext, url: string): Promise<LocalAi> {
   // A box from before this sets no model, so the first one is right there
   const hardware = await ctx.readLocalAiHardware?.().catch(() => ({ ollama: undefined }));
   if (hardware && !hardware.ollama) ctx.fail("HexOS couldn't read which model Ollama is set to. Run this again.");
-  const tags = (await fetch(`${url}/api/tags`, { signal: AbortSignal.timeout(15_000) })
-    .then((response) => (response.ok ? response.json() : undefined))
-    .catch(() => undefined)) as { models?: Array<{ name: string; remote_host?: string }> } | undefined;
-  if (!tags) ctx.fail("Ollama didn't answer. Wait a minute for it to start, then run this again.");
-  // Ollama lists models it runs in its cloud too, and the owner's documents stay on this box
-  const local = (name: string) => !/cloud$/i.test(name);
-  const names = (tags.models ?? []).filter(({ name, remote_host }) => !remote_host && local(name)).map(({ name }) => name);
+  const { models = [] } = await ollamaTags(ctx, url);
+  // Ollama lists models it runs elsewhere too, and the owner's documents stay on this box
+  const local = ({ name, remote_host }: { name: string; remote_host?: string }) => !remote_host && !/cloud$/i.test(name);
+  const names = models.filter(local).map(({ name }) => name);
   const can = new Map<string, string[]>();
   for (const name of names) {
     const shown = await fetch(`${url}/api/show`, { method: "POST", body: JSON.stringify({ model: name }), signal: AbortSignal.timeout(15_000) })
@@ -137,13 +145,15 @@ async function localAi(ctx: HookContext, url: string): Promise<LocalAi> {
       .catch(() => undefined);
     if (shown) can.set(name, shown.capabilities ?? []);
   }
-  const embedding = names.find((name) => can.get(name)?.includes("embedding"));
   const writes = (name: string) => can.get(name)?.includes("completion");
   const wanted = hardware?.ollama?.wanted;
+  // Ollama lists a model named without a tag as its latest
+  const full = wanted && (/:[^/]*$/.test(wanted) ? wanted : `${wanted}:latest`);
+  const listed = models.find(({ name }) => name === full) ?? { name: wanted ?? "" };
   // HexOS runs this when the owner picks a model, before it is downloaded, so one that's missing or can't be read is still right
-  const model = wanted && local(wanted) && (!can.has(wanted) || writes(wanted)) ? wanted : names.find(writes);
+  const model = wanted && local(listed) && (!can.has(listed.name) || writes(listed.name)) ? wanted : names.find(writes);
   if (!model) ctx.fail("Ollama has no model yet. Open Ollama in HexOS and run Choose a model, then run this again.");
-  return { url, model, embedding, contextLength: hardware?.ollama?.contextLength };
+  return { url, model, contextLength: hardware?.ollama?.contextLength };
 }
 
 async function run(ctx: HookContext, app: EnvApp) {

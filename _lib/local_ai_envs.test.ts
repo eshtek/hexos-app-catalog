@@ -73,25 +73,45 @@ test("an AI the owner points the app at after the link stays theirs, on this ser
   expect(values).toEqual(before);
 });
 
-test("a server with a new address is followed, by the search model's address too, except one the owner set", () => {
-  const moved = { ...AI, url: "http://192.168.7.20:30068" };
-  for (const [own, after] of [
-    [undefined, moved.url],
-    ["http://192.168.1.20:11434", "http://192.168.1.20:11434"],
-  ]) {
-    const values: Values = { paperless: {} };
-    withLocalAi(values, PAPERLESS, { ...AI, embedding: "embeddinggemma:latest" });
-    values.paperless.additional_envs = values.paperless.additional_envs!.map((env) => (own && env.name === "PAPERLESS_AI_LLM_EMBEDDING_ENDPOINT" ? { ...env, value: own } : env));
-    // Ollama has no search model at the moment
-    expect(withLocalAi(values, PAPERLESS, moved)).toBe("linked");
-    expect(read(values, "paperless")).toMatchObject({ PAPERLESS_AI_LLM_ENDPOINT: `${moved.url}/v1`, PAPERLESS_AI_LLM_EMBEDDING_ENDPOINT: after, HEXOS_LOCAL_AI_URL: moved.url });
+test("a server with a new address is followed", () => {
+  const values: Values = { paperless: {} };
+  withLocalAi(values, PAPERLESS, AI);
+  expect(withLocalAi(values, PAPERLESS, { ...AI, url: "http://192.168.7.20:30068" })).toBe("linked");
+  expect(read(values, "paperless")).toMatchObject({ PAPERLESS_AI_LLM_ENDPOINT: "http://192.168.7.20:30068/v1", HEXOS_LOCAL_AI_URL: "http://192.168.7.20:30068" });
+});
+
+test("what the owner removed or added after the link stays that way", () => {
+  const values: Values = { karakeep: {} };
+  withLocalAi(values, KARAKEEP, AI);
+  const gone = ["OPENAI_API_KEY", "INFERENCE_TEXT_MODEL"];
+  values.karakeep.additional_envs = [...values.karakeep.additional_envs!.filter((env) => !gone.includes(env.name)), { name: "OLLAMA_BASE_URL", value: AI.url }];
+  const before = read(values, "karakeep");
+  const moved = { ...AI, url: "http://192.168.7.20:30068", model: "qwen3.5:9b" };
+  expect(withLocalAi(values, KARAKEEP, moved)).toBe("linked");
+  expect(read(values, "karakeep")).toEqual({ ...before, OPENAI_BASE_URL: `${moved.url}/v1`, INFERENCE_IMAGE_MODEL: moved.model, HEXOS_LOCAL_AI_MODEL: moved.model, HEXOS_LOCAL_AI_URL: moved.url });
+  // Every AI setting removed: the app stays without one
+  values.karakeep.additional_envs = values.karakeep.additional_envs!.filter((env) => env.name.startsWith("HEXOS_"));
+  const without = structuredClone(values);
+  expect(withLocalAi(values, KARAKEEP, AI)).toBe("owners");
+  expect(values).toEqual(without);
+});
+
+test("Karakeep's part of a bookmark leaves room for its answer at Ollama's smallest context", () => {
+  for (const [contextLength, part] of [
+    [8192, "4096"],
+    [16384, "8192"],
+    [65536, "8192"],
+    [undefined, "8192"],
+  ] as const) {
+    const values: Values = { karakeep: {} };
+    withLocalAi(values, KARAKEEP, { ...AI, contextLength });
+    expect(read(values, "karakeep").INFERENCE_CONTEXT_LENGTH).toBe(part);
   }
 });
 
 test("running it again follows a new model and port, and never writes a name twice", () => {
   const values: Values = { paperless: {} };
-  withLocalAi(values, PAPERLESS, { ...AI, embedding: "embeddinggemma:latest" });
-  expect(read(values, "paperless").PAPERLESS_AI_LLM_EMBEDDING_ENDPOINT).toBe(AI.url);
+  withLocalAi(values, PAPERLESS, AI);
   expect(withLocalAi(values, PAPERLESS, { url: "http://192.168.1.20:30100", model: "gemma4:12b" })).toBe("linked");
   const names = values.paperless.additional_envs!.map((env) => env.name);
   expect(new Set(names).size).toBe(names.length);
@@ -114,16 +134,17 @@ test("running it again keeps what the owner changed, a model picked by hand amon
   expect(values).toEqual(before);
 });
 
-function box(options: { models?: string[]; unreadable?: string; wanted?: string; hardware?: () => Promise<unknown>; values: Values }) {
+function box(options: { models?: string[]; /** Models Ollama runs on another computer. */ remote?: string[]; /** How often Ollama doesn't answer first. */ starting?: number; unreadable?: string; wanted?: string; hardware?: () => Promise<unknown>; values: Values }) {
   const checkpoints: string[] = [];
+  let starting = options.starting ?? 0;
   globalThis.fetch = (async (input: string, init?: RequestInit) => {
-    if (!options.models) throw new TypeError("fetch failed");
+    if (!options.models || starting-- > 0) throw new TypeError("fetch failed");
     if (input.endsWith("/api/show")) {
       const { model } = JSON.parse(String(init?.body)) as { model: string };
       if (model === options.unreadable) return Response.json({ error: "no" }, { status: 500 });
       return Response.json({ capabilities: /embed|minilm|bge/.test(model) ? ["embedding"] : ["completion"] });
     }
-    return Response.json({ models: options.models.map((name) => ({ name })) });
+    return Response.json({ models: options.models.map((name) => ({ name, ...(options.remote?.includes(name) ? { remote_host: "http://gpu.test:11434" } : {}) })) });
   }) as unknown as typeof fetch;
   const ctx = {
     getInstalledAppUrl: async () => AI.url,
@@ -133,6 +154,7 @@ function box(options: { models?: string[]; unreadable?: string; wanted?: string;
       change(options.values);
       return JSON.stringify(options.values) !== before;
     },
+    sleep: async () => {},
     registerCheckpoints: async () => {},
     emitCheckpoint: async (id: string) => void checkpoints.push(id),
     skipCheckpoint: async (id: string) => void checkpoints.push(`skipped:${id}`),
@@ -148,7 +170,7 @@ test("the link takes the household's model, else the first that isn't for search
   const { ctx, checkpoints } = box({ models: ["gpt-oss:120b-cloud", "all-minilm:latest", "qwen3.5:9b"], values });
   await paperless(ctx);
   await paperless(ctx);
-  expect(read(values, "paperless")).toMatchObject({ PAPERLESS_AI_LLM_MODEL: "qwen3.5:9b", PAPERLESS_AI_LLM_EMBEDDING_MODEL: "all-minilm:latest" });
+  expect(read(values, "paperless")).toMatchObject({ PAPERLESS_AI_LLM_MODEL: "qwen3.5:9b" });
   expect(checkpoints).toEqual(["locate", "configure", "locate", "skipped:configure"]);
   const own: Values = { karakeep: {} };
   await karakeep(box({ models: ["qwen3.5:9b"], wanted: "gemma4:12b", values: own }).ctx);
@@ -166,6 +188,30 @@ test("HexOS's model stays the one when Ollama can't say what it does", async () 
   expect(read(values, "karakeep").INFERENCE_TEXT_MODEL).toBe("wanted:9b");
 });
 
+test("a model set without its tag that runs elsewhere or only searches is never picked", async () => {
+  for (const [wanted, remote] of [
+    ["private-model", ["private-model:latest"]],
+    ["private-model:latest", ["private-model:latest"]],
+    ["all-minilm", []],
+  ] as const) {
+    const models = [`${wanted.replace(":latest", "")}:latest`, "qwen3.5:9b"];
+    const values: Values = { paperless: {}, karakeep: {} };
+    await paperless(box({ models, remote: [...remote], wanted, values }).ctx);
+    await karakeep(box({ models, remote: [...remote], wanted, values }).ctx);
+    expect(read(values, "paperless").PAPERLESS_AI_LLM_MODEL).toBe("qwen3.5:9b");
+    expect(read(values, "karakeep").INFERENCE_TEXT_MODEL).toBe("qwen3.5:9b");
+  }
+  const values: Values = { karakeep: {} };
+  await karakeep(box({ models: ["qwen3.5:9b", "gemma4:latest"], wanted: "gemma4", values }).ctx);
+  expect(read(values, "karakeep").INFERENCE_TEXT_MODEL).toBe("gemma4");
+});
+
+test("an Ollama that just started gets a minute to answer", async () => {
+  const values: Values = { karakeep: {} };
+  await karakeep(box({ models: ["qwen3.5:9b"], starting: 11, values }).ctx);
+  expect(read(values, "karakeep").INFERENCE_TEXT_MODEL).toBe("qwen3.5:9b");
+});
+
 test("no answer and no model each say what to do", async () => {
   await expect(paperless(box({ values: {} }).ctx)).rejects.toThrow("Ollama didn't answer");
   await expect(paperless(box({ models: ["bge-m3:latest", "gpt-oss:120b-cloud"], values: {} }).ctx)).rejects.toThrow("Ollama has no model yet");
@@ -177,14 +223,6 @@ test("nothing is written when HexOS can't read which model it set", async () => 
     await expect(karakeep(box({ models: ["qwen3.5:9b"], hardware, values }).ctx)).rejects.toThrow("couldn't read which model");
     expect(values).toEqual({ karakeep: {} });
   }
-});
-
-test("a model the owner cleared is filled again", () => {
-  const values: Values = { karakeep: {} };
-  withLocalAi(values, KARAKEEP, AI);
-  values.karakeep.additional_envs = values.karakeep.additional_envs!.filter((env) => env.name !== "INFERENCE_TEXT_MODEL");
-  withLocalAi(values, KARAKEEP, { ...AI, model: "qwen3.5:9b" });
-  expect(read(values, "karakeep").INFERENCE_TEXT_MODEL).toBe("qwen3.5:9b");
 });
 
 test("both scripts offer the link while Ollama is installed, and follow a changed model", () => {
