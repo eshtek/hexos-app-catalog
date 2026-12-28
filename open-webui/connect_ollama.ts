@@ -140,13 +140,23 @@ export function withConnection(current: OllamaConfig, url: string, ours: number)
   return { ENABLE_OLLAMA_API: true, OLLAMA_BASE_URLS: next, OLLAMA_API_CONFIGS: keyed };
 }
 
-/** The model Ollama is set to, else the first on this box that writes answers: not one for search, and not one Ollama runs in its cloud. */
+/**
+ * The model HexOS set Ollama to, else the first on this box that writes answers. None while that one
+ * still downloads, and none from an Ollama too old to say what a model can do.
+ */
 async function ollamaModel(ctx: HookContext, url: string): Promise<string | undefined> {
   const hardware = await ctx.readLocalAiHardware?.().catch(() => undefined);
-  if (hardware?.ollama?.wanted) return hardware.ollama.wanted;
+  const wanted = hardware?.ollama?.wanted;
   const response = await fetch(`${trimmed(url)}/api/tags`, { signal: AbortSignal.timeout(15_000) });
-  const { models } = (await response.json()) as { models?: Array<{ name: string; remote_host?: string }> };
-  return models?.find(({ name, remote_host }) => !remote_host && !/embed|bge-|cloud$/i.test(name))?.name;
+  const { models = [] } = (await response.json()) as { models?: Array<{ name: string; remote_host?: string }> };
+  // Ollama lists models it runs in its cloud too
+  const local = models.filter(({ name, remote_host }) => !remote_host && !/cloud$/i.test(name) && (!wanted || name === wanted || name === `${wanted}:latest`));
+  for (const { name } of local) {
+    const shown = await fetch(`${trimmed(url)}/api/show`, { method: "POST", body: JSON.stringify({ model: name }), signal: AbortSignal.timeout(15_000) });
+    const { capabilities } = (await shown.json()) as { capabilities?: string[] };
+    if (capabilities?.includes("completion")) return name;
+  }
+  return undefined;
 }
 
 /** 1000 is what Open WebUI allows its small jobs itself while it has no settings for them. */
@@ -159,22 +169,19 @@ const QUICK = { think: false, max_tokens: 1000 };
  * have Ollama's model do these jobs. An owner's own choice stays. Read at Open WebUI 0.14; an older
  * one has no such address and is left alone.
  */
-async function quickSmallJobs(ctx: HookContext, headers: Record<string, string>, url: string, config: OllamaConfig) {
+async function quickSmallJobs(ctx: HookContext, headers: Record<string, string>, url: string, config: OllamaConfig): Promise<"changed" | "kept"> {
   const at = `${ctx.baseUrl}/api/v1/system_model/config`;
   const read = await fetch(at, { headers, signal: AbortSignal.timeout(30_000) });
   const current = read.ok ? ((await read.json().catch(() => undefined)) as Json | undefined) : undefined;
-  if (!isRecord(current) || !("SYSTEM_MODEL_PARAMS" in current)) return;
-  const params = JSON.stringify(current.SYSTEM_MODEL_PARAMS ?? {});
-  // One HexOS turned on before follows a changed model
-  const ours = params === JSON.stringify(QUICK);
-  const chosen = Object.entries(current).some(([name, value]) => value && (name === "SYSTEM_MODEL" || name.endsWith("_GENERATION_MODEL") || (name === "SYSTEM_MODEL_EXTERNAL" && !ours)));
-  if (chosen || (params !== "{}" && !ours)) return;
+  if (!isRecord(current) || !("SYSTEM_MODEL_PARAMS" in current)) return "kept";
+  // Nothing says who filled these in, so a model picked here once stays too
+  const chosen = Object.entries(current).some(([name, value]) => value && (name === "SYSTEM_MODEL" || name === "SYSTEM_MODEL_EXTERNAL" || name.endsWith("_GENERATION_MODEL")));
+  if (chosen || Object.keys(current.SYSTEM_MODEL_PARAMS ?? {}).length) return "kept";
   const model = await ollamaModel(ctx, url);
-  if (!model) return;
+  if (!model) return "kept";
   const place = (config.OLLAMA_BASE_URLS ?? []).findIndex((each) => trimmed(each) === trimmed(url));
   const connection = config.OLLAMA_API_CONFIGS?.[String(place)];
   const prefix = isRecord(connection) && connection.prefix_id ? `${connection.prefix_id}.` : "";
-  if (ours && current.SYSTEM_MODEL_EXTERNAL === prefix + model) return;
   const saved = await fetch(`${at}/update`, {
     method: "POST",
     headers,
@@ -182,6 +189,7 @@ async function quickSmallJobs(ctx: HookContext, headers: Record<string, string>,
     signal: AbortSignal.timeout(30_000),
   });
   if (!saved.ok) throw new Error(`${saved.status} ${(await saved.text()).slice(0, 200)}`);
+  return "changed";
 }
 
 /** Makes the first account, which Open WebUI makes its administrator. */
@@ -241,10 +249,15 @@ export async function connect(ctx: HookContext) {
   const next = withConnection(current, url, ours);
   const before = { ENABLE_OLLAMA_API: current.ENABLE_OLLAMA_API, OLLAMA_BASE_URLS: current.OLLAMA_BASE_URLS ?? [], OLLAMA_API_CONFIGS: current.OLLAMA_API_CONFIGS ?? {} };
   // Chats work without it, so it never fails the link
-  const smallJobs = () => quickSmallJobs(ctx, headers, url, next).catch((error: unknown) => ctx.log(`Open WebUI's small jobs keep their settings: ${reasonOf(error)}`));
+  const smallJobs = () =>
+    quickSmallJobs(ctx, headers, url, next).catch((error: unknown) => {
+      ctx.log(`Open WebUI's small jobs keep their settings: ${reasonOf(error)}`);
+      return "failed" as const;
+    });
   if (JSON.stringify(next) === JSON.stringify(before)) {
-    await smallJobs();
-    await ctx.skipCheckpoint("configure", "Open WebUI already uses this Ollama");
+    const jobs = await smallJobs();
+    if (jobs === "changed") await ctx.emitCheckpoint("configure");
+    else await ctx.skipCheckpoint("configure", jobs === "failed" ? "Open WebUI already uses this Ollama, but HexOS couldn't speed up its small jobs" : "Open WebUI already uses this Ollama");
     return;
   }
 

@@ -39,8 +39,14 @@ interface Options {
   outage?: "down" | "signin" | "read" | "save";
   /** Open WebUI's settings for its small jobs; undefined for one from before 0.14, which has no such address. */
   small?: Record<string, unknown>;
-  /** The models Ollama has. */
+  /** The models Ollama has. One with "embed" or "minilm" in its name can't write answers. */
   models?: string[];
+  /** The model HexOS set Ollama to. */
+  wanted?: string;
+  /** An Ollama too old to say what a model can do. */
+  silent?: boolean;
+  /** Open WebUI refuses new settings for its small jobs. */
+  smallRefused?: boolean;
   /** The account's role; Open WebUI's admin API answers 401 to any other. */
   role?: "admin" | "user";
   /** The run's sign-in. */
@@ -56,6 +62,7 @@ class Skipped extends Error {}
 function openWebUi(options: Options = {}) {
   const questions: string[] = [];
   const checkpoints: string[] = [];
+  const skips: Array<string | undefined> = [];
   const signIns: string[] = [];
   const updates: unknown[] = [];
   const state = {
@@ -71,6 +78,10 @@ function openWebUi(options: Options = {}) {
     if (url.host !== WEBUI) {
       if (url.pathname === "/api/version" && answering.has(url.host)) return json({ version: "0.12.0" });
       if (url.pathname === "/api/tags" && answering.has(url.host)) return json({ models: (options.models ?? []).map((name) => ({ name })) });
+      if (url.pathname === "/api/show" && answering.has(url.host)) {
+        const { model } = JSON.parse(String(init?.body)) as { model: string };
+        return json(options.silent ? {} : { capabilities: /embed|minilm/.test(model) ? ["embedding"] : ["completion", "thinking"] });
+      }
       throw new TypeError("fetch failed");
     }
     if (options.outage === "down") throw new TypeError("fetch failed");
@@ -88,6 +99,7 @@ function openWebUi(options: Options = {}) {
     if (!signedIn || (options.role ?? "admin") !== "admin") return json({ detail: "You do not have permission to access this resource." }, 401);
     if (url.pathname === "/api/v1/system_model/config" && method === "GET") return options.small ? json(state.small) : json({ detail: "Not Found" }, 404);
     if (url.pathname === "/api/v1/system_model/config/update" && method === "POST") {
+      if (options.smallRefused) return json({ detail: "no" }, 500);
       state.small = JSON.parse(String(init?.body));
       return json(state.small);
     }
@@ -122,7 +134,7 @@ function openWebUi(options: Options = {}) {
       signIn: options.signIn,
       mounts: app === "searxng" ? [{ containerPath: "/etc/searxng", hostPath: "/mnt/apps/searxng/config", localPath: searxngConfig }] : [],
       getInstalledAppUrl: async (id: string) => (id === "ollama" ? (options.ollamaUrl ?? "http://box.test:30068") : id === "open-webui" ? `http://${WEBUI}` : null),
-      readLocalAiHardware: async () => ({ cards: [], ollama: { models: [], ...(options.contextLength ? { contextLength: options.contextLength } : {}) } }),
+      readLocalAiHardware: async () => ({ cards: [], ollama: { models: [], ...(options.wanted ? { wanted: options.wanted } : {}), ...(options.contextLength ? { contextLength: options.contextLength } : {}) } }),
       waitForApp: async (path: string) => {
         const response = await fetch(`${baseUrl(app)}${path}`).catch(() => undefined);
         if (!response?.ok) throw new Error(`App did not respond at ${path}`);
@@ -132,8 +144,9 @@ function openWebUi(options: Options = {}) {
       emitCheckpoint: async (id: string) => {
         checkpoints.push(id);
       },
-      skipCheckpoint: async (id: string) => {
+      skipCheckpoint: async (id: string, reason?: string) => {
         checkpoints.push(`skipped:${id}`);
+        skips.push(reason);
       },
       ...(options.owner === "none"
         ? {}
@@ -157,7 +170,7 @@ function openWebUi(options: Options = {}) {
         throw new Skipped(message);
       },
     }) as unknown as HookContext;
-  return { contextFor, state, questions, checkpoints, signIns, updates };
+  return { contextFor, state, questions, checkpoints, skips, signIns, updates };
 }
 
 const RUN_SIGN_IN = { username: "owner", password: ADMIN.password, email: ADMIN.email };
@@ -208,16 +221,38 @@ describe("Open WebUI's link to Ollama", () => {
   const QUICK = { think: false, max_tokens: 1000 };
 
   test("the small jobs stop thinking, and a chat with a model from outside has Ollama's model do them", async () => {
-    const { contextFor, state } = openWebUi({ small: SMALL, models: ["embeddinggemma:latest", "gpt-oss:120b-cloud", "gemma4:12b", "qwen3.5:4b"], signIn: RUN_SIGN_IN });
+    const { contextFor, state, checkpoints } = openWebUi({ small: SMALL, models: ["all-minilm:latest", "gpt-oss:120b-cloud", "gemma4:12b", "qwen3.5:4b"], signIn: RUN_SIGN_IN });
     await connectOllama(contextFor("open-webui"));
     expect(state.small).toEqual({ ...SMALL, SYSTEM_MODEL_EXTERNAL: "gemma4:12b", SYSTEM_MODEL_PARAMS: QUICK });
+    expect(checkpoints.at(-1)).toBe("configure");
   });
 
-  test("running the link again gives the small jobs the model Ollama has now", async () => {
-    const before = { ...SMALL, SYSTEM_MODEL_EXTERNAL: "removed:9b", SYSTEM_MODEL_PARAMS: QUICK };
-    const { contextFor, state } = openWebUi({ small: before, models: ["gemma4:12b"], signIn: RUN_SIGN_IN });
+  test("the small jobs get the model HexOS set, and nothing while it still downloads or Ollama can't say what a model does", async () => {
+    const models = ["gemma4:12b", "qwen3.5:4b"];
+    const set = openWebUi({ small: SMALL, models, wanted: "qwen3.5:4b", signIn: RUN_SIGN_IN });
+    await connectOllama(set.contextFor("open-webui"));
+    expect(set.state.small.SYSTEM_MODEL_EXTERNAL).toBe("qwen3.5:4b");
+    for (const unsure of [{ wanted: "waiting:9b" }, { wanted: "all-minilm:latest", models: ["all-minilm:latest", ...models] }, { silent: true }]) {
+      const { contextFor, state } = openWebUi({ small: SMALL, models, signIn: RUN_SIGN_IN, ...unsure });
+      await connectOllama(contextFor("open-webui"));
+      expect(state.small).toEqual(SMALL);
+    }
+  });
+
+  test("running the link again keeps the small jobs' model, whoever picked it and however the settings are ordered", async () => {
+    for (const params of [QUICK, { max_tokens: 1000, think: false }]) {
+      const before = { ...SMALL, SYSTEM_MODEL_EXTERNAL: "qwen3.5:4b", SYSTEM_MODEL_PARAMS: params };
+      const { contextFor, state, skips } = openWebUi({ small: before, models: ["gemma4:12b", "qwen3.5:4b"], wanted: "gemma4:12b", signIn: RUN_SIGN_IN });
+      await connectOllama(contextFor("open-webui"));
+      expect(state.small).toEqual(before);
+      expect(skips).toEqual(["Open WebUI already uses this Ollama"]);
+    }
+  });
+
+  test("a refused small-jobs setting never fails the link, and the step says so", async () => {
+    const { contextFor, skips } = openWebUi({ small: SMALL, models: ["gemma4:12b"], smallRefused: true, signIn: RUN_SIGN_IN });
     await connectOllama(contextFor("open-webui"));
-    expect(state.small).toEqual({ ...before, SYSTEM_MODEL_EXTERNAL: "gemma4:12b" });
+    expect(skips.join()).toContain("couldn't speed up its small jobs");
   });
 
   test("the small jobs' model carries the prefix the owner gave the connection", async () => {
