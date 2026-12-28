@@ -18,9 +18,10 @@ interface LocalAi {
   contextLength?: number;
 }
 
-/** The model and Ollama's address this link set, in envs neither app reads: a setting that differs from what they give is the owner's. */
+/** The model, Ollama's address and its context this link used, in envs neither app reads: a setting that differs from what they give is the owner's. */
 const MODEL_MARK = "HEXOS_LOCAL_AI_MODEL";
 const URL_MARK = "HEXOS_LOCAL_AI_URL";
+const CONTEXT_MARK = "HEXOS_LOCAL_AI_CONTEXT";
 
 export interface EnvApp {
   title: string;
@@ -92,24 +93,31 @@ export const KARAKEEP: EnvApp = {
 
 /**
  * Writes the app's AI settings, or changes nothing and answers "owners" when it uses another AI.
- * A second run only moves the address and the model where they are still what this link set. What the
- * owner changed or removed since stays that way.
+ * A second run only moves the address, the model and the context where they are still what this link
+ * set. What the owner changed or removed since stays that way.
  */
 export function withLocalAi(values: Record<string, unknown>, app: EnvApp, ai: LocalAi): "linked" | "owners" {
   const group = values[app.group] as { additional_envs?: Env[] } | undefined;
   const envs = Array.isArray(group?.additional_envs) ? group.additional_envs : [];
-  const written = (each: LocalAi): Record<string, string | undefined> => ({ ...app.envs(each), [MODEL_MARK]: each.model, [URL_MARK]: each.url });
+  const written = (each: LocalAi): Record<string, string | undefined> => ({
+    ...app.envs(each),
+    [MODEL_MARK]: each.model,
+    [URL_MARK]: each.url,
+    [CONTEXT_MARK]: String(each.contextLength ?? "unknown"),
+  });
   // The same name on another of the app's containers is another env
   const now = new Map(envs.flatMap((env) => (env.container === app.container ? [[env.name, env.value] as const] : [])));
   const setUrl = now.get(URL_MARK);
-  const next = written(ai);
+  // What the context was stays when the box can't say it now
+  const setContext = Number(now.get(CONTEXT_MARK)) || undefined;
+  const next = written({ ...ai, contextLength: ai.contextLength ?? setContext });
   if (setUrl === undefined) {
     if ([MODEL_MARK, ...app.names].some((name) => now.has(name))) return "owners";
     const added = Object.entries(next).flatMap(([name, value]): Env[] => (value ? [{ ...(app.container ? { container: app.container } : {}), name, value }] : []));
     values[app.group] = { ...group, additional_envs: [...envs, ...added] };
     return "linked";
   }
-  const before = written({ ...ai, url: setUrl, model: now.get(MODEL_MARK) ?? "" });
+  const before = written({ url: setUrl, model: now.get(MODEL_MARK) ?? "", contextLength: setContext });
   if (now.get(app.address) !== before[app.address]) return "owners";
   const moved = envs.map((env) => (env.container === app.container && env.value === before[env.name] ? { ...env, value: next[env.name] ?? env.value } : env));
   values[app.group] = { ...group, additional_envs: moved };
@@ -130,6 +138,15 @@ async function ollamaTags(ctx: HookContext, url: string): Promise<Tags> {
   return ctx.fail("Ollama didn't answer. Wait a minute for it to start, then run this again.");
 }
 
+/** A model's whole name, as Ollama compares them (`types/model/name.go` in 0.40.25): any case, with its defaults left out or not. */
+function wholeName(name: string): string {
+  const short = name
+    .toLowerCase()
+    .replace(/^registry\.ollama\.ai\/(?=[^/]+\/)/, "")
+    .replace(/^library\/(?=[^/]+$)/, "");
+  return /:[^/]*$/.test(short) ? short : `${short}:latest`;
+}
+
 async function localAi(ctx: HookContext, url: string): Promise<LocalAi> {
   // A box from before this sets no model, so the first one is right there
   const hardware = await ctx.readLocalAiHardware?.().catch(() => ({ ollama: undefined }));
@@ -147,11 +164,10 @@ async function localAi(ctx: HookContext, url: string): Promise<LocalAi> {
   }
   const writes = (name: string) => can.get(name)?.includes("completion");
   const wanted = hardware?.ollama?.wanted;
-  // Ollama lists a model named without a tag as its latest
-  const full = wanted && (/:[^/]*$/.test(wanted) ? wanted : `${wanted}:latest`);
-  const listed = models.find(({ name }) => name === full) ?? { name: wanted ?? "" };
-  // HexOS runs this when the owner picks a model, before it is downloaded, so one that's missing or can't be read is still right
-  const model = wanted && local(listed) && (!can.has(listed.name) || writes(listed.name)) ? wanted : names.find(writes);
+  const listed = wanted ? models.find(({ name }) => wholeName(name) === wholeName(wanted)) : undefined;
+  if (listed && local(listed) && !can.has(listed.name)) ctx.fail(`Ollama couldn't say what ${listed.name} can do. Run this again.`);
+  // HexOS runs this when the owner picks a model, before it is downloaded, so one that isn't listed is still right
+  const model = wanted && (listed ? local(listed) && writes(listed.name) : local({ name: wanted })) ? wanted : names.find(writes);
   if (!model) ctx.fail("Ollama has no model yet. Open Ollama in HexOS and run Choose a model, then run this again.");
   return { url, model, contextLength: hardware?.ollama?.contextLength };
 }

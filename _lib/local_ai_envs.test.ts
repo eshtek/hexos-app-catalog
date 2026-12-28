@@ -36,6 +36,7 @@ test("Paperless-ngx gets Ollama as an OpenAI address with thinking off, beside t
     PAPERLESS_AI_LLM_CONTEXT_SIZE: "16384",
     HEXOS_LOCAL_AI_MODEL: "qwen3.5:4b",
     HEXOS_LOCAL_AI_URL: "http://192.168.1.20:30068",
+    HEXOS_LOCAL_AI_CONTEXT: "16384",
   });
 });
 
@@ -94,6 +95,23 @@ test("what the owner removed or added after the link stays that way", () => {
   const without = structuredClone(values);
   expect(withLocalAi(values, KARAKEEP, AI)).toBe("owners");
   expect(values).toEqual(without);
+});
+
+test("a smaller context is followed where the size is still the link's, and so is a larger one after it", () => {
+  for (const [app, group, name, sizes] of [
+    [KARAKEEP, "karakeep", "INFERENCE_CONTEXT_LENGTH", ["8192", "4096", "4096", "8192"]],
+    [PAPERLESS, "paperless", "PAPERLESS_AI_LLM_CONTEXT_SIZE", ["16384", "8192", "8192", "32768"]],
+  ] as const) {
+    const values: Values = { [group]: {} };
+    // The third run is on a box that can't say the context
+    [16384, 8192, undefined, 32768].forEach((contextLength, run) => {
+      expect(withLocalAi(values, app, { ...AI, contextLength })).toBe("linked");
+      expect(read(values, group)[name]).toBe(sizes[run]);
+    });
+    values[group].additional_envs = values[group].additional_envs!.map((env) => (env.name === name ? { ...env, value: "6000" } : env));
+    withLocalAi(values, app, { ...AI, contextLength: 8192 });
+    expect(read(values, group)[name]).toBe("6000");
+  }
 });
 
 test("Karakeep's part of a bookmark leaves room for its answer at Ollama's smallest context", () => {
@@ -182,28 +200,43 @@ test("the link takes the household's model, else the first that isn't for search
   }
 });
 
-test("HexOS's model stays the one when Ollama can't say what it does", async () => {
-  const values: Values = { karakeep: {} };
-  await karakeep(box({ models: ["other:1b", "wanted:9b"], wanted: "wanted:9b", unreadable: "wanted:9b", values }).ctx);
-  expect(read(values, "karakeep").INFERENCE_TEXT_MODEL).toBe("wanted:9b");
+test("nothing is written when Ollama has HexOS's model and can't say what it does", async () => {
+  for (const [wanted, installed] of [
+    ["wanted:9b", "wanted:9b"],
+    ["all-minilm", "all-minilm:latest"],
+  ]) {
+    const values: Values = { karakeep: {} };
+    await expect(karakeep(box({ models: ["other:1b", installed], wanted, unreadable: installed, values }).ctx)).rejects.toThrow(`couldn't say what ${installed} can do`);
+    expect(values).toEqual({ karakeep: {} });
+  }
 });
 
 test("a model set without its tag that runs elsewhere or only searches is never picked", async () => {
-  for (const [wanted, remote] of [
-    ["private-model", ["private-model:latest"]],
-    ["private-model:latest", ["private-model:latest"]],
-    ["all-minilm", []],
-  ] as const) {
-    const models = [`${wanted.replace(":latest", "")}:latest`, "qwen3.5:9b"];
+  const PRIVATE = "private-model:latest";
+  for (const [wanted, installed] of [
+    ["private-model", PRIVATE],
+    [PRIVATE, PRIVATE],
+    ["library/private-model", PRIVATE],
+    ["registry.ollama.ai/library/Private-Model:latest", PRIVATE],
+    ["registry.ollama.ai/me/private-model", "me/private-model:latest"],
+    ["all-minilm", "all-minilm:latest"],
+    ["library/all-minilm", "all-minilm:latest"],
+  ]) {
+    const models = [installed, "qwen3.5:9b"];
+    const remote = models.filter((name) => name.includes("private"));
     const values: Values = { paperless: {}, karakeep: {} };
-    await paperless(box({ models, remote: [...remote], wanted, values }).ctx);
-    await karakeep(box({ models, remote: [...remote], wanted, values }).ctx);
+    await paperless(box({ models, remote, wanted, values }).ctx);
+    await karakeep(box({ models, remote, wanted, values }).ctx);
     expect(read(values, "paperless").PAPERLESS_AI_LLM_MODEL).toBe("qwen3.5:9b");
     expect(read(values, "karakeep").INFERENCE_TEXT_MODEL).toBe("qwen3.5:9b");
   }
   const values: Values = { karakeep: {} };
   await karakeep(box({ models: ["qwen3.5:9b", "gemma4:latest"], wanted: "gemma4", values }).ctx);
   expect(read(values, "karakeep").INFERENCE_TEXT_MODEL).toBe("gemma4");
+  // Another owner's model of the same name is another model, so this one still downloads
+  const other: Values = { karakeep: {} };
+  await karakeep(box({ models: [PRIVATE, "qwen3.5:9b"], remote: [PRIVATE], wanted: "me/private-model", values: other }).ctx);
+  expect(read(other, "karakeep").INFERENCE_TEXT_MODEL).toBe("me/private-model");
 });
 
 test("an Ollama that just started gets a minute to answer", async () => {
