@@ -20,8 +20,9 @@ interface LocalAi {
   contextLength?: number;
 }
 
-/** The model this link set, in an env neither app reads: it shows the settings are HexOS's and which model the owner changed. */
-const MARK = "HEXOS_LOCAL_AI_MODEL";
+/** The model and Ollama's address this link set, in envs neither app reads: a setting that differs from them is the owner's. */
+const MODEL_MARK = "HEXOS_LOCAL_AI_MODEL";
+const URL_MARK = "HEXOS_LOCAL_AI_URL";
 
 export interface EnvApp {
   title: string;
@@ -31,7 +32,7 @@ export interface EnvApp {
   container?: string;
   /** The env that holds the AI's address. */
   address: string;
-  /** Every env this link may write. Any of them without MARK is the owner's own AI. */
+  /** Every env this link may write. Any of them without the marks is the owner's own AI. */
   names: string[];
   envs(ai: LocalAi): Record<string, string | undefined>;
 }
@@ -94,30 +95,23 @@ export const KARAKEEP: EnvApp = {
   }),
 };
 
-function hostOf(address: string | undefined): string | undefined {
-  try {
-    return new URL(address ?? "").hostname;
-  } catch {
-    return undefined;
-  }
-}
-
 /**
  * Writes the app's AI settings, or changes nothing and answers "owners" when it uses another AI.
- * A second run only moves Ollama's address and the model this link set; the owner may have changed the rest.
+ * A second run only moves the address and the model this link set; the owner may have changed the rest.
  */
 export function withLocalAi(values: Record<string, unknown>, app: EnvApp, ai: LocalAi): "linked" | "owners" {
   const group = values[app.group] as { additional_envs?: Env[] } | undefined;
   const envs = Array.isArray(group?.additional_envs) ? group.additional_envs : [];
   // The same name on another of the app's containers is another env
   const now = new Map(envs.flatMap((env) => (env.container === app.container ? [[env.name, env.value] as const] : [])));
-  const set = now.get(MARK);
-  const host = hostOf(ai.url);
-  if (app.names.some((name) => now.has(name)) && (set === undefined || hostOf(now.get(app.address)) !== host)) return "owners";
-  const next = new Map<string, string>();
-  for (const [name, value] of Object.entries({ ...app.envs(ai), [MARK]: ai.model })) {
+  const setUrl = now.get(URL_MARK);
+  const ours = [now.get(MODEL_MARK), setUrl, `${setUrl}/v1`];
+  if (app.names.some((name) => now.has(name)) && now.get(app.address) !== `${setUrl}/v1`) return "owners";
+  // The search model's address moves too when Ollama has no such model right now
+  const next = new Map(app.names.filter((name) => setUrl && now.get(name) === setUrl).map((name) => [name, ai.url]));
+  for (const [name, value] of Object.entries({ ...app.envs(ai), [MODEL_MARK]: ai.model, [URL_MARK]: ai.url })) {
     const has = now.get(name);
-    if (value && (has === undefined || has === set || hostOf(has) === host)) next.set(name, value);
+    if (value && (has === undefined || ours.includes(has))) next.set(name, value);
   }
   const kept = envs.map((env) => (env.container === app.container && next.has(env.name) ? { ...env, value: next.get(env.name)! } : env));
   const added = [...next].filter(([name]) => !now.has(name)).map(([name, value]): Env => ({ ...(app.container ? { container: app.container } : {}), name, value }));
@@ -139,14 +133,14 @@ async function localAi(ctx: HookContext, url: string): Promise<LocalAi> {
   const can = new Map<string, string[]>();
   for (const name of names) {
     const shown = await fetch(`${url}/api/show`, { method: "POST", body: JSON.stringify({ model: name }), signal: AbortSignal.timeout(15_000) })
-      .then((response) => response.json() as Promise<{ capabilities?: string[] }>)
+      .then((response) => (response.ok ? (response.json() as Promise<{ capabilities?: string[] }>) : undefined))
       .catch(() => undefined);
-    can.set(name, shown?.capabilities ?? []);
+    if (shown) can.set(name, shown.capabilities ?? []);
   }
   const embedding = names.find((name) => can.get(name)?.includes("embedding"));
   const writes = (name: string) => can.get(name)?.includes("completion");
   const wanted = hardware?.ollama?.wanted;
-  // HexOS runs this when the owner picks a model, before it is downloaded, so that one may be missing still
+  // HexOS runs this when the owner picks a model, before it is downloaded, so one that's missing or can't be read is still right
   const model = wanted && local(wanted) && (!can.has(wanted) || writes(wanted)) ? wanted : names.find(writes);
   if (!model) ctx.fail("Ollama has no model yet. Open Ollama in HexOS and run Choose a model, then run this again.");
   return { url, model, embedding, contextLength: hardware?.ollama?.contextLength };

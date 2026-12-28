@@ -35,6 +35,7 @@ test("Paperless-ngx gets Ollama as an OpenAI address with thinking off, beside t
     PAPERLESS_AI_LLM_EXTRA_PARAMS: '{"reasoning_effort": "none"}',
     PAPERLESS_AI_LLM_CONTEXT_SIZE: "16384",
     HEXOS_LOCAL_AI_MODEL: "qwen3.5:4b",
+    HEXOS_LOCAL_AI_URL: "http://192.168.1.20:30068",
   });
 });
 
@@ -59,6 +60,31 @@ test("an AI the owner set up is left alone, at another address or with only a ke
     const before = structuredClone(values);
     expect(withLocalAi(values, KARAKEEP, AI)).toBe("owners");
     expect(values).toEqual(before);
+  }
+});
+
+test("an AI the owner points the app at after the link stays theirs, on this server too", () => {
+  const values: Values = { karakeep: {} };
+  withLocalAi(values, KARAKEEP, AI);
+  const own: Record<string, string> = { OPENAI_BASE_URL: "http://192.168.1.20:4000/v1", OPENAI_API_KEY: "sk-litellm" };
+  values.karakeep.additional_envs = values.karakeep.additional_envs!.map((env) => ({ ...env, value: own[env.name] ?? env.value }));
+  const before = structuredClone(values);
+  expect(withLocalAi(values, KARAKEEP, { ...AI, model: "qwen3.5:9b" })).toBe("owners");
+  expect(values).toEqual(before);
+});
+
+test("a server with a new address is followed, by the search model's address too, except one the owner set", () => {
+  const moved = { ...AI, url: "http://192.168.7.20:30068" };
+  for (const [own, after] of [
+    [undefined, moved.url],
+    ["http://192.168.1.20:11434", "http://192.168.1.20:11434"],
+  ]) {
+    const values: Values = { paperless: {} };
+    withLocalAi(values, PAPERLESS, { ...AI, embedding: "embeddinggemma:latest" });
+    values.paperless.additional_envs = values.paperless.additional_envs!.map((env) => (own && env.name === "PAPERLESS_AI_LLM_EMBEDDING_ENDPOINT" ? { ...env, value: own } : env));
+    // Ollama has no search model at the moment
+    expect(withLocalAi(values, PAPERLESS, moved)).toBe("linked");
+    expect(read(values, "paperless")).toMatchObject({ PAPERLESS_AI_LLM_ENDPOINT: `${moved.url}/v1`, PAPERLESS_AI_LLM_EMBEDDING_ENDPOINT: after, HEXOS_LOCAL_AI_URL: moved.url });
   }
 });
 
@@ -88,12 +114,13 @@ test("running it again keeps what the owner changed, a model picked by hand amon
   expect(values).toEqual(before);
 });
 
-function box(options: { models?: string[]; wanted?: string; hardware?: () => Promise<unknown>; values: Values }) {
+function box(options: { models?: string[]; unreadable?: string; wanted?: string; hardware?: () => Promise<unknown>; values: Values }) {
   const checkpoints: string[] = [];
   globalThis.fetch = (async (input: string, init?: RequestInit) => {
     if (!options.models) throw new TypeError("fetch failed");
     if (input.endsWith("/api/show")) {
       const { model } = JSON.parse(String(init?.body)) as { model: string };
+      if (model === options.unreadable) return Response.json({ error: "no" }, { status: 500 });
       return Response.json({ capabilities: /embed|minilm|bge/.test(model) ? ["embedding"] : ["completion"] });
     }
     return Response.json({ models: options.models.map((name) => ({ name })) });
@@ -131,6 +158,12 @@ test("the link takes the household's model, else the first that isn't for search
     await karakeep(box({ models: ["all-minilm:latest", "qwen3.5:9b"], wanted: wrong, values }).ctx);
     expect(read(values, "karakeep").INFERENCE_TEXT_MODEL).toBe("qwen3.5:9b");
   }
+});
+
+test("HexOS's model stays the one when Ollama can't say what it does", async () => {
+  const values: Values = { karakeep: {} };
+  await karakeep(box({ models: ["other:1b", "wanted:9b"], wanted: "wanted:9b", unreadable: "wanted:9b", values }).ctx);
+  expect(read(values, "karakeep").INFERENCE_TEXT_MODEL).toBe("wanted:9b");
 });
 
 test("no answer and no model each say what to do", async () => {
