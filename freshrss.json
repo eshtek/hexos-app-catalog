@@ -58,13 +58,17 @@
     "fresh_rss": {
       "default_admin_user": "admin",
       "default_admin_password": "$QUESTION(admin_password)",
-      "db_password": "$RANDOM_STRING(32)"
+      "db_password": "$SECRET(db, 32)"
     },
     "network": {
       "web_port": {
         "bind_mode": "published",
         "port_number": "$PORT(30108)"
       }
+    },
+    "postgres": {
+      "password": "$SECRET(db, 32)",
+      "data": "$HOST_PATH($LOCATION(ApplicationsPerformance)/freshrss/postgres_data)"
     },
     "storage": {
       "data": "$HOST_PATH($LOCATION(ApplicationsPerformance)/freshrss/data)",
