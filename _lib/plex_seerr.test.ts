@@ -242,7 +242,7 @@ test("a Seerr on another media server is left as it is", async () => {
 test("a running Seerr whose settings HexOS can't read says to connect from Seerr, not that Seerr didn't answer", async () => {
   const { ctx, calls } = apis();
   // A Seerr installed in TrueNAS: its config lives in TrueNAS's app storage, so HexOS finds no mount
-  (ctx as { getInstalledAppMounts: () => Promise<unknown[]> }).getInstalledAppMounts = async () => [];
+  ctx.getInstalledAppMounts = async () => [];
   await expect(connectSeerr(ctx)).rejects.toThrow("Connect Plex from Seerr's own settings instead.");
   expect(calls.some((c) => c.host === "seer.test" && c.method !== "GET")).toBe(false);
 });
