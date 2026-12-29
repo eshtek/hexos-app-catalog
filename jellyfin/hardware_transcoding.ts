@@ -235,13 +235,31 @@ function alreadyUses(current: EncodingOptions, gpu: Gpu): boolean {
 const configMount = (ctx: HookContext): ContextMount | undefined =>
   ctx.mounts.find((m) => m.containerPath === "/config") ?? ctx.mounts.find((m) => m.hostPath.endsWith("/jellyfin/config"));
 
+/** Jellyfin read the settings and turned them down. After a 5xx it may have saved them, so that is no refusal. */
+class SettingsRefused extends Error {}
+
+const saveError = (message: string, status: number): Error =>
+  status < 500 ? new SettingsRefused(`${message} (${status})`) : new Error(`${message} (${status})`);
+
 /** The restart Jellyfin owes, kept on disk: the saved settings alone would tell the next run that all is done. */
 function restartOwed(ctx: HookContext) {
   const path = `${configMount(ctx)?.localPath}${RESTART_OWED_RELATIVE}`;
+  const isOwed = (): boolean => existsSync(path);
+  const done = (): void => rmSync(path, { force: true });
   return {
-    isOwed: () => existsSync(path),
-    owe: () => writeFileSync(path, ""),
-    done: () => rmSync(path, { force: true }),
+    isOwed,
+    done,
+    /** Owed before the save, so a run that dies in between still restarts. Settings Jellyfin turned down changed nothing. */
+    saveThenOwe: async (save: () => Promise<void>): Promise<void> => {
+      const owedBefore = isOwed();
+      writeFileSync(path, "");
+      try {
+        await save();
+      } catch (error) {
+        if (!owedBefore && error instanceof SettingsRefused) done();
+        throw error;
+      }
+    },
   };
 }
 
@@ -287,7 +305,7 @@ async function limitRemoteStreams(ctx: HookContext, headers: Record<string, stri
   };
   const save = async (path: string, body: unknown): Promise<void> => {
     const answer = await fetch(`${ctx.baseUrl}${path}`, { method: "POST", headers, body: JSON.stringify(body) });
-    if (!answer.ok) throw new Error(`Jellyfin refused its settings (${answer.status})`);
+    if (!answer.ok) throw saveError("Jellyfin refused its settings", answer.status);
   };
 
   const server = await load<{ RemoteClientBitrateLimit?: number }>(SERVER_PATH);
@@ -296,8 +314,7 @@ async function limitRemoteStreams(ctx: HookContext, headers: Record<string, stri
   const gateway = await dockerGateway(ctx);
   const network = await load<{ KnownProxies?: string[] }>(NETWORK_PATH);
   if (!gateway || network.KnownProxies?.includes(gateway)) return;
-  restart.owe();
-  await save(NETWORK_PATH, { ...network, KnownProxies: [...(network.KnownProxies ?? []), gateway] });
+  await restart.saveThenOwe(() => save(NETWORK_PATH, { ...network, KnownProxies: [...(network.KnownProxies ?? []), gateway] }));
 }
 
 /** Jellyfin calls itself healthy while it still starts, and until it has it answers 503 to anything about its settings. */
@@ -364,7 +381,7 @@ async function enableHardware(ctx: HookContext, headers: Record<string, string>,
       headers,
       body: JSON.stringify({ ...current, ...settings }),
     });
-    if (!saved.ok) throw new Error(`Jellyfin refused the hardware settings (${saved.status})`);
+    if (!saved.ok) throw saveError("Jellyfin refused the hardware settings", saved.status);
   };
   const isSet = !!current.HardwareAccelerationType && current.HardwareAccelerationType !== "none";
   const pickedByOwner = card?.picked === true;
@@ -435,8 +452,7 @@ async function enableHardware(ctx: HookContext, headers: Record<string, string>,
   // With VA-API, Jellyfin looks at the card only as it starts. On an AMD card it doesn't know of,
   // it tone maps with OpenCL, which its image has none of for AMD, and every HDR film fails.
   const needsRestart = settings.HardwareAccelerationType === "vaapi";
-  if (needsRestart) restart.owe();
-  await save(settings);
+  await (needsRestart ? restart.saveThenOwe(() => save(settings)) : save(settings));
   ctx.log(`Hardware transcoding is on, through the ${gpu.kind} GPU.`);
   // The old number would name another card, so it is never put back, nor is an acceleration for a card that has gone
   if (!needsRestart || card?.recheck) return undefined;

@@ -770,6 +770,17 @@ describe("the hook", () => {
     expect(calls.some((call) => call.startsWith("POST"))).toBe(false);
   });
 
+  test.each([
+    { saveStatus: 400, before: false, owed: false, what: "refused changed nothing, so no restart is owed" },
+    { saveStatus: 400, before: true, owed: true, what: "refused leaves a restart owed from before" },
+    { saveStatus: 500, before: false, owed: true, what: "that broke off may have been kept, so its restart is owed" },
+  ])("a save Jellyfin $what", async ({ saveStatus, before, owed }) => {
+    const result = await hook({ vainfo: JASPER_LAKE, network: { KnownProxies: [GATEWAY] }, saveStatus, owed: before, restart: "refused" });
+    expect(String(result.failure)).toContain("refused the hardware settings");
+    expect(result.calls.includes("POST /System/Restart")).toBe(owed);
+    expect(result.owed).toBe(owed);
+  });
+
   test("a save Jellyfin refuses fails the step, so the owner can see it", async () => {
     const { failure } = await hook({ vainfo: JASPER_LAKE, saveStatus: 500 });
     expect(String(failure)).toContain("refused the hardware settings");
