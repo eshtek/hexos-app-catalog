@@ -7,7 +7,8 @@ import type { ContextMount, HookContext } from "../_lib/hook_context";
 // again after a restart that changes what the GPU can do, and after the owner picks another card
 // for Jellyfin in HexOS: its settings then follow that card. They also follow the card on a
 // reinstall that finds settings for a kind of card it wasn't given. In both cases a card of another
-// kind that can't be set up puts Jellyfin on software. This also limits remote streams.
+// kind that can't be set up puts Jellyfin on software, and a pick that can't be honoured fails this
+// hook, so HexOS keeps it waiting and offers another try. This also limits remote streams.
 
 const DOCKER_SOCKET = "/var/run/docker.sock";
 const FFMPEG = "/usr/lib/jellyfin-ffmpeg/ffmpeg";
@@ -184,8 +185,8 @@ async function readGpu(ctx: HookContext, node: string): Promise<Gpu | null> {
 
 /**
  * The GPU Jellyfin uses. With a card from HexOS it is that card: an NVIDIA card through its driver,
- * an Intel or AMD card through its own render node, or the first node that answers when its own
- * can't be told. A box that names no card gets what the container can reach: an NVIDIA card first,
+ * an Intel or AMD card through its own render node. When that node can't be told, a card the owner
+ * picked is not replaced by another, and an install's card gives way to the first node that answers. A box that names no card gets what the container can reach: an NVIDIA card first,
  * then the first render node that answers.
  */
 export async function detectGpu(ctx: HookContext, card?: VideoCard): Promise<Gpu | null> {
@@ -195,6 +196,7 @@ export async function detectGpu(ctx: HookContext, card?: VideoCard): Promise<Gpu
   if (card?.pciSlot) {
     const node = await renderNodeOf(ctx, card.pciSlot);
     if (node) return readGpu(ctx, node);
+    if (card.picked) return null;
   } else if ((await inContainer(ctx, ["nvidia-smi", "-L"])).ok) {
     return { kind: "nvidia" };
   }
@@ -219,7 +221,8 @@ function cannotRunOn(type: string | undefined, vendor: string | undefined): bool
 function alreadyUses(current: EncodingOptions, gpu: Gpu): boolean {
   const type = current.HardwareAccelerationType;
   if (gpu.kind === "nvidia") return type === "nvenc";
-  if (type === "qsv") return current.QsvDevice === gpu.node;
+  // Render nodes are numbered anew at each boot, so an AMD card can have the number an Intel one had
+  if (type === "qsv") return gpu.kind === "intel" && current.QsvDevice === gpu.node;
   return type === "vaapi" && current.VaapiDevice === gpu.node;
 }
 
@@ -254,9 +257,9 @@ async function dockerGateway(ctx: HookContext): Promise<string | undefined> {
 /**
  * Limits streams from outside the owner's network, unless the owner has set a limit. Remote access
  * reaches Jellyfin from Docker's gateway, a private address it would count as local, so the gateway
- * is trusted to name the real client. Jellyfin reads that only as it starts, so it restarts once.
+ * is trusted to name the real client. Resolves true when Jellyfin needs a restart to read that.
  */
-async function limitRemoteStreams(ctx: HookContext, headers: Record<string, string>): Promise<void> {
+async function limitRemoteStreams(ctx: HookContext, headers: Record<string, string>): Promise<boolean> {
   const load = async <T>(path: string): Promise<T> => {
     const answer = await fetch(`${ctx.baseUrl}${path}`, { headers });
     if (!answer.ok) throw new Error(`Jellyfin's settings didn't load (${answer.status})`);
@@ -272,26 +275,48 @@ async function limitRemoteStreams(ctx: HookContext, headers: Record<string, stri
 
   const gateway = await dockerGateway(ctx);
   const network = await load<{ KnownProxies?: string[] }>(NETWORK_PATH);
-  if (!gateway || network.KnownProxies?.includes(gateway)) return;
+  if (!gateway || network.KnownProxies?.includes(gateway)) return false;
   await save(NETWORK_PATH, { ...network, KnownProxies: [...(network.KnownProxies ?? []), gateway] });
-  await save("/System/Restart", {});
+  return true;
+}
+
+async function restartJellyfin(ctx: HookContext, headers: Record<string, string>, refused?: () => Promise<void>): Promise<void> {
+  const answer = await fetch(`${ctx.baseUrl}/System/Restart`, { method: "POST", headers, body: "{}" }).catch(() => null);
+  if (!answer?.ok) {
+    await refused?.();
+    throw new Error(`Jellyfin refused to restart (${answer?.status ?? "no answer"})`);
+  }
   await ctx.sleep(RESTART_GRACE_MS);
   await ctx.waitForApp("/health");
 }
 
 export async function run(ctx: HookContext): Promise<void> {
   await ctx.waitForApp("/health");
+  // Absent on a box from before it, and null when HexOS names no single card: both look as before.
+  // It fails when a pick is waiting and HexOS can't read it, and so does this hook.
+  const card = (await ctx.videoCard?.()) ?? null;
   const token = storedToken(ctx);
   if (!token) {
+    if (card?.picked) throw new Error("HexOS found no Jellyfin key to change its settings with, so the picked graphics card isn't set up.");
     ctx.log("No Jellyfin key to change its settings with, so it stays on software transcoding.");
     return;
   }
   const headers = { Authorization: `MediaBrowser Token="${token}"`, "Content-Type": "application/json" };
-  await enableHardware(ctx, headers);
-  await limitRemoteStreams(ctx, headers);
+  const undoCard = await enableHardware(ctx, headers, card);
+  let restart = !!undoCard;
+  try {
+    // A check after a server start is about the card alone: a limit the owner took off stays off
+    if (!card?.recheck && (await limitRemoteStreams(ctx, headers))) restart = true;
+  } finally {
+    if (restart) await restartJellyfin(ctx, headers, undoCard);
+  }
 }
 
-async function enableHardware(ctx: HookContext, headers: Record<string, string>): Promise<void> {
+/**
+ * Resolves a way back when Jellyfin needs a restart to use what was saved: left in place without
+ * one, the next run would take the card for set up.
+ */
+async function enableHardware(ctx: HookContext, headers: Record<string, string>, card: VideoCard): Promise<(() => Promise<void>) | undefined> {
   const answer = await fetch(`${ctx.baseUrl}${ENCODING_PATH}`, { headers });
   if (!answer.ok) throw new Error(`Jellyfin's encoding settings didn't load (${answer.status})`);
   const current = (await answer.json()) as EncodingOptions;
@@ -304,8 +329,6 @@ async function enableHardware(ctx: HookContext, headers: Record<string, string>)
     if (!saved.ok) throw new Error(`Jellyfin refused the hardware settings (${saved.status})`);
   };
   const isSet = !!current.HardwareAccelerationType && current.HardwareAccelerationType !== "none";
-  // Absent on a box from before it, and null when HexOS names no single card: both look as before.
-  const card = (await ctx.videoCard?.().catch(() => null)) ?? null;
   const pickedByOwner = card?.picked === true;
 
   if (pickedByOwner && card.pciSlot === null) {
@@ -335,6 +358,7 @@ async function enableHardware(ctx: HookContext, headers: Record<string, string>)
       : "it stays on software transcoding";
   const giveUp = async (message: string): Promise<void> => {
     if (backToSoftware) await save({ HardwareAccelerationType: "none" });
+    if (pickedByOwner) throw new Error(message);
     ctx.log(message);
   };
   const gpu = await detectGpu(ctx, card);
@@ -359,6 +383,10 @@ async function enableHardware(ctx: HookContext, headers: Record<string, string>)
   }
 
   // Every setting is the card's own, decoders included: one the new card can't decode would fail.
-  await save(encodingSettings(gpu));
+  const settings = encodingSettings(gpu);
+  await save(settings);
   ctx.log(`Hardware transcoding is on, through the ${gpu.kind} GPU.`);
+  // With VA-API, Jellyfin looks at the card only as it starts. On an AMD card it doesn't know of,
+  // it tone maps with OpenCL, which its image has none of for AMD, and every HDR film fails.
+  return settings.HardwareAccelerationType === "vaapi" ? () => save(current) : undefined;
 }

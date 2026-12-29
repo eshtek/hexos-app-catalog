@@ -148,8 +148,9 @@ describe("the hook", () => {
     server?: Record<string, unknown>;
     network?: Record<string, unknown>;
     gateway?: string | null;
+    restart?: "refused" | "unreachable";
     /** What `ctx.videoCard()` answers. Absent on a box from before it. */
-    card?: { pciSlot: string | null; vendor?: "NVIDIA" | "INTEL" | "AMD"; picked: boolean } | null;
+    card?: { pciSlot: string | null; vendor?: "NVIDIA" | "INTEL" | "AMD"; picked: boolean; recheck?: true } | "unreadable" | null;
     /** Each render node with the PCI device behind it, as the hook reads them for a card. */
     devices?: string;
     /** vainfo's answer per node, for a server with two cards. */
@@ -207,6 +208,8 @@ describe("the hook", () => {
       const path = new URL(url).pathname;
       if (init?.method === "POST") {
         calls.push(`POST ${path}`);
+        if (path === "/System/Restart" && world.restart === "unreachable") throw new Error("connection reset");
+        if (path === "/System/Restart" && world.restart === "refused") return new Response(null, { status: 503 });
         const body = JSON.parse(String(init.body)) as Record<string, unknown>;
         posted[path] = body;
         if (path.endsWith("/encoding")) {
@@ -231,7 +234,10 @@ describe("the hook", () => {
         return new Response();
       },
       sleep: async () => {},
-      ...(world.card === undefined ? {} : { videoCard: async () => world.card }),
+      ...(world.card === undefined ? {} : { videoCard: async () => {
+              if (world.card === "unreadable") throw new Error("the picked card can't be read");
+              return world.card;
+            } }),
       ...(world.prepare === "absent"
         ? {}
         : {
@@ -463,14 +469,14 @@ describe("the hook", () => {
       });
 
       test("a card of another kind that fails its test encode puts Jellyfin on software, since its old card is gone from it", async () => {
-        const { saved, logs } = await hook({
+        const { saved, failure } = await hook({
           ...TWO_CARDS,
           encodes: false,
           current: { HardwareAccelerationType: "nvenc", TonemappingPeak: 100 },
           card: picked(ARC, "INTEL"),
         });
         expect(saved).toEqual([{ HardwareAccelerationType: "none", TonemappingPeak: 100 }]);
-        expect(logs.join(" ")).toContain("on software transcoding until");
+        expect(String(failure)).toContain("on software transcoding until");
       });
 
       test("an Intel card vainfo can't read puts a Jellyfin on NVENC on software", async () => {
@@ -494,8 +500,9 @@ describe("the hook", () => {
       });
 
       test("a chip that needs a restart for its firmware leaves Jellyfin on software until then, and runs again after", async () => {
-        const { saved, prepared, logs } = await hook({
-          vainfo: JASPER_LAKE,
+        const { saved, prepared, failure } = await hook({
+          ...TWO_CARDS,
+          vainfoByNode: { [NODE]: JASPER_LAKE },
           encodes: false,
           restartNeeded: true,
           current: { HardwareAccelerationType: "nvenc" },
@@ -503,18 +510,18 @@ describe("the hook", () => {
         });
         expect(saved).toEqual([{ HardwareAccelerationType: "none" }]);
         expect(prepared).toEqual([{ rerunHook: "hardware-transcoding" }]);
-        expect(logs.join(" ")).toContain("needs a server restart");
+        expect(String(failure)).toContain("needs a server restart");
       });
 
       test("another card of the same kind that fails its test encode leaves Jellyfin's settings as they were, since it still has its old card", async () => {
-        const { saved, logs } = await hook({
+        const { saved, failure } = await hook({
           ...TWO_CARDS,
           encodes: false,
           current: { HardwareAccelerationType: "qsv", QsvDevice: ARC_NODE, VaapiDevice: ARC_NODE },
           card: picked(IGPU, "INTEL"),
         });
         expect(saved).toEqual([]);
-        expect(logs.join(" ")).toContain("left as they were");
+        expect(String(failure)).toContain("left as they were");
       });
 
       test("another card of the same kind that can't be read leaves Jellyfin's settings as they were", async () => {
@@ -525,6 +532,62 @@ describe("the hook", () => {
           card: picked(IGPU, "INTEL"),
         });
         expect(saved).toEqual([]);
+      });
+
+      test("a picked card that is gone fails the hook, and no other card is used in its place", async () => {
+        const { saved, commands, failure } = await hook({
+          nodes: `${ARC_NODE}\r\n`,
+          devices: `${ARC_NODE} /sys/devices/pci0000:00/0000:00:01.0/${ARC}\r\n`,
+          vainfoByNode: { [ARC_NODE]: TIGER_LAKE },
+          current: { HardwareAccelerationType: "vaapi", VaapiDevice: NODE },
+          card: picked(IGPU),
+        });
+        expect(saved).toEqual([]);
+        expect(vainfoNodes(commands)).toEqual([]);
+        expect(String(failure)).toContain("No GPU Jellyfin can use");
+      });
+
+      describe("after a server start that numbered the cards the other way round", () => {
+        const AMD = "Driver version: Mesa Gallium driver 26.1.0 for AMD Radeon Graphics (radeonsi)\n VAProfileH264High : VAEntrypointVLD\n VAProfileH264High : VAEntrypointEncSlice\n";
+        const SWAPPED = {
+          nodes: `${NODE}\r\n${ARC_NODE}\r\n`,
+          devices: `${NODE} /sys/devices/pci0000:00/0000:00:01.0/${ARC}\r\n${ARC_NODE} /sys/devices/pci0000:00/${IGPU}\r\n`,
+          vainfoByNode: { [NODE]: TIGER_LAKE, [ARC_NODE]: AMD },
+        };
+        const recheck = { pciSlot: IGPU, vendor: "AMD" as const, picked: true, recheck: true as const };
+
+        test("Jellyfin follows the picked card to its new number", async () => {
+          const { saved, calls } = await hook({ ...SWAPPED, current: { HardwareAccelerationType: "vaapi", VaapiDevice: NODE }, card: recheck });
+          expect(saved[0]).toMatchObject({ HardwareAccelerationType: "vaapi", VaapiDevice: ARC_NODE });
+          expect(calls.slice(-2)).toEqual(["POST /System/Restart", "wait"]);
+        });
+
+        test("Quick Sync on the number the AMD card has now is not taken for the AMD card's own setting", async () => {
+          const { saved } = await hook({ ...SWAPPED, current: { HardwareAccelerationType: "qsv", QsvDevice: ARC_NODE }, card: recheck });
+          expect(saved[0]).toMatchObject({ HardwareAccelerationType: "vaapi", VaapiDevice: ARC_NODE });
+        });
+
+        test("a right number changes nothing, and a remote limit the owner took off stays off", async () => {
+          const { calls, failure } = await hook({
+            ...SWAPPED,
+            current: { HardwareAccelerationType: "vaapi", VaapiDevice: ARC_NODE },
+            server: { RemoteClientBitrateLimit: 0 },
+            card: recheck,
+          });
+          expect(failure).toBeUndefined();
+          expect(calls).toEqual(["wait"]);
+        });
+      });
+
+      test("a pick HexOS can't read fails the hook and touches nothing", async () => {
+        const { saved, commands, failure } = await hook({ ...TWO_CARDS, card: "unreadable" });
+        expect(saved).toEqual([]);
+        expect(commands).toEqual([]);
+        expect(String(failure)).toContain("can't be read");
+      });
+
+      test("with no key to change settings with, the pick fails instead of counting as done", async () => {
+        expect(String((await hook({ ...TWO_CARDS, token: false, card: picked(ARC, "INTEL") })).failure)).toContain("no Jellyfin key");
       });
 
       test("no card puts Jellyfin back on software, since its old setting would fail every transcode", async () => {
@@ -544,6 +607,21 @@ describe("the hook", () => {
     expect(saved).toEqual([]);
     expect(commands).toEqual([]);
     expect(failure).toBeUndefined();
+  });
+
+  test("a card set up with VA-API restarts Jellyfin once, which looks at the card only as it starts", async () => {
+    for (const network of [{ KnownProxies: [GATEWAY] }, { KnownProxies: [] }]) {
+      const { calls } = await hook({ vainfo: JASPER_LAKE, network });
+      expect(calls.filter((call) => call === "POST /System/Restart")).toHaveLength(1);
+      expect(calls.slice(-2)).toEqual(["POST /System/Restart", "wait"]);
+    }
+  });
+
+  test.each(["refused", "unreachable"] as const)("a restart that is %s puts Jellyfin's old card back and fails, so the next run sets the card again", async (restart) => {
+    const current = { HardwareAccelerationType: "none", TonemappingPeak: 100 };
+    const { saved, failure } = await hook({ vainfo: JASPER_LAKE, current, restart });
+    expect(saved.at(-1)).toEqual(current);
+    expect(String(failure)).toContain("refused to restart");
   });
 
   describe("remote streams", () => {
@@ -573,13 +651,17 @@ describe("the hook", () => {
     });
 
     test("run again, nothing restarts Jellyfin", async () => {
-      const { calls, posted } = await hook({ vainfo: JASPER_LAKE, network: { KnownProxies: [GATEWAY] } });
+      const { calls, posted } = await hook({
+        vainfo: JASPER_LAKE,
+        current: { HardwareAccelerationType: "vaapi", VaapiDevice: NODE },
+        network: { KnownProxies: [GATEWAY] },
+      });
       expect(calls).not.toContain("POST /System/Restart");
       expect(posted[NETWORK_PATH]).toBeUndefined();
     });
 
     test("with no gateway to trust, nothing restarts Jellyfin", async () => {
-      const { calls } = await hook({ vainfo: JASPER_LAKE, gateway: null });
+      const { calls } = await hook({ nodes: "", gateway: null });
       expect(calls).not.toContain("POST /System/Restart");
     });
   });
