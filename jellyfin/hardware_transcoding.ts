@@ -27,6 +27,9 @@ const REMOTE_BITRATE_LIMIT = 20_000_000;
 const COMMAND_TIMEOUT_MS = 30_000;
 /** Long enough for Jellyfin to have gone, so the wait after a restart doesn't see the old process. */
 const RESTART_GRACE_MS = 5_000;
+/** Ten minutes for Jellyfin's start, which can upgrade its database on a slow server. */
+const START_POLLS = 120;
+const START_POLL_MS = 5_000;
 const TEST_SOURCE = ["-f", "lavfi", "-i", "testsrc2=size=1920x1080:rate=24", "-t", "1"];
 const TEST_OUTPUT = ["-b:v", "8M", "-maxrate", "8M", "-f", "null", "-"];
 
@@ -297,6 +300,16 @@ async function limitRemoteStreams(ctx: HookContext, headers: Record<string, stri
   await save(NETWORK_PATH, { ...network, KnownProxies: [...(network.KnownProxies ?? []), gateway] });
 }
 
+/** Jellyfin calls itself healthy while it still starts, and until it has it answers 503 to anything about its settings. */
+async function waitUntilStarted(ctx: HookContext, headers: Record<string, string>): Promise<void> {
+  for (let poll = 0; poll < START_POLLS; poll += 1) {
+    const answer = await fetch(`${ctx.baseUrl}${ENCODING_PATH}`, { headers }).catch(() => null);
+    if (answer && answer.status !== 503) return;
+    await ctx.sleep(START_POLL_MS);
+  }
+  throw new Error("Jellyfin didn't finish starting");
+}
+
 async function restartJellyfin(ctx: HookContext, headers: Record<string, string>, restart: RestartOwed, refused?: () => Promise<void>): Promise<void> {
   const answer = await fetch(`${ctx.baseUrl}/System/Restart`, { method: "POST", headers, body: "{}" }).catch(() => null);
   if (!answer?.ok) {
@@ -306,6 +319,7 @@ async function restartJellyfin(ctx: HookContext, headers: Record<string, string>
   restart.done();
   await ctx.sleep(RESTART_GRACE_MS);
   await ctx.waitForApp("/health");
+  await waitUntilStarted(ctx, headers);
 }
 
 export async function run(ctx: HookContext): Promise<void> {
@@ -320,6 +334,7 @@ export async function run(ctx: HookContext): Promise<void> {
     return;
   }
   const headers = { Authorization: `MediaBrowser Token="${token}"`, "Content-Type": "application/json" };
+  await waitUntilStarted(ctx, headers);
   const restart = restartOwed(ctx);
   const failures: unknown[] = [];
   const attempt = async <T>(step: () => Promise<T>): Promise<T | undefined> => {

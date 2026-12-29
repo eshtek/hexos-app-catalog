@@ -151,6 +151,8 @@ describe("the hook", () => {
     restart?: "refused" | "unreachable";
     /** Jellyfin takes the first save of its encoding settings and refuses the ones after. */
     laterSavesFail?: boolean;
+    /** How many times Jellyfin answers 503 for its settings, healthy but still starting. Endless when it never starts. */
+    starting?: number;
     /** A run before this one left Jellyfin owing a restart. */
     owed?: boolean;
     /** What `ctx.videoCard()` answers. Absent on a box from before it. */
@@ -177,6 +179,7 @@ describe("the hook", () => {
     const posted: Record<string, Record<string, unknown>> = {};
     const calls: string[] = [];
     const commands: string[][] = [];
+    let starting = world.starting ?? 0;
     const logs: string[] = [];
     const prepared: unknown[] = [];
     let lastExec: { ok: boolean; output: string } = { ok: false, output: "" };
@@ -212,6 +215,10 @@ describe("the hook", () => {
       }
       expect(new Headers(init?.headers).get("Authorization")).toBe('MediaBrowser Token="key"');
       const path = new URL(url).pathname;
+      if (starting > 0) {
+        starting -= 1;
+        return new Response(null, { status: 503 });
+      }
       if (init?.method === "POST") {
         calls.push(`POST ${path}`);
         if (path === "/System/Restart" && world.restart === "unreachable") throw new Error("connection reset");
@@ -749,6 +756,18 @@ describe("the hook", () => {
       const { calls } = await hook({ nodes: "", gateway: null });
       expect(calls).not.toContain("POST /System/Restart");
     });
+  });
+
+  test("a Jellyfin that is healthy but still starting is waited for, so a pick isn't lost to its restart", async () => {
+    const { saved, failure } = await hook({ vainfo: JASPER_LAKE, starting: 3 });
+    expect(failure).toBeUndefined();
+    expect(saved).toHaveLength(1);
+  });
+
+  test("a Jellyfin that never finishes starting fails the step, and nothing is saved", async () => {
+    const { calls, failure } = await hook({ vainfo: JASPER_LAKE, starting: Number.POSITIVE_INFINITY });
+    expect(String(failure)).toContain("didn't finish starting");
+    expect(calls.some((call) => call.startsWith("POST"))).toBe(false);
   });
 
   test("a save Jellyfin refuses fails the step, so the owner can see it", async () => {
