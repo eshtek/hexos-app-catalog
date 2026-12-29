@@ -383,3 +383,11 @@ test("a Seerr already on a kept Jellyfin gains no administrator from the run's s
   expect(seen.logins).toEqual([]);
   expect(changes(calls).filter((c) => c.path.startsWith("/api/v1/user"))).toHaveLength(0);
 });
+
+test("a running Seerr whose settings HexOS can't read says to connect from Seerr, not that Seerr didn't answer", async () => {
+  const { ctx, calls } = apis();
+  // A Seerr installed in TrueNAS: its config lives in TrueNAS's app storage, so HexOS finds no mount
+  (ctx as { getInstalledAppMounts: () => Promise<unknown[]> }).getInstalledAppMounts = async () => [];
+  await expect(connectSeerr(ctx)).rejects.toThrow("Connect Jellyfin from Seerr's own settings instead.");
+  expect(calls.some((c) => c.host === "seer.test" && c.method !== "GET")).toBe(false);
+});

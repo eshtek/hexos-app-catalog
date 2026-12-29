@@ -83,12 +83,19 @@ const publicSettings = (seerr: string) =>
 
 /** Seerr writes its settings on first start, a little after its container is up. */
 async function waitForSeerr(ctx: HookContext, seerr: string): Promise<{ apiKey: string; before: PublicSettings }> {
+  let answered = false;
   for (let attempt = 0; attempt < 12; attempt++) {
     const apiKey = readSeerrKey(await ctx.getInstalledAppMounts("seerr"));
     const before = await publicSettings(seerr);
     if (apiKey && before) return { apiKey, before };
+    answered ||= !!before;
     await ctx.sleep(5_000);
   }
+  // A Seerr installed in TrueNAS keeps its settings in TrueNAS's own app storage, where HexOS can't read its key
+  if (answered)
+    ctx.fail(
+      "Seerr is running, but HexOS couldn't read its settings to sign in. This happens when Seerr wasn't installed through HexOS. Connect Plex from Seerr's own settings instead.",
+    );
   ctx.fail("Seerr didn't answer. Try again once it has started.");
 }
 
