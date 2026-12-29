@@ -339,6 +339,10 @@ async function enableHardware(ctx: HookContext, headers: Record<string, string>,
     }
     return;
   }
+  if (card?.recheck && !isSet) {
+    ctx.log("Hardware transcoding is off in Jellyfin, so it stays off.");
+    return;
+  }
   // The acceleration is for a kind of card HexOS didn't give Jellyfin, so its container has no card it can run on.
   const otherKind = cannotRunOn(current.HardwareAccelerationType, card?.vendor);
   // A reinstall can find such settings from before it. Only that, or a card the owner picked in

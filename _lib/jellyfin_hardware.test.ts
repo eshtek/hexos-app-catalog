@@ -577,6 +577,19 @@ describe("the hook", () => {
           expect(failure).toBeUndefined();
           expect(calls).toEqual(["wait"]);
         });
+
+        test("hardware transcoding the owner turned off in Jellyfin stays off", async () => {
+          const { saved, calls, failure } = await hook({ ...SWAPPED, current: { HardwareAccelerationType: "none" }, card: recheck });
+          expect(failure).toBeUndefined();
+          expect(saved).toEqual([]);
+          expect(calls).toEqual(["wait"]);
+        });
+
+        test("a pick that still waits to be set up is set up, though Jellyfin has no acceleration yet", async () => {
+          const { recheck: _, ...waiting } = recheck;
+          const { saved } = await hook({ ...SWAPPED, current: { HardwareAccelerationType: "none" }, card: waiting });
+          expect(saved[0]).toMatchObject({ HardwareAccelerationType: "vaapi", VaapiDevice: ARC_NODE });
+        });
       });
 
       test("a pick HexOS can't read fails the hook and touches nothing", async () => {
