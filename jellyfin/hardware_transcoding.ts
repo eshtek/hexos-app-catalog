@@ -1,4 +1,5 @@
 import { Database } from "bun:sqlite";
+import { existsSync, rmSync, writeFileSync } from "node:fs";
 import type { ContextMount, HookContext } from "../_lib/hook_context";
 
 // HexOS gives Jellyfin one of the server's GPUs at install, but Jellyfin stays on software until
@@ -14,6 +15,8 @@ const DOCKER_SOCKET = "/var/run/docker.sock";
 const FFMPEG = "/usr/lib/jellyfin-ffmpeg/ffmpeg";
 const VAINFO = "/usr/lib/jellyfin-ffmpeg/vainfo";
 const DB_RELATIVE = "/data/jellyfin.db";
+/** Held in Jellyfin's config folder from before a save that needs a restart until Jellyfin takes that restart. */
+const RESTART_OWED_RELATIVE = "/.hexos-restart-owed";
 const ENCODING_PATH = "/System/Configuration/encoding";
 const NETWORK_PATH = "/System/Configuration/network";
 const SERVER_PATH = "/System/Configuration";
@@ -226,9 +229,23 @@ function alreadyUses(current: EncodingOptions, gpu: Gpu): boolean {
   return type === "vaapi" && current.VaapiDevice === gpu.node;
 }
 
+const configMount = (ctx: HookContext): ContextMount | undefined =>
+  ctx.mounts.find((m) => m.containerPath === "/config") ?? ctx.mounts.find((m) => m.hostPath.endsWith("/jellyfin/config"));
+
+/** The restart Jellyfin owes, kept on disk: the saved settings alone would tell the next run that all is done. */
+function restartOwed(ctx: HookContext) {
+  const path = `${configMount(ctx)?.localPath}${RESTART_OWED_RELATIVE}`;
+  return {
+    isOwed: () => existsSync(path),
+    owe: () => writeFileSync(path, ""),
+    done: () => rmSync(path, { force: true }),
+  };
+}
+
+type RestartOwed = ReturnType<typeof restartOwed>;
+
 function storedToken(ctx: HookContext): string | null {
-  const config: ContextMount | undefined =
-    ctx.mounts.find((m) => m.containerPath === "/config") ?? ctx.mounts.find((m) => m.hostPath.endsWith("/jellyfin/config"));
+  const config = configMount(ctx);
   if (!config) return null;
   let db: Database | undefined;
   try {
@@ -257,9 +274,9 @@ async function dockerGateway(ctx: HookContext): Promise<string | undefined> {
 /**
  * Limits streams from outside the owner's network, unless the owner has set a limit. Remote access
  * reaches Jellyfin from Docker's gateway, a private address it would count as local, so the gateway
- * is trusted to name the real client. Resolves true when Jellyfin needs a restart to read that.
+ * is trusted to name the real client. Jellyfin needs a restart to read that.
  */
-async function limitRemoteStreams(ctx: HookContext, headers: Record<string, string>): Promise<boolean> {
+async function limitRemoteStreams(ctx: HookContext, headers: Record<string, string>, restart: RestartOwed): Promise<void> {
   const load = async <T>(path: string): Promise<T> => {
     const answer = await fetch(`${ctx.baseUrl}${path}`, { headers });
     if (!answer.ok) throw new Error(`Jellyfin's settings didn't load (${answer.status})`);
@@ -275,17 +292,18 @@ async function limitRemoteStreams(ctx: HookContext, headers: Record<string, stri
 
   const gateway = await dockerGateway(ctx);
   const network = await load<{ KnownProxies?: string[] }>(NETWORK_PATH);
-  if (!gateway || network.KnownProxies?.includes(gateway)) return false;
+  if (!gateway || network.KnownProxies?.includes(gateway)) return;
+  restart.owe();
   await save(NETWORK_PATH, { ...network, KnownProxies: [...(network.KnownProxies ?? []), gateway] });
-  return true;
 }
 
-async function restartJellyfin(ctx: HookContext, headers: Record<string, string>, refused?: () => Promise<void>): Promise<void> {
+async function restartJellyfin(ctx: HookContext, headers: Record<string, string>, restart: RestartOwed, refused?: () => Promise<void>): Promise<void> {
   const answer = await fetch(`${ctx.baseUrl}/System/Restart`, { method: "POST", headers, body: "{}" }).catch(() => null);
   if (!answer?.ok) {
-    await refused?.();
+    await refused?.().catch((error: unknown) => ctx.log(`Jellyfin's settings from before weren't put back: ${error}`));
     throw new Error(`Jellyfin refused to restart (${answer?.status ?? "no answer"})`);
   }
+  restart.done();
   await ctx.sleep(RESTART_GRACE_MS);
   await ctx.waitForApp("/health");
 }
@@ -302,21 +320,26 @@ export async function run(ctx: HookContext): Promise<void> {
     return;
   }
   const headers = { Authorization: `MediaBrowser Token="${token}"`, "Content-Type": "application/json" };
-  const undoCard = await enableHardware(ctx, headers, card);
-  let restart = !!undoCard;
-  try {
-    // A check after a server start is about the card alone: a limit the owner took off stays off
-    if (!card?.recheck && (await limitRemoteStreams(ctx, headers))) restart = true;
-  } finally {
-    if (restart) await restartJellyfin(ctx, headers, undoCard);
-  }
+  const restart = restartOwed(ctx);
+  const failures: unknown[] = [];
+  const attempt = async <T>(step: () => Promise<T>): Promise<T | undefined> => {
+    try {
+      return await step();
+    } catch (error) {
+      failures.push(error);
+      return undefined;
+    }
+  };
+  // Each step runs whatever became of the one before: a card that can't be set up costs no stream limit
+  const undoCard = await attempt(() => enableHardware(ctx, headers, card, restart));
+  // A check after a server start is about the card alone: a limit the owner took off stays off
+  if (!card?.recheck) await attempt(() => limitRemoteStreams(ctx, headers, restart));
+  if (restart.isOwed()) await attempt(() => restartJellyfin(ctx, headers, restart, undoCard));
+  if (failures.length > 0) throw failures[0];
 }
 
-/**
- * Resolves a way back when Jellyfin needs a restart to use what was saved: left in place without
- * one, the next run would take the card for set up.
- */
-async function enableHardware(ctx: HookContext, headers: Record<string, string>, card: VideoCard): Promise<(() => Promise<void>) | undefined> {
+/** Resolves what to do when Jellyfin refuses the restart that what was saved here needs. */
+async function enableHardware(ctx: HookContext, headers: Record<string, string>, card: VideoCard, restart: RestartOwed): Promise<(() => Promise<void>) | undefined> {
   const answer = await fetch(`${ctx.baseUrl}${ENCODING_PATH}`, { headers });
   if (!answer.ok) throw new Error(`Jellyfin's encoding settings didn't load (${answer.status})`);
   const current = (await answer.json()) as EncodingOptions;
@@ -377,20 +400,30 @@ async function enableHardware(ctx: HookContext, headers: Record<string, string>,
   if (!(await inContainer(ctx, testEncode(gpu))).ok) {
     // A low-power Intel chip can need firmware that only loads at boot. The platform sets that up
     // and runs this hook again after the restart.
-    const restart = await ctx.prepareHardwareVideo?.({ rerunHook: HOOK_ID });
+    const firmware = await ctx.prepareHardwareVideo?.({ rerunHook: HOOK_ID });
     await giveUp(
-      restart?.restartNeeded
+      firmware?.restartNeeded
         ? `This GPU needs a server restart first. Until then ${leftOn}.`
         : `The ${gpu.kind} GPU failed a test encode, so ${leftOn}${backToSoftware ? " until the card works" : ""}.`,
     );
     return;
   }
 
-  // Every setting is the card's own, decoders included: one the new card can't decode would fail.
-  const settings = encodingSettings(gpu);
-  await save(settings);
-  ctx.log(`Hardware transcoding is on, through the ${gpu.kind} GPU.`);
+  // After a server start the card is the one Jellyfin had, so only its number is new and the owner's
+  // own settings for it stay. For another card every setting is that card's own, decoders included:
+  // one it can't decode would fail.
+  const type = current.HardwareAccelerationType;
+  const sameCard = card?.recheck && gpu.kind !== "nvidia" && (type === "vaapi" || (type === "qsv" && gpu.kind === "intel"));
+  const settings: EncodingOptions = sameCard
+    ? { HardwareAccelerationType: type, VaapiDevice: gpu.node, QsvDevice: gpu.node }
+    : encodingSettings(gpu);
   // With VA-API, Jellyfin looks at the card only as it starts. On an AMD card it doesn't know of,
   // it tone maps with OpenCL, which its image has none of for AMD, and every HDR film fails.
-  return settings.HardwareAccelerationType === "vaapi" ? () => save(current) : undefined;
+  const needsRestart = settings.HardwareAccelerationType === "vaapi";
+  if (needsRestart) restart.owe();
+  await save(settings);
+  ctx.log(`Hardware transcoding is on, through the ${gpu.kind} GPU.`);
+  // The old number would name another card, so it is never put back, nor is an acceleration for a card that has gone
+  if (!needsRestart || card?.recheck) return undefined;
+  return () => save(otherKind ? { HardwareAccelerationType: "none" } : current);
 }

@@ -1,6 +1,6 @@
 import { Database } from "bun:sqlite";
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { encodingSettings, type Gpu, parseVainfo, run, testEncode } from "../jellyfin/hardware_transcoding";
@@ -149,6 +149,10 @@ describe("the hook", () => {
     network?: Record<string, unknown>;
     gateway?: string | null;
     restart?: "refused" | "unreachable";
+    /** Jellyfin takes the first save of its encoding settings and refuses the ones after. */
+    laterSavesFail?: boolean;
+    /** A run before this one left Jellyfin owing a restart. */
+    owed?: boolean;
     /** What `ctx.videoCard()` answers. Absent on a box from before it. */
     card?: { pciSlot: string | null; vendor?: "NVIDIA" | "INTEL" | "AMD"; picked: boolean; recheck?: true } | "unreadable" | null;
     /** Each render node with the PCI device behind it, as the hook reads them for a card. */
@@ -167,6 +171,8 @@ describe("the hook", () => {
     if (world.token !== false) db.run("INSERT INTO ApiKeys VALUES ('key', '2026-01-01')");
     db.close();
 
+    const owedPath = join(dir, ".hexos-restart-owed");
+    if (world.owed) writeFileSync(owedPath, "");
     const saved: Array<Record<string, unknown>> = [];
     const posted: Record<string, Record<string, unknown>> = {};
     const calls: string[] = [];
@@ -214,7 +220,7 @@ describe("the hook", () => {
         posted[path] = body;
         if (path.endsWith("/encoding")) {
           saved.push(body);
-          return new Response(null, { status: world.saveStatus ?? 204 });
+          return new Response(null, { status: world.laterSavesFail && saved.length > 1 ? 503 : (world.saveStatus ?? 204) });
         }
         return new Response(null, { status: 204 });
       }
@@ -252,7 +258,7 @@ describe("the hook", () => {
     await run(ctx).catch((error: unknown) => {
       failure = error;
     });
-    return { saved, posted, calls, commands, logs, prepared, failure };
+    return { saved, posted, calls, commands, logs, prepared, failure, owed: existsSync(owedPath) };
   }
 
   test("a GPU that passes is saved over Jellyfin's other settings", async () => {
@@ -562,6 +568,34 @@ describe("the hook", () => {
           expect(calls.slice(-2)).toEqual(["POST /System/Restart", "wait"]);
         });
 
+        test("only the number changes: what the owner set for the card by hand stays", async () => {
+          const own = { HardwareAccelerationType: "vaapi", EnableHardwareEncoding: false, EnableTonemapping: false, HardwareDecodingCodecs: ["h264"] };
+          const { saved } = await hook({ ...SWAPPED, current: { ...own, VaapiDevice: NODE }, card: recheck });
+          expect(saved).toEqual([{ ...own, VaapiDevice: ARC_NODE, QsvDevice: ARC_NODE }]);
+        });
+
+        test("VA-API an owner chose for an Intel card that has Quick Sync stays VA-API", async () => {
+          const { saved } = await hook({
+            ...SWAPPED,
+            current: { HardwareAccelerationType: "vaapi", VaapiDevice: ARC_NODE },
+            card: { pciSlot: ARC, vendor: "INTEL", picked: true, recheck: true },
+          });
+          expect(saved).toEqual([{ HardwareAccelerationType: "vaapi", VaapiDevice: NODE, QsvDevice: NODE }]);
+        });
+
+        test("a refused restart keeps the new number, since the old one names another card, and stays owed", async () => {
+          const { saved, owed, failure } = await hook({
+            ...SWAPPED,
+            current: { HardwareAccelerationType: "vaapi", VaapiDevice: NODE },
+            card: recheck,
+            restart: "refused",
+          });
+          expect(saved).toHaveLength(1);
+          expect(saved[0]).toMatchObject({ VaapiDevice: ARC_NODE });
+          expect(owed).toBe(true);
+          expect(String(failure)).toContain("refused to restart");
+        });
+
         test("Quick Sync on the number the AMD card has now is not taken for the AMD card's own setting", async () => {
           const { saved } = await hook({ ...SWAPPED, current: { HardwareAccelerationType: "qsv", QsvDevice: ARC_NODE }, card: recheck });
           expect(saved[0]).toMatchObject({ HardwareAccelerationType: "vaapi", VaapiDevice: ARC_NODE });
@@ -637,7 +671,45 @@ describe("the hook", () => {
     expect(String(failure)).toContain("refused to restart");
   });
 
+  test("a refused restart after a move from NVIDIA leaves software, not NVENC for a card that has gone", async () => {
+    const { saved, owed } = await hook({
+      devices: `${NODE} /sys/devices/pci0000:00/0000:00:02.0\r\n`,
+      vainfo: SKYLAKE,
+      current: { HardwareAccelerationType: "nvenc" },
+      card: { pciSlot: "0000:00:02.0", vendor: "INTEL", picked: true },
+      restart: "refused",
+    });
+    expect(saved.at(-1)).toEqual({ HardwareAccelerationType: "none" });
+    expect(owed).toBe(true);
+  });
+
+  test("a restart still owed when the old settings can't be put back is made by the next run", async () => {
+    const first = await hook({ vainfo: JASPER_LAKE, network: { KnownProxies: [GATEWAY] }, restart: "refused", laterSavesFail: true });
+    expect(String(first.failure)).toContain("refused to restart");
+    expect(first.owed).toBe(true);
+    const next = await hook({ vainfo: JASPER_LAKE, current: first.saved[0], network: { KnownProxies: [GATEWAY] }, owed: true });
+    expect(next.calls.slice(-2)).toEqual(["POST /System/Restart", "wait"]);
+    expect(next.owed).toBe(false);
+    expect(next.failure).toBeUndefined();
+  });
+
   describe("remote streams", () => {
+    test("a restart refused after the gateway alone was saved is made by the next run", async () => {
+      const first = await hook({ nodes: "", restart: "refused" });
+      expect(first.posted[NETWORK_PATH]).toBeDefined();
+      expect(first.owed).toBe(true);
+      const next = await hook({ nodes: "", network: { KnownProxies: [GATEWAY] }, owed: true });
+      expect(next.calls).toContain("POST /System/Restart");
+      expect(next.owed).toBe(false);
+    });
+
+    test("a picked card that can't be set up still gets the limit, and the card's failure is the one told", async () => {
+      const { posted, failure } = await hook({ nodes: "", devices: "", card: { pciSlot: "0000:00:02.0", picked: true } });
+      expect(posted[SERVER_PATH]).toBeDefined();
+      expect(posted[NETWORK_PATH]).toBeDefined();
+      expect(String(failure)).toContain("No GPU Jellyfin can use");
+    });
+
     test("a stream from outside is limited to 20 Mbps, and Jellyfin's other settings stay", async () => {
       const { posted } = await hook({ vainfo: JASPER_LAKE });
       expect(posted[SERVER_PATH]).toEqual({ RemoteClientBitrateLimit: 20_000_000, ServerName: "Mine" });
