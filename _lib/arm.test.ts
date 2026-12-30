@@ -587,6 +587,13 @@ describe("a slow first start on hard drives", () => {
         await laterRuns();
       });
 
+      test("a drive first seen after MakeMKV's scan keeps the step unfinished until the next run", async () => {
+        const { error, restarts } = await run({ dir, drives: [new Error("Docker didn't answer"), UNSEEN], armYaml: "SKIP_TRANSCODE: false\n" });
+        expect(restarts).toBe(1);
+        expect(error).toContain("HexOS couldn't check");
+        expect(await run({ dir })).toMatchObject({ error: undefined, restarts: 0 });
+      });
+
       test("for MakeMKV's settings, when the rip began after the first restart", async () => {
         const { error, restarts, makemkv } = await run({ dir, drives: [UNSEEN, UNSEEN, RIPPING], newDrive: "NEW_DRIVE" });
         expect(restarts).toBe(1);
