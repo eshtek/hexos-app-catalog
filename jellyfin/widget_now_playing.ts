@@ -22,6 +22,8 @@ const IS_ADMINISTRATOR = 0;
 /** Jellyfin's PermissionKind.IsDisabled: Jellyfin refuses a disabled user's sign-in. */
 const IS_DISABLED = 2;
 const SETUP_REASON = "Sign in to Jellyfin as an administrator to see what's playing here";
+/** Jellyfin's own port. With Host Network on in TrueNAS it answers here, and TrueNAS doesn't tell HexOS so. */
+const HOST_NETWORK_PORT = 8096;
 /** Jellyfin counts time in ticks of 100 ns. */
 const TICKS_PER_MS = 10_000;
 const DOCKER_SOCKET = "/var/run/docker.sock";
@@ -314,14 +316,34 @@ export async function fetchArtwork(
   }
 }
 
+/** Whether Jellyfin is what answers at `base`. Asked without the token, because another app may hold the port. */
+async function isJellyfin(base: string): Promise<boolean> {
+  try {
+    const response = await fetch(`${base}/System/Info/Public`, { signal: AbortSignal.timeout(2000) });
+    return response.ok && ((await response.json()) as { ProductName?: string }).ProductName === "Jellyfin Server";
+  } catch {
+    return false;
+  }
+}
+
 export async function run(ctx: WidgetContext): Promise<WidgetQueryResult> {
   const token = await harvestToken(ctx);
   if (!token) return { needsSetup: true, reason: SETUP_REASON };
 
-  const base = `http://${ctx.host}:${ctx.port ?? 30013}`;
+  let base = `http://${ctx.host}:${ctx.port ?? 30013}`;
   const headers = { Accept: "application/json", Authorization: `MediaBrowser Token="${token}"` };
 
-  const response = await fetch(`${base}/Sessions?activeWithinSeconds=960`, { headers });
+  const readSessions = () => fetch(`${base}/Sessions?activeWithinSeconds=960`, { headers });
+
+  let response: Response;
+  try {
+    response = await readSessions();
+  } catch (error) {
+    const onHostNetwork = `http://${ctx.host}:${HOST_NETWORK_PORT}`;
+    if (!(await isJellyfin(onHostNetwork))) throw error;
+    base = onHostNetwork;
+    response = await readSessions();
+  }
   // A session token dies when its device signs out; the next run picks another.
   if (response.status === 401) {
     dockerToken = null;
