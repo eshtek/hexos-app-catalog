@@ -768,9 +768,13 @@ async function saveMusicToDownloads(ctx: HookContext, copyMs: number) {
   const config = mountAt(ctx.mounts, CONFIG_PATH, /\/ripping-machine(-\d+)?\/config$/);
   const path = config && `${config.localPath}/abcde.conf`;
   if (path && existsSync(path)) writeForArm(path, withMusicInDownloads(readFileSync(path, "utf-8")), 0o644);
-  const said = await runInRipper(ctx, copyMusicCommand(), copyMs).catch((error: Error) => error.message);
+  const said = await runInRipper(ctx, copyMusicCommand(), copyMs).catch((error: Error) => {
+    if (error.name === "TimeoutError") throw new Error("HexOS ran out of time before all your ripped CDs were copied to Downloads and compared.");
+    return error.message;
+  });
   if (said === undefined) throw new Error("HexOS couldn't copy your ripped CDs to Downloads, because the ripper isn't running.");
-  if (said.includes(MUSIC_COPIED)) return;
+  // The whole output, because a file name in it can hold these words too, even on a line of its own
+  if (said.trim() === MUSIC_COPIED) return;
   const differing = [...said.matchAll(new RegExp(`^${MUSIC_DIFFERS} \\./(.*?)\\r?$`, "gm"))].map((found) => found[1]);
   const why = [
     ...(differing.length > 0

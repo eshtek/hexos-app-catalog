@@ -185,14 +185,15 @@ describe("ripped CDs", () => {
   });
 
   describe("before HexOS stops the app", () => {
-    /** Runs the hook against a ripper in `state`, whose copy prints `said`. */
-    const run = async (options: { state?: string; said?: string; ownMount?: boolean; noSettings?: boolean } = {}) => {
+    /** Runs the hook against a ripper in `state`, whose copy prints `said`, or is still going at its deadline when `slow`. */
+    const run = async (options: { state?: string; said?: string; slow?: boolean; ownMount?: boolean; noSettings?: boolean } = {}) => {
       const dir = mkdtempSync(join(tmpdir(), "arm-keep-music-"));
       const conf = join(dir, "abcde.conf");
       if (!options.noSettings) writeFileSync(conf, ABCDE_CONF);
       const chown = spyOn(fs, "chownSync").mockImplementation(() => undefined);
       const commands: string[][] = [];
       const docker = spyOn(globalThis, "fetch").mockImplementation((async (input: string | URL, init?: RequestInit) => {
+        if (options.slow && String(input).endsWith("/start")) await new Promise((_, reject) => init?.signal?.addEventListener("abort", () => reject(init.signal?.reason)));
         if (!String(input).endsWith("/exec")) return new Response(options.said ?? "hexos-music-copied\r\n");
         commands.push(JSON.parse(String(init?.body)).Cmd);
         return Response.json({ Id: "exec-1" });
@@ -232,6 +233,18 @@ describe("ripped CDs", () => {
 
     test("a copy that failed is reported", async () => {
       expect((await run({ said: "cp: error writing: No space left on device" })).error).toContain("The copy didn't finish");
+    });
+
+    test("a copy that ran out of time says so, and doesn't blame the free space", async () => {
+      const timeout = AbortSignal.timeout;
+      const clock = spyOn(AbortSignal, "timeout").mockImplementation((ms) => timeout.call(AbortSignal, ms === MUSIC_COPY_BEFORE_STOP_MS ? 1 : ms));
+      const { error } = await run({ slow: true }).finally(() => clock.mockRestore());
+      expect(error).toContain("ran out of time");
+      expect(error).not.toContain("free space");
+    });
+
+    test.each(["hexos-music-copied.flac", "01\r\nhexos-music-copied"])("a different file in Downloads never passes as saved, whatever its name: %j", async (name) => {
+      expect((await run({ said: `hexos-music-differs ./${name}\r\n` })).error).toContain("Downloads has a different file");
     });
 
     test("a different file in Downloads is named, and so is a rip that is still running", async () => {
