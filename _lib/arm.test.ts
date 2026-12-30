@@ -7,6 +7,7 @@ import { join } from "node:path";
 import {
   AFTER_RIP_PY,
   applySettings,
+  checkDrivesCommand,
   configure,
   copyMusicCommand,
   drivesWithoutSdf,
@@ -401,11 +402,11 @@ describe("a slow first start on hard drives", () => {
    * Runs the setup step against a ripper that answers 15 minutes after each new container is made.
    * `setupComplete` answers the ripper's own setup-complete request; the dashboard refuses every connection.
    */
-  const runConfigure = async (setupComplete: () => Response, copySaid: string | null = "hexos-music-copied") => {
+  const runConfigure = async (setupComplete: () => Response, copySaid: string | null = "hexos-music-copied", server: { drives?: string | Error; armYaml?: string; newDrive?: string } = {}) => {
     const dir = mkdtempSync(join(tmpdir(), "arm-configure-"));
     mkdirSync(join(dir, "config"));
     mkdirSync(join(dir, "makemkv"));
-    writeFileSync(join(dir, "config", "arm.yaml"), 'SKIP_TRANSCODE: false\nRIPMETHOD: "backup"\nOMDB_API_KEY: ""\n');
+    writeFileSync(join(dir, "config", "arm.yaml"), server.armYaml ?? 'SKIP_TRANSCODE: false\nRIPMETHOD: "backup"\nOMDB_API_KEY: ""\n');
     writeFileSync(join(dir, "config", "abcde.conf"), ABCDE_CONF);
     const chown = spyOn(fs, "chownSync").mockImplementation(() => undefined);
     setSystemTime(new Date("2026-12-10T12:00:00Z"));
@@ -415,6 +416,7 @@ describe("a slow first start on hard drives", () => {
     const setupRequests: string[] = [];
     const order: string[] = [];
     let copying = false;
+    let command: string[] = [];
     const respond = spyOn(globalThis, "fetch").mockImplementation((async (input: string | URL, init?: RequestInit) => {
       const url = String(input);
       if (url.startsWith("http://dashboard:8888")) throw new Error("connection refused");
@@ -427,11 +429,19 @@ describe("a slow first start on hard drives", () => {
         return setupComplete();
       }
       if (url.endsWith("/exec")) {
-        copying = Bun.deepEquals(JSON.parse(String(init?.body)).Cmd, copyMusicCommand());
+        command = JSON.parse(String(init?.body)).Cmd;
+        copying = Bun.deepEquals(command, copyMusicCommand());
         if (copying) order.push("music copied");
         return Response.json({ Id: "exec-1" });
       }
       if (url.endsWith("/start") && copying) return new Response(copySaid ?? "");
+      if (url.endsWith("/start") && Bun.deepEquals(command, checkDrivesCommand())) {
+        if (server.drives instanceof Error) throw server.drives;
+        // A new container has a device file for every drive
+        return new Response(restarts > 0 ? "" : server.drives);
+      }
+      // MakeMKV's scan finds the new drive only in a container that has its device file
+      if (url.endsWith("/start") && command[2].startsWith("cat ") && server.newDrive && restarts > 0) return new Response(`No  SDF v0a6: ${server.newDrive}\n`);
       if (url.endsWith("/notifications/channels")) return Response.json([]);
       return new Response("");
     }) as unknown as typeof fetch);
@@ -463,7 +473,8 @@ describe("a slow first start on hard drives", () => {
         (failure: Error) => failure.message,
       );
       const saved = (name: string) => readFileSync(join(dir, "config", name), "utf-8");
-      return { error, restarts, reached, setupRequests, order, armYaml: saved("arm.yaml"), abcdeConf: saved("abcde.conf") };
+      const makemkv = join(dir, "makemkv", "settings.conf");
+      return { error, restarts, reached, setupRequests, order, armYaml: saved("arm.yaml"), abcdeConf: saved("abcde.conf"), makemkv: existsSync(makemkv) ? readFileSync(makemkv, "utf-8") : "" };
     } finally {
       respond.mockRestore();
       chown.mockRestore();
@@ -495,6 +506,79 @@ describe("a slow first start on hard drives", () => {
     expect(run.error).toContain("HexOS didn't restart the app");
     expect(run.restarts).toBe(0);
     expect(run.armYaml).toContain("SKIP_TRANSCODE: false");
+  });
+
+  // An owner plugged in a USB drive after the app had started, and running this step again changed nothing (2026-12-30)
+  describe("a disc drive plugged in after the app started", () => {
+    const UNSEEN = "hexos-drive-unseen\r\n";
+    const RIPPING = "hexos-disc-ripping\r\n";
+    const run = (server: { drives?: string | Error; armYaml?: string; newDrive?: string }) =>
+      runConfigure(() => Response.json({ success: true }), undefined, { armYaml: 'SKIP_TRANSCODE: true\nRIPMETHOD: "mkv"\n', ...server });
+
+    test("gets the app one restart, after the CDs are copied out", async () => {
+      const { error, order, reached } = await run({ drives: UNSEEN });
+      expect(error).toBeUndefined();
+      expect(order).toEqual(["music copied", "restarted"]);
+      expect(reached).toEqual(["start", "settings", "drives", "handoff"]);
+    });
+
+    test("shares its restart with settings that need one", async () => {
+      expect(await run({ drives: UNSEEN, armYaml: "SKIP_TRANSCODE: false\n" })).toMatchObject({ error: undefined, restarts: 1 });
+      expect(await run({ drives: UNSEEN + RIPPING, armYaml: "SKIP_TRANSCODE: false\n" })).toMatchObject({ error: undefined, restarts: 1 });
+    });
+
+    test("is there for MakeMKV's scan, so it gets the workaround it needs", async () => {
+      expect(await run({ drives: UNSEEN, newDrive: "NEW_DRIVE" })).toMatchObject({ error: undefined, makemkv: 'sdf_Stop = "NEW_DRIVE"\n' });
+    });
+
+    test("waits for a rip in another drive: the rest of the step is done, and the owner is told", async () => {
+      const { error, restarts, reached } = await run({ drives: UNSEEN + RIPPING });
+      expect(restarts).toBe(0);
+      expect(reached).toEqual(["start", "settings", "drives", "handoff"]);
+      expect(error).toContain("Run this again when the rip is done.");
+    });
+
+    test.each([
+      ["every drive has its device file", ""],
+      ["a disc is being ripped and no drive is new", RIPPING],
+      ["the check couldn't run", new Error("Docker didn't answer")],
+    ])("no restart when %s", async (_why, drives) => {
+      expect(await run({ drives })).toMatchObject({ error: undefined, restarts: 0, reached: ["start", "settings", "drives", "handoff"] });
+    });
+
+    describe("in the ripper", () => {
+      let dir: string;
+      beforeEach(() => {
+        dir = mkdtempSync(join(tmpdir(), "arm-drives-"));
+        for (const name of ["sys", "dev", "bin"]) mkdirSync(join(dir, name));
+        // Looks in a fixed list, so what else this machine runs doesn't matter
+        writeFileSync(join(dir, "bin", "pgrep"), '#!/bin/sh\nprintf "%s\\n" "$PROCESSES" | grep -E -- "$2"\n', { mode: 0o700 });
+      });
+      afterEach(() => rmSync(dir, { recursive: true, force: true }));
+      const check = (running = "") => {
+        const command = checkDrivesCommand(join(dir, "sys"), join(dir, "dev"));
+        // The check's own shell is in the list too, with the whole command as its arguments
+        const env = { ...process.env, PATH: `${join(dir, "bin")}:${process.env.PATH}`, PROCESSES: `${command.join(" ")}\n${running}` };
+        return Bun.spawnSync(command, { env }).stdout.toString();
+      };
+
+      test("is told from a drive with its device file, a hard drive, and no drive at all", () => {
+        expect(check()).toBe("");
+        for (const name of ["sda", "sr0", "sr1"]) mkdirSync(join(dir, "sys", name));
+        writeFileSync(join(dir, "dev", "sr0"), "");
+        expect(check()).toBe("hexos-drive-unseen\n");
+        writeFileSync(join(dir, "dev", "sr1"), "");
+        expect(check()).toBe("");
+      });
+
+      test.each([
+        ["a disc's rip", "python3 /opt/arm/arm/ripper/main.py -d sr0", true],
+        ["an ISO's import", "makemkvcon --robot --messages=-stdout mkv --minlength=600 iso:/a.iso all /out", true],
+        ["MakeMKV's version check", "makemkvcon -r info dev:/dev/null", false],
+      ])("a rip is told by its process: %s", (_what, line, ripping) => {
+        expect(check(line)).toBe(ripping ? "hexos-disc-ripping\n" : "");
+      });
+    });
   });
 
   // The dashboard starts only after the ripper answers, so it may still refuse connections here

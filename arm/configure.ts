@@ -659,6 +659,24 @@ export const withSdfStop = (settings: string, drives: readonly string[]): string
   return line ? settings.replace(line[0], next) : `${settings.replace(/\n*$/, settings.trim() ? "\n" : "")}${next}\n`;
 };
 
+/** What the check below prints for a drive the server has and the ripper has no device file for. */
+const DRIVE_UNSEEN = "hexos-drive-unseen";
+/** What it prints while a disc is being ripped, or an ISO or folder imported. */
+const DISC_RIPPING = "hexos-disc-ripping";
+/**
+ * Docker fills a privileged container's /dev when the container starts, so a drive plugged in later is only in /sys.
+ * ARM's main.py runs for as long as a disc's rip does. MakeMKV with mkv or backup is an import, while ARM also runs its info command to read a version.
+ */
+export const checkDrivesCommand = (blocks = "/sys/block", devices = "/dev"): string[] => [
+  "sh",
+  "-c",
+  `for drive in "$1"/sr*; do if [ -e "$drive" ] && [ ! -e "$2/\${drive##*/}" ]; then echo ${DRIVE_UNSEEN}; fi; done
+if pgrep -f "[a]rm/ripper/main.py|[m]akemkvcon .* (mkv|backup) " >/dev/null; then echo ${DISC_RIPPING}; fi`,
+  "sh",
+  blocks,
+  devices,
+];
+
 const mountAt = (mounts: ContextMount[], containerPath: string, host: RegExp) =>
   mounts.find((mount) => mount.containerPath === containerPath) ?? mounts.find((mount) => host.test(mount.hostPath));
 
@@ -723,6 +741,19 @@ export async function configure(ctx: HookContext) {
   if (restart) writeFileSync(path, next);
   await ctx.emitCheckpoint("settings");
 
+  const restarted = async () => {
+    await ctx.restartApp?.();
+    return (await untilRipperAnswers(ctx, answering)) ?? ctx.fail(NOT_STARTED);
+  };
+
+  // Before MakeMKV's scan, which can only name a drive the ripper has a device file for
+  const seen = (await runInRipper(ctx, checkDrivesCommand(), 15000).catch(() => "")) ?? "";
+  let driveWaits = seen.includes(DRIVE_UNSEEN);
+  if (driveWaits && !seen.includes(DISC_RIPPING)) {
+    ripper = await restarted();
+    restart = driveWaits = false;
+  }
+
   // MakeMKV names each drive it has no LibreDrive data for while it lists the drives
   const drives = drivesWithoutSdf(await makemkvDebugLog(ctx).catch(() => ""));
   const settingsPath = `${makemkv.localPath}/settings.conf`;
@@ -737,9 +768,8 @@ export async function configure(ctx: HookContext) {
   if (restart) {
     // The ripper reads arm.yaml and MakeMKV's settings at its start. A restart redeploys the app, so
     // the ripper is a new container and pays its slow first start again.
-    await ctx.restartApp?.();
-    ripper = await untilRipperAnswers(ctx, answering);
-    if (!ripper) ctx.fail(NOT_STARTED);
+    ripper = await restarted();
+    driveWaits = false;
   }
 
   // The dashboard holds every visitor at its setup wizard until the ripper records that setup is done.
@@ -759,6 +789,9 @@ export async function configure(ctx: HookContext) {
     if (!made?.ok) ctx.fail("Automatic Ripping Machine didn't take the step that hands rips to Radarr and Sonarr. Run this again.");
   }
   await ctx.emitCheckpoint("handoff");
+  // Not a finished step: the app's page would show Done, and the drive isn't ready
+  if (driveWaits)
+    ctx.fail("Automatic Ripping Machine can't use your new disc drive until the app restarts. HexOS didn't restart it, because a disc is being ripped. Run this again when the rip is done.");
 }
 
 /** Points CD rips at Downloads, then copies out what is in the container. Throws, in words for the owner, unless all of it is in Downloads. */
