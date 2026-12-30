@@ -15,7 +15,7 @@ const DOCKER_SOCKET = "/var/run/docker.sock";
 const FFMPEG = "/usr/lib/jellyfin-ffmpeg/ffmpeg";
 const VAINFO = "/usr/lib/jellyfin-ffmpeg/vainfo";
 const DB_RELATIVE = "/data/jellyfin.db";
-/** Held in Jellyfin's config folder from before a save that needs a restart until Jellyfin takes that restart. */
+/** Held in Jellyfin's config folder from before a save that needs a restart until Jellyfin is back from that restart. */
 const RESTART_OWED_RELATIVE = "/.hexos-restart-owed";
 const ENCODING_PATH = "/System/Configuration/encoding";
 const NETWORK_PATH = "/System/Configuration/network";
@@ -90,12 +90,12 @@ export function parseVainfo(output: string, node: string): Gpu | null {
   return { kind, node, abilities };
 }
 
-/** A second of generated video through the encoder Jellyfin would use, with the rate control it would use. */
-export function testEncode(gpu: Gpu): string[] {
+/** A second of generated video through the encoder Jellyfin would use for this acceleration, with the rate control it would use. */
+export function testEncode(gpu: Gpu, type = encodingSettings(gpu).HardwareAccelerationType): string[] {
   const start = [FFMPEG, "-hide_banner", "-y"];
   if (gpu.kind === "nvidia") return [...start, ...TEST_SOURCE, "-c:v", "h264_nvenc", ...TEST_OUTPUT];
   const lowPower = lowPowerOnly(gpu, "VAProfileH264High") ? ["-low_power", "1"] : [];
-  if (usesQuickSync(gpu)) {
+  if (type === "qsv") {
     return [
       ...start,
       "-init_hw_device", `vaapi=va:${gpu.node},driver=iHD`,
@@ -333,10 +333,11 @@ async function restartJellyfin(ctx: HookContext, headers: Record<string, string>
     await refused?.().catch((error: unknown) => ctx.log(`Jellyfin's settings from before weren't put back: ${error}`));
     throw new Error(`Jellyfin refused to restart (${answer?.status ?? "no answer"})`);
   }
-  restart.done();
   await ctx.sleep(RESTART_GRACE_MS);
   await ctx.waitForApp("/health");
   await waitUntilStarted(ctx, headers);
+  // Owed until Jellyfin is back: a start that never finishes leaves the restart to the next run
+  restart.done();
 }
 
 export async function run(ctx: HookContext): Promise<void> {
@@ -429,7 +430,15 @@ async function enableHardware(ctx: HookContext, headers: Record<string, string>,
     ctx.log(`Jellyfin already uses the ${gpu.kind} GPU picked in HexOS, so it is left as it is.`);
     return;
   }
-  if (!(await inContainer(ctx, testEncode(gpu))).ok) {
+  // After a server start the card is the one Jellyfin had, so only its number is new and the owner's
+  // own settings for it stay. For another card every setting is that card's own, decoders included:
+  // one it can't decode would fail.
+  const type = current.HardwareAccelerationType;
+  const sameCard = card?.recheck && gpu.kind !== "nvidia" && (type === "vaapi" || (type === "qsv" && gpu.kind === "intel"));
+  const settings: EncodingOptions = sameCard
+    ? { HardwareAccelerationType: type, VaapiDevice: gpu.node, QsvDevice: gpu.node }
+    : encodingSettings(gpu);
+  if (!(await inContainer(ctx, testEncode(gpu, settings.HardwareAccelerationType))).ok) {
     // A low-power Intel chip can need firmware that only loads at boot. The platform sets that up
     // and runs this hook again after the restart.
     const firmware = await ctx.prepareHardwareVideo?.({ rerunHook: HOOK_ID });
@@ -441,14 +450,6 @@ async function enableHardware(ctx: HookContext, headers: Record<string, string>,
     return;
   }
 
-  // After a server start the card is the one Jellyfin had, so only its number is new and the owner's
-  // own settings for it stay. For another card every setting is that card's own, decoders included:
-  // one it can't decode would fail.
-  const type = current.HardwareAccelerationType;
-  const sameCard = card?.recheck && gpu.kind !== "nvidia" && (type === "vaapi" || (type === "qsv" && gpu.kind === "intel"));
-  const settings: EncodingOptions = sameCard
-    ? { HardwareAccelerationType: type, VaapiDevice: gpu.node, QsvDevice: gpu.node }
-    : encodingSettings(gpu);
   // With VA-API, Jellyfin looks at the card only as it starts. On an AMD card it doesn't know of,
   // it tone maps with OpenCL, which its image has none of for AMD, and every HDR film fails.
   const needsRestart = settings.HardwareAccelerationType === "vaapi";

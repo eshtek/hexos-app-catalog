@@ -153,6 +153,8 @@ describe("the hook", () => {
     laterSavesFail?: boolean;
     /** How many times Jellyfin answers 503 for its settings, healthy but still starting. Endless when it never starts. */
     starting?: number;
+    /** Jellyfin takes the restart and never finishes starting after it. */
+    neverBack?: boolean;
     /** A run before this one left Jellyfin owing a restart. */
     owed?: boolean;
     /** What `ctx.videoCard()` answers. Absent on a box from before it. */
@@ -223,6 +225,7 @@ describe("the hook", () => {
         calls.push(`POST ${path}`);
         if (path === "/System/Restart" && world.restart === "unreachable") throw new Error("connection reset");
         if (path === "/System/Restart" && world.restart === "refused") return new Response(null, { status: 503 });
+        if (path === "/System/Restart" && world.neverBack) starting = Number.POSITIVE_INFINITY;
         const body = JSON.parse(String(init.body)) as Record<string, unknown>;
         posted[path] = body;
         if (path.endsWith("/encoding")) {
@@ -582,12 +585,25 @@ describe("the hook", () => {
         });
 
         test("VA-API an owner chose for an Intel card that has Quick Sync stays VA-API", async () => {
-          const { saved } = await hook({
+          const { saved, commands } = await hook({
             ...SWAPPED,
             current: { HardwareAccelerationType: "vaapi", VaapiDevice: ARC_NODE },
             card: { pciSlot: ARC, vendor: "INTEL", picked: true, recheck: true },
           });
           expect(saved).toEqual([{ HardwareAccelerationType: "vaapi", VaapiDevice: NODE, QsvDevice: NODE }]);
+          // What is tested is what is saved, not the Quick Sync a new pick of this card would get
+          expect(commands.at(-1)).toContain("h264_vaapi");
+        });
+
+        test("Quick Sync an owner chose for an Intel card that would get VA-API is tested as Quick Sync", async () => {
+          const { saved, commands } = await hook({
+            ...SWAPPED,
+            vainfoByNode: { ...SWAPPED.vainfoByNode, [NODE]: SKYLAKE },
+            current: { HardwareAccelerationType: "qsv", QsvDevice: ARC_NODE },
+            card: { pciSlot: ARC, vendor: "INTEL", picked: true, recheck: true },
+          });
+          expect(saved[0]).toMatchObject({ HardwareAccelerationType: "qsv", QsvDevice: NODE });
+          expect(commands.filter((cmd) => cmd.includes("-c:v")).map((cmd) => cmd.includes("h264_qsv"))).toEqual([true]);
         });
 
         test("a refused restart keeps the new number, since the old one names another card, and stays owed", async () => {
@@ -688,6 +704,17 @@ describe("the hook", () => {
     });
     expect(saved.at(-1)).toEqual({ HardwareAccelerationType: "none" });
     expect(owed).toBe(true);
+  });
+
+  test("a restart Jellyfin takes but never comes back from stays owed, and the next run makes it", async () => {
+    const network = { KnownProxies: [GATEWAY] };
+    const first = await hook({ vainfo: JASPER_LAKE, network, neverBack: true });
+    expect(first.calls).toContain("POST /System/Restart");
+    expect(String(first.failure)).toContain("didn't finish starting");
+    expect(first.owed).toBe(true);
+    const next = await hook({ vainfo: JASPER_LAKE, current: first.saved[0], network, owed: first.owed });
+    expect(next.calls).toContain("POST /System/Restart");
+    expect(next.owed).toBe(false);
   });
 
   test("a restart still owed when the old settings can't be put back is made by the next run", async () => {
