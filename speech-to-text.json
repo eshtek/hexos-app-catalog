@@ -3,7 +3,7 @@
   "custom": true,
   "metadata": {
     "name": "Speech to Text",
-    "description": "Lets Home Assistant understand what you say. Your server's processor turns speech into text, and no recording leaves your home. Needs a processor with AVX2, which some low-cost Celeron, Pentium and Atom models don't have. In Home Assistant, add the Wyoming Protocol integration with your server's address and the app's port, then pick crispasr under Speech-to-text in your voice assistant. The port is 10300, or another one shown on the app's page in TrueNAS if 10300 was taken.",
+    "description": "Lets Home Assistant understand what you say. Your server's processor turns speech into text, and no recording leaves your home. Needs a processor with AVX2, which some low-cost Celeron, Pentium and Atom models don't have. In Home Assistant, add the Wyoming Protocol integration with your server's address and the app's port, then pick crispasr under Speech-to-text in your voice assistant. The port is 10300, or another one shown on the app's page in TrueNAS if 10300 was taken. The first start downloads about 500 MB before the app answers. After you change the language, reload the integration in Home Assistant.",
     "icon": "speech-to-text/icon.svg",
     "version": "0.8.61",
     "categories": [
