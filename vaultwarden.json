@@ -53,7 +53,7 @@
   ],
   "app_values": {
     "vaultwarden": {
-      "db_password": "$RANDOM_STRING(32)",
+      "db_password": "$SECRET(db, 32)",
       "admin_token": "$QUESTION(admin_token)",
       "enable_websocket": true,
       "additional_envs": [
@@ -71,6 +71,10 @@
       "certificate_id": 1,
       "domain": "$QUESTION(domain)",
       "networks": []
+    },
+    "postgres": {
+      "password": "$SECRET(db, 32)",
+      "data": "$HOST_PATH($LOCATION(ApplicationsPerformance)/vaultwarden/postgres)"
     },
     "storage": {
       "data": "$HOST_PATH($LOCATION(ApplicationsPerformance)/vaultwarden/data)",

@@ -64,13 +64,20 @@
     ],
     "app_values": {
         "paperless" : {
-          "db_password": "$RANDOM_STRING(16)",
-          "redis_password": "$RANDOM_STRING(16)",
+          "db_password": "$SECRET(db, 16)",
+          "redis_password": "$SECRET(redis, 16)",
           "secret_key": "$RANDOM_STRING(64)",
           "admin_user": "$QUESTION(admin_user)",
           "admin_password": "$QUESTION(admin_password)"
         },
           
+        "postgres": {
+            "password": "$SECRET(db, 16)",
+            "data": "$HOST_PATH($LOCATION(ApplicationsPerformance)/paperless/postgres_data)"
+        },
+        "redis": {
+            "password": "$SECRET(redis, 16)"
+        },
         "storage": {
             "data": "$HOST_PATH($LOCATION(ApplicationsPerformance)/paperless/data)",
             "media": "$HOST_PATH($LOCATION(Documents)/paperless/media)",
