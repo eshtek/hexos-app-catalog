@@ -153,6 +153,8 @@ describe("the hook", () => {
     laterSavesFail?: boolean;
     /** How many times Jellyfin answers 503 for its settings, healthy but still starting. Endless when it never starts. */
     starting?: number;
+    /** What Jellyfin answers for its settings while `starting` lasts. Default 503. */
+    startingStatus?: number;
     /** Jellyfin takes the restart and never finishes starting after it. */
     neverBack?: boolean;
     /** A run before this one left Jellyfin owing a restart. */
@@ -197,6 +199,7 @@ describe("the hook", () => {
       return { ok: world.encodes !== false, output: "" };
     };
 
+    let slept = 0;
     globalThis.fetch = (async (input: string | URL, init?: RequestInit) => {
       const url = String(input);
       if (url.startsWith("http://docker")) {
@@ -219,7 +222,7 @@ describe("the hook", () => {
       const path = new URL(url).pathname;
       if (starting > 0) {
         starting -= 1;
-        return new Response(null, { status: 503 });
+        return new Response(null, { status: world.startingStatus ?? 503 });
       }
       if (init?.method === "POST") {
         calls.push(`POST ${path}`);
@@ -249,7 +252,9 @@ describe("the hook", () => {
         calls.push("wait");
         return new Response();
       },
-      sleep: async () => {},
+      sleep: async () => {
+        slept += 1;
+      },
       ...(world.card === undefined ? {} : { videoCard: async () => {
               if (world.card === "unreadable") throw new Error("the picked card can't be read");
               return world.card;
@@ -268,7 +273,7 @@ describe("the hook", () => {
     await run(ctx).catch((error: unknown) => {
       failure = error;
     });
-    return { saved, posted, calls, commands, logs, prepared, failure, owed: existsSync(owedPath) };
+    return { saved, posted, calls, commands, logs, prepared, failure, slept, owed: existsSync(owedPath) };
   }
 
   test("a GPU that passes is saved over Jellyfin's other settings", async () => {
@@ -706,15 +711,22 @@ describe("the hook", () => {
     expect(owed).toBe(true);
   });
 
-  test("a restart Jellyfin takes but never comes back from stays owed, and the next run makes it", async () => {
+  test.each([503, 500])("a restart Jellyfin takes but never comes back from (%d) stays owed, and the next run makes it", async (startingStatus) => {
     const network = { KnownProxies: [GATEWAY] };
-    const first = await hook({ vainfo: JASPER_LAKE, network, neverBack: true });
+    const first = await hook({ vainfo: JASPER_LAKE, network, neverBack: true, startingStatus });
     expect(first.calls).toContain("POST /System/Restart");
     expect(String(first.failure)).toContain("didn't finish starting");
     expect(first.owed).toBe(true);
     const next = await hook({ vainfo: JASPER_LAKE, current: first.saved[0], network, owed: first.owed });
     expect(next.calls).toContain("POST /System/Restart");
     expect(next.owed).toBe(false);
+  });
+
+  test.each([401, 403])("a key Jellyfin turns down (%d) fails at once and changes nothing", async (startingStatus) => {
+    const result = await hook({ vainfo: JASPER_LAKE, starting: Number.POSITIVE_INFINITY, startingStatus });
+    expect(String(result.failure)).toContain(`didn't load (${startingStatus})`);
+    expect(result.slept).toBe(0);
+    expect(result.calls).toEqual(["wait"]);
   });
 
   test("a restart still owed when the old settings can't be put back is made by the next run", async () => {

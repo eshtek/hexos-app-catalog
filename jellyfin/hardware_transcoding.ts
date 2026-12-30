@@ -317,11 +317,15 @@ async function limitRemoteStreams(ctx: HookContext, headers: Record<string, stri
   await restart.saveThenOwe(() => save(NETWORK_PATH, { ...network, KnownProxies: [...(network.KnownProxies ?? []), gateway] }));
 }
 
-/** Jellyfin calls itself healthy while it still starts, and until it has it answers 503 to anything about its settings. */
+/**
+ * Jellyfin calls itself healthy while it still starts, so only settings it hands over count as started.
+ * An answer in the 400s stays the same however long this waits.
+ */
 async function waitUntilStarted(ctx: HookContext, headers: Record<string, string>): Promise<void> {
   for (let poll = 0; poll < START_POLLS; poll += 1) {
     const answer = await fetch(`${ctx.baseUrl}${ENCODING_PATH}`, { headers }).catch(() => null);
-    if (answer && answer.status !== 503) return;
+    if (answer?.ok) return;
+    if (answer && answer.status < 500) throw new Error(`Jellyfin's settings didn't load (${answer.status})`);
     await ctx.sleep(START_POLL_MS);
   }
   throw new Error("Jellyfin didn't finish starting");
