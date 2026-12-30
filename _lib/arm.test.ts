@@ -532,7 +532,7 @@ describe("a slow first start on hard drives", () => {
     });
 
     test("is there for MakeMKV's scan, so it gets the workaround it needs", async () => {
-      expect(await run({ drives: [UNSEEN], newDrive: "NEW_DRIVE" })).toMatchObject({ error: undefined, restarts: 2, makemkv: 'sdf_Stop = "NEW_DRIVE"\n' });
+      expect(await run({ drives: [UNSEEN, UNSEEN, IDLE], newDrive: "NEW_DRIVE" })).toMatchObject({ error: undefined, restarts: 2, makemkv: 'sdf_Stop = "NEW_DRIVE"\n' });
     });
 
     test("waits for a rip in another drive: the rest of the step is done, and the owner is told", async () => {
@@ -587,8 +587,11 @@ describe("a slow first start on hard drives", () => {
         await laterRuns();
       });
 
-      test("a drive first seen after MakeMKV's scan keeps the step unfinished until the next run", async () => {
-        const { error, restarts } = await run({ dir, drives: [new Error("Docker didn't answer"), UNSEEN], armYaml: "SKIP_TRANSCODE: false\n" });
+      test.each([
+        ["the check before the scan failed", new Error("Docker didn't answer")],
+        ["it was plugged in after the check before the scan", IDLE],
+      ])("a drive first seen after MakeMKV's scan keeps the step unfinished until the next run: %s", async (_why, before) => {
+        const { error, restarts } = await run({ dir, drives: [before, UNSEEN], armYaml: "SKIP_TRANSCODE: false\n" });
         expect(restarts).toBe(1);
         expect(error).toContain("HexOS couldn't check");
         expect(await run({ dir })).toMatchObject({ error: undefined, restarts: 0 });

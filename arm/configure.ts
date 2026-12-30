@@ -751,14 +751,15 @@ export async function configure(ctx: HookContext) {
   await ctx.emitCheckpoint("settings");
 
   let unfinished: string | undefined;
+  let scanned = false;
   /**
    * The only way this step restarts the app, which would end a rip. A restart makes a new container, so the ripper pays its slow first start again.
    * A rip or import that starts after the check here can still be interrupted.
    */
   const restart = async () => {
     const seen = await checkDrives(ctx);
-    // Left unfinished before MakeMKV's scan, so the scan ran without this drive. The next run scans it.
-    const unscanned = unfinished && seen?.includes(DRIVE_UNSEEN);
+    // MakeMKV's scan ran without this drive. The next run scans it.
+    const unscanned = scanned && seen?.includes(DRIVE_UNSEEN);
     unfinished = !seen ? NOT_CHECKED : seen.includes(DISC_RIPPING) ? RIP_RUNNING : undefined;
     if (unfinished) return;
     await ctx.restartApp?.();
@@ -774,6 +775,7 @@ export async function configure(ctx: HookContext) {
 
   // MakeMKV names each drive it has no LibreDrive data for while it lists the drives
   const drives = drivesWithoutSdf(await makemkvDebugLog(ctx).catch(() => ""));
+  scanned = true;
   const settingsPath = `${makemkv.localPath}/settings.conf`;
   const settings = existsSync(settingsPath) ? readFileSync(settingsPath, "utf-8") : "";
   const stopped = withSdfStop(settings, drives);
