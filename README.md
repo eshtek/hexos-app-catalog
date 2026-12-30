@@ -100,6 +100,7 @@ Install scripts are JSON configurations that automate app deployment on HexOS â€
 | [Sonarr](sonarr.json) | TV series collection manager |
 | [Sons of the Forest](sons-of-the-forest.json) | Survival horror game server |
 | [SparkyFitness](sparkyfitness.json) | Food, exercise and weight tracker |
+| [Speech to Text](speech-to-text.json) | Lets Home Assistant understand what you say, on the server's processor |
 | [Sportarr](sportarr.json) | Sports collection manager |
 | [Sure](sure.json) | Financial planning software |
 | [Stardew Valley](stardew-valley.json) | Dedicated farm friends join with an invite code, any time |
