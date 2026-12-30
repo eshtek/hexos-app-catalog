@@ -217,7 +217,7 @@ A script states its ports twice. `requirements.ports` is the list HexOS reads, a
 }
 ```
 
-An owner can turn on Host Network for an app in TrueNAS. The app may then answer on its own port, while HexOS still hands scripts the first one in `requirements.ports`. When nothing answers there, Jellyfin's now-playing card tries 8096. It sends its key there only after the server says it is Jellyfin. Jellyfin's setup steps and links, and Emby's card, don't do this yet.
+An owner can turn on Host Network for an app in TrueNAS. The app may then answer on its own port, while HexOS still hands scripts the first one in `requirements.ports`. When nothing answers there, Jellyfin's now-playing card asks Docker about the app's own container. It reads from 8096 only when that container is running on the host's network. Jellyfin's setup steps and links, and Emby's card, don't do this yet.
 
 ### Ports that can move
 

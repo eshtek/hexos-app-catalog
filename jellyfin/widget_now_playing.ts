@@ -5,6 +5,7 @@ import { createReadStream, createWriteStream, mkdtempSync, rmSync } from "node:f
 import http from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { json } from "node:stream/consumers";
 import { pipeline } from "node:stream/promises";
 
 import type { WidgetContext, WidgetListEntry, WidgetQueryResult } from "../_lib/widget_context";
@@ -31,6 +32,10 @@ const DOCKER_SOCKET = "/var/run/docker.sock";
 const DOCKER_TIMEOUT_MS = 8000;
 /** The card refreshes every 5 s and a copy is the whole database, so copies are at least this far apart. */
 const DOCKER_RETRY_MS = 60_000;
+/** How long the port HexOS gives has to answer: long enough for a slow server, with room left to ask Docker and read 8096. */
+const FIRST_READ_MS = 7000;
+/** The session reads end by this far into a refresh, after a slow copy too, leaving a second of the widget's 10 s. */
+const READS_END_BY_MS = 9000;
 
 // A token read through Docker, kept while it works. It's replaced at the next copy after a 401.
 let dockerToken: string | null = null;
@@ -316,33 +321,39 @@ export async function fetchArtwork(
   }
 }
 
-/** Whether Jellyfin is what answers at `base`. Asked without the token, because another app may hold the port. */
-async function isJellyfin(base: string): Promise<boolean> {
+/** Whether Docker says the app's own container is running on the host's network. False when Docker doesn't say. */
+async function onHostNetwork(appId: string, signal: AbortSignal): Promise<boolean> {
   try {
-    const response = await fetch(`${base}/System/Info/Public`, { signal: AbortSignal.timeout(2000) });
-    return response.ok && ((await response.json()) as { ProductName?: string }).ProductName === "Jellyfin Server";
+    const container = (await json(await dockerGet(`/containers/ix-${appId}-${appId}-1/json`, signal))) as {
+      State?: { Status?: string };
+      HostConfig?: { NetworkMode?: string };
+    };
+    // Not State.Running, which is also true while a container that can't start is being restarted
+    return container.State?.Status === "running" && container.HostConfig?.NetworkMode === "host";
   } catch {
     return false;
   }
 }
 
 export async function run(ctx: WidgetContext): Promise<WidgetQueryResult> {
+  const started = Date.now();
   const token = await harvestToken(ctx);
   if (!token) return { needsSetup: true, reason: SETUP_REASON };
 
   let base = `http://${ctx.host}:${ctx.port ?? 30013}`;
   const headers = { Accept: "application/json", Authorization: `MediaBrowser Token="${token}"` };
 
-  const readSessions = () => fetch(`${base}/Sessions?activeWithinSeconds=960`, { headers });
+  const readSessions = (signal: AbortSignal) => fetch(`${base}/Sessions?activeWithinSeconds=960`, { headers, signal });
+  const timeLeft = () => Math.max(0, started + READS_END_BY_MS - Date.now());
 
   let response: Response;
   try {
-    response = await readSessions();
+    response = await readSessions(AbortSignal.timeout(Math.min(FIRST_READ_MS, timeLeft())));
   } catch (error) {
-    const onHostNetwork = `http://${ctx.host}:${HOST_NETWORK_PORT}`;
-    if (!(await isJellyfin(onHostNetwork))) throw error;
-    base = onHostNetwork;
-    response = await readSessions();
+    const rest = AbortSignal.timeout(timeLeft());
+    if (!(await onHostNetwork(ctx.appId, rest))) throw error;
+    base = `http://${ctx.host}:${HOST_NETWORK_PORT}`;
+    response = await readSessions(rest);
   }
   // A session token dies when its device signs out; the next run picks another.
   if (response.status === 401) {

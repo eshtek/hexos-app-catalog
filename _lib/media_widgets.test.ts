@@ -903,17 +903,30 @@ describe.each([
 
 describe("jellyfin on the host's network, where it answers on 8096 and not on the port HexOS knows", () => {
   const REFUSED = "Unable to connect";
-  const JELLYFIN = { ProductName: "Jellyfin Server", ServerName: "Den" };
+  const SOCKET_GONE = () => {
+    throw new Error("no such socket");
+  };
   const playing = [{ UserName: "sam", NowPlayingItem: { Id: "film", Name: "Heat", ImageTags: { Primary: "tag" } } }];
+  const sessions = { "/Sessions": () => Response.json(playing) };
+  const SCHEMA = [
+    "CREATE TABLE ApiKeys (Name TEXT, AccessToken TEXT, DateCreated TEXT)",
+    "INSERT INTO ApiKeys VALUES ('HexOS', 'the-key', '2026-01-01')",
+  ];
+
+  /** Docker's answer about one container. Running is also true while Docker keeps restarting it, as Docker reports it. */
+  const container = (status: string, network: string) => () =>
+    answer(200, Readable.from([JSON.stringify({
+      State: { Status: status, Running: status !== "exited" },
+      HostConfig: { NetworkMode: network },
+    })]));
 
   /** One refresh of a card given port 30013, with `answers` by port and path. A port with none refuses the connection. */
-  async function refresh(answers: Record<string, Record<string, () => Response>>) {
+  async function refresh(answers: Record<string, Record<string, () => Response>>, docker: () => Readable) {
     const { run } = await fresh("jellyfin/widget_now_playing.ts");
     const dir = scratch();
     mkdirSync(join(dir, "data"));
     const db = new Database(join(dir, "data/jellyfin.db"));
-    db.run("CREATE TABLE ApiKeys (Name TEXT, AccessToken TEXT, DateCreated TEXT)");
-    db.run("INSERT INTO ApiKeys VALUES ('HexOS', 'the-key', '2026-01-01')");
+    for (const statement of SCHEMA) db.run(statement);
     db.close();
     const asked: string[] = [];
     box("jellyfin", {}, (url, headers) => {
@@ -923,64 +936,96 @@ describe("jellyfin on the host's network, where it answers on 8096 and not on th
       if (!port) throw new Error(REFUSED);
       return port[url.pathname]?.() ?? new Response("", { status: 404 });
     });
+    dockerOverHttp((options) => {
+      asked.push(`docker ${options.path}`);
+      return docker();
+    });
     const result = run({ ...context("jellyfin", dir), port: 30013 });
     return { result, asked };
   }
+  const INSPECT = "docker /containers/ix-jellyfin-jellyfin-1/json";
 
-  test("the card shows what's playing, artwork included", async () => {
-    const { result, asked } = await refresh({
-      8096: {
-        "/System/Info/Public": () => Response.json(JELLYFIN),
-        "/Sessions": () => Response.json(playing),
-        "/Items/film/Images/Primary": () => new Response("art", { headers: { "content-type": "image/jpeg" } }),
-      },
-    });
+  test("the card shows what's playing, artwork included, once Docker says the app is on the host's network", async () => {
+    const art = () => new Response("art", { headers: { "content-type": "image/jpeg" } });
+    const { result, asked } = await refresh(
+      { 8096: { ...sessions, "/Items/film/Images/Primary": art } },
+      container("running", "host"),
+    );
     expect((await result).fields?.sessions).toMatchObject({
       entries: [{ title: "Heat", image: expect.stringContaining("data:image/jpeg") }],
     });
     expect(asked).toEqual([
       "30013/Sessions with the key",
-      "8096/System/Info/Public",
+      INSPECT,
       "8096/Sessions with the key",
       "8096/Items/film/Images/Primary with the key",
     ]);
   });
 
   test.each([
-    ["another product", () => Response.json({ ProductName: "Another Server", ServerName: "Den" })],
-    ["Emby, which names no product", () => Response.json({ ServerName: "Den", Version: "4.9.0.0" })],
-    ["a web page", () => new Response("<html></html>")],
-    ["an error", () => Response.json(JELLYFIN, { status: 503 })],
-  ])("%s on 8096 is never sent the key, and the card fails as before", async (_what, info) => {
-    const { result, asked } = await refresh({
-      8096: { "/System/Info/Public": info, "/Sessions": () => Response.json(playing) },
-    });
+    ["the app is stopped", container("exited", "host")],
+    ["the app can't start and Docker keeps restarting it", container("restarting", "host")],
+    ["the app isn't on the host's network", container("running", "ix-jellyfin_default")],
+    ["Docker knows no such container", () => answer(404, Readable.from([JSON.stringify({ message: "No such container" })]))],
+    ["Docker doesn't answer", SOCKET_GONE],
+  ])("another Jellyfin on 8096 gets no request when %s, and the card fails as before", async (_what, docker) => {
+    const { result, asked } = await refresh({ 8096: sessions }, docker);
     await expect(result).rejects.toThrow(REFUSED);
-    expect(asked).toEqual(["30013/Sessions with the key", "8096/System/Info/Public"]);
-  });
-
-  test("a stopped Jellyfin fails with the same error", async () => {
-    const { result } = await refresh({});
-    await expect(result).rejects.toThrow(REFUSED);
+    expect(asked).toEqual(["30013/Sessions with the key", INSPECT]);
   });
 
   test("a Jellyfin that answers on its own port is asked nothing more, whatever it answers", async () => {
-    const other = { "/System/Info/Public": () => Response.json(JELLYFIN), "/Sessions": () => Response.json(playing) };
-    const normal = await refresh({ 30013: { "/Sessions": () => Response.json([]) }, 8096: other });
+    const onHost = container("running", "host");
+    const normal = await refresh({ 30013: { "/Sessions": () => Response.json([]) }, 8096: sessions }, onHost);
     expect((await normal.result).fields?.streams).toMatchObject({ value: "0" });
     expect(normal.asked).toEqual(["30013/Sessions with the key"]);
-    const failing = await refresh({ 30013: { "/Sessions": () => new Response("", { status: 500 }) }, 8096: other });
+    const failing = await refresh({ 30013: { "/Sessions": () => new Response("", { status: 500 }) }, 8096: sessions }, onHost);
     await expect(failing.result).rejects.toThrow("Jellyfin sessions query failed (500)");
     expect(failing.asked).toEqual(["30013/Sessions with the key"]);
   });
 
   test("a key Jellyfin refuses on 8096 asks for a sign-in", async () => {
-    const { result } = await refresh({
-      8096: {
-        "/System/Info/Public": () => Response.json(JELLYFIN),
-        "/Sessions": () => new Response("", { status: 401 }),
-      },
-    });
+    const refused = { "/Sessions": () => new Response("", { status: 401 }) };
+    const { result } = await refresh({ 8096: refused }, container("running", "host"));
     expect((await result).needsSetup).toBe(true);
+  });
+
+  /** The waits a refresh asks for, in order. */
+  function waits(): number[] {
+    const asked: number[] = [];
+    const timeout = AbortSignal.timeout.bind(AbortSignal);
+    spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
+      asked.push(ms);
+      return timeout(ms);
+    });
+    return asked;
+  }
+
+  test("a first port that never answers leaves two seconds for Docker and 8096, inside the widget's 10 s", async () => {
+    setSystemTime(0);
+    const asked = waits();
+    const silent = () => {
+      setSystemTime(7000);
+      throw new Error("The operation timed out");
+    };
+    const { result } = await refresh({ 30013: { "/Sessions": silent }, 8096: sessions }, container("running", "host"));
+    expect((await result).fields?.streams).toMatchObject({ value: "1" });
+    expect(asked).toEqual([7000, 2000]);
+  });
+
+  test("after a slow copy of the database the first port waits only for what's left", async () => {
+    const { run } = await fresh("jellyfin/widget_now_playing.ts");
+    setSystemTime(0);
+    const asked = waits();
+    box("jellyfin", {}, () => Response.json(playing));
+    const database = checkpointedDatabase(SCHEMA);
+    dockerOverHttp((options) => {
+      setSystemTime(7500);
+      return String(options.path).endsWith(encodeURIComponent("jellyfin.db"))
+        ? answer(200, Readable.from([Buffer.from(tarOf("jellyfin.db", database))]))
+        : answer(404, Readable.from([]));
+    });
+    expect((await run(context("jellyfin", NOT_MOUNTED()))).fields?.streams).toMatchObject({ value: "1" });
+    expect(asked).toEqual([8000, 1500]);
   });
 });
