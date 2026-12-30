@@ -1,8 +1,8 @@
 {
     "version": 6,
     "script": {
-        "version": "1.0.3",
-        "changeLog": "Sign-in works at the app's Anywhere address"
+        "version": "1.0.4",
+        "changeLog": "Paperless-ngx can suggest titles, tags and dates with the model on your own graphics card. Run Connect to Ollama to turn it on."
     },
     "requirements": {
         "locations": [
@@ -105,6 +105,37 @@
             "rerunsOn": ["remote-address"],
             "surfaces": ["card"],
             "script": "anywhere/proxy_setting.ts",
+            "entrypoint": "paperless",
+            "timeout": 600,
+            "retries": 0
+        },
+        {
+            "id": "connect-ollama",
+            "title": "Connect to Ollama",
+            "description": "Lets Paperless-ngx suggest titles, tags and dates with the model on your graphics card. Paperless-ngx restarts once.",
+            "kind": "connect",
+            "conditions": [
+                {
+                    "role": "visibility",
+                    "type": "appInstalled",
+                    "app": "ollama"
+                },
+                {
+                    "role": "availability",
+                    "type": "appRunning",
+                    "app": "ollama"
+                },
+                {
+                    "role": "availability",
+                    "type": "appRunning",
+                    "app": "paperless-ngx"
+                }
+            ],
+            "rerun": "converge",
+            "rerunsOn": [
+                "local-ai-model"
+            ],
+            "script": "local-ai/connect_envs.ts",
             "entrypoint": "paperless",
             "timeout": 600,
             "retries": 0
