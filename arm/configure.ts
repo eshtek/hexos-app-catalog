@@ -589,6 +589,36 @@ export const applySettings = (yaml: string, settings: Record<string, string | bo
   return next;
 };
 
+/** Where ARM's image has abcde, its CD ripper, save music: inside the container, where no share shows it. */
+const CONTAINER_MUSIC = "/home/arm/music";
+/** ARM's own music folder in Downloads, and the path its dashboard shows for a CD. */
+const DOWNLOADS_MUSIC = "/home/arm/media/completed/music";
+
+/** abcde's settings with the image's default music folder changed to the one in Downloads. A folder the owner chose stays. */
+export const withMusicInDownloads = (settings: string): string =>
+  settings.replace(new RegExp(`^OUTPUTDIR="${CONTAINER_MUSIC}/"$`, "m"), `OUTPUTDIR="${DOWNLOADS_MUSIC}/"`);
+
+/** What the copy below prints once every file is out. */
+const MUSIC_COPIED = "hexos-music-copied";
+/**
+ * Copies music out of the container's own folder. A file that is in Downloads already stays as it is.
+ * Each file gets its name only when it is whole, so a copy that was cut short is made again next time.
+ */
+export const copyMusicCommand = (from = CONTAINER_MUSIC, to = DOWNLOADS_MUSIC): string[] => [
+  "sh",
+  "-c",
+  `if [ -d "$1" ]; then cd "$1" && find . -type f -exec sh -c '
+to=$1; shift
+for file; do
+  [ -e "$to/$file" ] && continue
+  part="$to/$file.$$.part"
+  mkdir -p "$(dirname "$to/$file")" && cp "$file" "$part" && mv "$part" "$to/$file" || { rm -f "$part"; exit 1; }
+done' sh "$2" {} +; fi && echo ${MUSIC_COPIED}`,
+  "sh",
+  from,
+  to,
+];
+
 export const omdbKeyFromValues = (values: Record<string, unknown> | null | undefined): string => {
   const env = ((values?.services as Record<string, { environment?: Record<string, unknown> }> | undefined)?.[RIPPER]?.environment ?? {})[OMDB_KEY_ENV];
   return typeof env === "string" ? env.trim() : "";
@@ -665,6 +695,12 @@ export async function configure(ctx: HookContext) {
   writeForArm(`${folder}/after_rip.py`, AFTER_RIP_PY, 0o640);
   writeForArm(`${folder}/after-rip.sh`, AFTER_RIP_SH, 0o750);
 
+  // Before any setting that needs a restart is written: the restart deletes the music with the container
+  await saveMusicToDownloads(ctx).catch((error: Error) => {
+    ctx.log(error.message);
+    ctx.fail("HexOS couldn't copy your ripped CDs to Downloads, so it didn't restart the app. Check that Downloads has free space, then run this again.");
+  });
+
   const current = readFileSync(path, "utf-8");
   const next = applySettings(current, wantedSettings(omdbKey));
   let restart = next !== current;
@@ -707,6 +743,26 @@ export async function configure(ctx: HookContext) {
     if (!made?.ok) ctx.fail("Automatic Ripping Machine didn't take the step that hands rips to Radarr and Sonarr. Run this again.");
   }
   await ctx.emitCheckpoint("handoff");
+}
+
+/** Points CD rips at Downloads, then copies out what is in the container. Throws when a file couldn't be copied. */
+async function saveMusicToDownloads(ctx: HookContext) {
+  // An owner who mapped a folder of their own there already has the music
+  if (ctx.mounts.some((mount) => mount.containerPath === CONTAINER_MUSIC)) return;
+  const config = mountAt(ctx.mounts, CONFIG_PATH, /\/ripping-machine(-\d+)?\/config$/);
+  const path = config && `${config.localPath}/abcde.conf`;
+  if (path && existsSync(path)) writeForArm(path, withMusicInDownloads(readFileSync(path, "utf-8")), 0o644);
+  const said = await runInRipper(ctx, copyMusicCommand(), MUSIC_COPY_MS);
+  if (said !== undefined && !said.includes(MUSIC_COPIED)) throw new Error(`Copying the music stopped: ${said.trim().slice(-300)}`);
+}
+const MUSIC_COPY_MS = 5 * 60 * 1000;
+
+/**
+ * Runs before HexOS stops, restarts or updates the app, which deletes the container and any music in it.
+ * HexOS reads this hook from the catalog, so an app installed before it has it too.
+ */
+export async function keepMusic(ctx: HookContext) {
+  await saveMusicToDownloads(ctx);
 }
 
 const NOT_STARTED =
@@ -771,28 +827,30 @@ const DEBUG_LOG = "/home/arm/MakeMKV_log.txt";
  * hang, and the drive's line is in the log before it does.
  */
 async function makemkvDebugLog(ctx: HookContext): Promise<string> {
+  await runInRipper(ctx, ["sh", "-c", `rm -f ${DEBUG_LOG}; cd /home/arm && (timeout 60 bash /opt/arm/scripts/update_key.sh; timeout -s KILL 25 makemkvcon -r --debug --cache=1 info disc:9999) >/dev/null 2>&1; true`]);
+  return (await runInRipper(ctx, ["sh", "-c", `cat ${DEBUG_LOG} 2>/dev/null; rm -f ${DEBUG_LOG}`])) ?? "";
+}
+
+/** Runs a command in the ripper as ARM's user and gives what it printed, or undefined when no ripper is running. */
+async function runInRipper(ctx: HookContext, command: string[], timeoutMs = 120000): Promise<string | undefined> {
   const containers = (await ctx.appContainers?.()) ?? [];
   const id = containers.find((container) => container.service === RIPPER && container.state === "running")?.id;
-  if (!id) return "";
-  const run = async (command: string[]): Promise<string> => {
-    const made = await fetch(`http://docker/containers/${id}/exec`, {
-      unix: DOCKER_SOCKET,
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ AttachStdout: true, AttachStderr: true, Tty: true, User: "arm", Cmd: command }),
-      signal: AbortSignal.timeout(15000),
-    } as RequestInit);
-    if (!made.ok) throw new Error(`Docker answered ${made.status}`);
-    const exec = (await made.json()) as { Id: string };
-    const started = await fetch(`http://docker/exec/${exec.Id}/start`, {
-      unix: DOCKER_SOCKET,
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ Detach: false, Tty: true }),
-      signal: AbortSignal.timeout(120000),
-    } as RequestInit);
-    return started.text();
-  };
-  await run(["sh", "-c", `rm -f ${DEBUG_LOG}; cd /home/arm && (timeout 60 bash /opt/arm/scripts/update_key.sh; timeout -s KILL 25 makemkvcon -r --debug --cache=1 info disc:9999) >/dev/null 2>&1; true`]);
-  return run(["sh", "-c", `cat ${DEBUG_LOG} 2>/dev/null; rm -f ${DEBUG_LOG}`]);
+  if (!id) return undefined;
+  const made = await fetch(`http://docker/containers/${id}/exec`, {
+    unix: DOCKER_SOCKET,
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ AttachStdout: true, AttachStderr: true, Tty: true, User: "arm", Cmd: command }),
+    signal: AbortSignal.timeout(15000),
+  } as RequestInit);
+  if (!made.ok) throw new Error(`Docker answered ${made.status}`);
+  const exec = (await made.json()) as { Id: string };
+  const started = await fetch(`http://docker/exec/${exec.Id}/start`, {
+    unix: DOCKER_SOCKET,
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ Detach: false, Tty: true }),
+    signal: AbortSignal.timeout(timeoutMs),
+  } as RequestInit);
+  return started.text();
 }

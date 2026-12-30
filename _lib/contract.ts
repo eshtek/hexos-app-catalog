@@ -96,6 +96,7 @@ export const HOOK_EVENT_SPECS = [
   "onAfterInstall",
   "onBeforeUpgrade",
   "onAfterUpgrade",
+  "onBeforeStop",
 ] as const;
 
 /** HookRerun — re-run semantics for user-triggerable hooks. */

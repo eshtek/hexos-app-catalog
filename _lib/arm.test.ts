@@ -8,12 +8,15 @@ import {
   AFTER_RIP_PY,
   applySettings,
   configure,
+  copyMusicCommand,
   drivesWithoutSdf,
+  keepMusic,
   OMDB_KEY_ENV,
   omdbKeyFromValues,
   RIPPER_START_WAIT_MS,
   untilRipperAnswers,
   wantedSettings,
+  withMusicInDownloads,
   withSdfStop,
 } from "../arm/configure";
 import { downloadsAs, libraryAs, seenAt, unshadowedDownloads, radarr } from "../arm/connect_manager";
@@ -45,6 +48,151 @@ describe("Automatic Ripping Machine's settings", () => {
     expect(script.app_values.services.ripper.environment[OMDB_KEY_ENV]).toBe("$QUESTION(omdb_api_key)");
     expect(omdbKeyFromValues({ services: { ripper: { environment: { [OMDB_KEY_ENV]: " abc12345 " } } } })).toBe("abc12345");
     expect(omdbKeyFromValues({})).toBe("");
+  });
+});
+
+// Lines 388 to 397 of the settings ARM's image (19.1.0) gives abcde, its CD ripper
+const ABCDE_CONF = [
+  "",
+  "# If you'd like to make a default location that overrides the current",
+  "# directory for putting mp3's, uncomment this.",
+  '# OUTPUTDIR="$home/music/"',
+  'OUTPUTDIR="/home/arm/music/"',
+  "",
+  "# Or if you'd just like to put the temporary .wav files somewhere else",
+  "# you can specify that here",
+  "#WAVOUTPUTDIR=`pwd`",
+  "",
+].join("\n");
+const IN_DOWNLOADS = ABCDE_CONF.replace('OUTPUTDIR="/home/arm/music/"', 'OUTPUTDIR="/home/arm/media/completed/music/"');
+
+describe("ripped CDs", () => {
+  test("go to the music folder in Downloads, with every other line as it was, and a second run changes nothing", () => {
+    expect(withMusicInDownloads(ABCDE_CONF)).toBe(IN_DOWNLOADS);
+    expect(withMusicInDownloads(IN_DOWNLOADS)).toBe(IN_DOWNLOADS);
+    // The folder that line names is inside the one HexOS maps to Downloads
+    expect(script.app_values.services.ripper.volumes).toContain("$LOCATION(Downloads)/arm:/home/arm/media");
+  });
+
+  test.each(['OUTPUTDIR="/home/arm/media/cds/"', 'OUTPUTDIR="/home/arm/music/lossless/"', '#OUTPUTDIR="/home/arm/music/"'])("stay where the owner chose: %s", (line) => {
+    const chosen = ABCDE_CONF.replace('OUTPUTDIR="/home/arm/music/"', line);
+    expect(withMusicInDownloads(chosen)).toBe(chosen);
+  });
+
+  describe("already in the container", () => {
+    let dir: string;
+    const at = (...parts: string[]) => join(dir, ...parts);
+    const album = ["Some Artist", "Bob's \"Best\" $1"];
+    const copy = () => Bun.spawnSync(copyMusicCommand(at("music"), at("completed", "music"))).stdout.toString();
+    beforeEach(() => {
+      dir = mkdtempSync(join(tmpdir(), "arm-music-"));
+      mkdirSync(at("completed"));
+    });
+    afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+    test("are copied with their folders, and stay where they were", () => {
+      mkdirSync(at("music", ...album), { recursive: true });
+      writeFileSync(at("music", ...album, "01 - One.flac"), "one");
+      writeFileSync(at("music", ...album, "02 - Two.flac"), "two");
+      expect(copy()).toContain("hexos-music-copied");
+      expect(readdirSync(at("completed", "music", ...album)).sort()).toEqual(["01 - One.flac", "02 - Two.flac"]);
+      expect(readFileSync(at("completed", "music", ...album, "02 - Two.flac"), "utf-8")).toBe("two");
+      expect(readFileSync(at("music", ...album, "01 - One.flac"), "utf-8")).toBe("one");
+    });
+
+    test("never replace a file that is in Downloads", () => {
+      mkdirSync(at("music"));
+      mkdirSync(at("completed", "music"));
+      writeFileSync(at("music", "01.flac"), "from the container");
+      writeFileSync(at("completed", "music", "01.flac"), "the owner's");
+      expect(copy()).toContain("hexos-music-copied");
+      expect(readFileSync(at("completed", "music", "01.flac"), "utf-8")).toBe("the owner's");
+    });
+
+    test("say so when they can't be copied", () => {
+      mkdirSync(at("music"));
+      writeFileSync(at("music", "01.flac"), "one");
+      // A file where the folder should be, which no user can write into
+      writeFileSync(at("completed", "music"), "");
+      expect(copy()).not.toContain("hexos-music-copied");
+    });
+
+    test("cut short are copied again next time", () => {
+      mkdirSync(at("music"));
+      writeFileSync(at("music", "01.flac"), "the whole track");
+      writeFileSync(at("cp"), '#!/bin/sh\nprintf half > "$2"\nexit 1\n', { mode: 0o700 });
+      const cut = Bun.spawnSync(copyMusicCommand(at("music"), at("completed", "music")), { env: { ...process.env, PATH: `${dir}:${process.env.PATH}` } });
+      expect(cut.stdout.toString()).not.toContain("hexos-music-copied");
+      expect(copy()).toContain("hexos-music-copied");
+      expect(readFileSync(at("completed", "music", "01.flac"), "utf-8")).toBe("the whole track");
+    });
+
+    test("may be none, or the folder may be missing", () => {
+      expect(copy()).toContain("hexos-music-copied");
+      mkdirSync(at("music"));
+      expect(copy()).toContain("hexos-music-copied");
+      expect(existsSync(at("completed", "music"))).toBe(false);
+    });
+  });
+
+  describe("before HexOS stops the app", () => {
+    /** Runs the hook against a ripper in `state`, whose copy prints `said`. */
+    const run = async (options: { state?: string; said?: string; ownMount?: boolean; noSettings?: boolean } = {}) => {
+      const dir = mkdtempSync(join(tmpdir(), "arm-keep-music-"));
+      const conf = join(dir, "abcde.conf");
+      if (!options.noSettings) writeFileSync(conf, ABCDE_CONF);
+      const chown = spyOn(fs, "chownSync").mockImplementation(() => undefined);
+      const commands: string[][] = [];
+      const docker = spyOn(globalThis, "fetch").mockImplementation((async (input: string | URL, init?: RequestInit) => {
+        if (!String(input).endsWith("/exec")) return new Response(options.said ?? "hexos-music-copied\r\n");
+        commands.push(JSON.parse(String(init?.body)).Cmd);
+        return Response.json({ Id: "exec-1" });
+      }) as unknown as typeof fetch);
+      const ctx = {
+        mounts: [
+          { hostPath: "/mnt/pool/ripping-machine/config", containerPath: "/etc/arm/config", localPath: dir },
+          ...(options.ownMount ? [{ hostPath: "/mnt/pool/CDs", containerPath: "/home/arm/music", localPath: "/unused" }] : []),
+        ],
+        appContainers: async () => [{ id: "ripper-1", service: "ripper", state: options.state ?? "running", addresses: [] }],
+      };
+      try {
+        const error = await keepMusic(ctx as unknown as Parameters<typeof keepMusic>[0]).then(
+          () => undefined,
+          (failure: Error) => failure.message,
+        );
+        return { error, commands, conf: existsSync(conf) ? readFileSync(conf, "utf-8") : undefined };
+      } finally {
+        docker.mockRestore();
+        chown.mockRestore();
+        rmSync(dir, { recursive: true, force: true });
+      }
+    };
+
+    test("the script runs it at every stop, inside the minute HexOS gives", () => {
+      const hook = script.hooks.find((candidate: { id: string }) => candidate.id === "keep-music");
+      expect(hook).toMatchObject({ events: ["onBeforeStop"], script: "arm/configure.ts", entrypoint: "keepMusic" });
+      expect(hook.timeout).toBeLessThan(60);
+    });
+
+    test("they are copied out, and an app installed before this saves the next ones in Downloads", async () => {
+      expect(await run()).toEqual({ error: undefined, commands: [copyMusicCommand()], conf: IN_DOWNLOADS });
+    });
+
+    test("a copy that failed is reported", async () => {
+      expect((await run({ said: "cp: error writing: No space left on device" })).error).toContain("No space left");
+    });
+
+    test("a ripper with no settings file yet still has its music copied", async () => {
+      expect(await run({ noSettings: true })).toEqual({ error: undefined, commands: [copyMusicCommand()], conf: undefined });
+    });
+
+    test("a ripper that isn't running has nothing to copy", async () => {
+      expect(await run({ state: "exited" })).toMatchObject({ error: undefined, commands: [] });
+    });
+
+    test("a folder the owner mapped there themselves is left alone", async () => {
+      expect(await run({ ownMount: true })).toEqual({ error: undefined, commands: [], conf: ABCDE_CONF });
+    });
   });
 });
 
@@ -180,18 +328,21 @@ describe("a slow first start on hard drives", () => {
    * Runs the setup step against a ripper that answers 15 minutes after each new container is made.
    * `setupComplete` answers the ripper's own setup-complete request; the dashboard refuses every connection.
    */
-  const runConfigure = async (setupComplete: () => Response) => {
+  const runConfigure = async (setupComplete: () => Response, copySaid = "hexos-music-copied") => {
     const dir = mkdtempSync(join(tmpdir(), "arm-configure-"));
     mkdirSync(join(dir, "config"));
     mkdirSync(join(dir, "makemkv"));
     writeFileSync(join(dir, "config", "arm.yaml"), 'SKIP_TRANSCODE: false\nRIPMETHOD: "backup"\nOMDB_API_KEY: ""\n');
+    writeFileSync(join(dir, "config", "abcde.conf"), ABCDE_CONF);
     const chown = spyOn(fs, "chownSync").mockImplementation(() => undefined);
     setSystemTime(new Date("2026-12-10T12:00:00Z"));
     let readyAt = Date.now() + 15 * MINUTE;
     let restarts = 0;
     const reached: string[] = [];
     const setupRequests: string[] = [];
-    const respond = spyOn(globalThis, "fetch").mockImplementation((async (input: string | URL) => {
+    const order: string[] = [];
+    let copying = false;
+    const respond = spyOn(globalThis, "fetch").mockImplementation((async (input: string | URL, init?: RequestInit) => {
       const url = String(input);
       if (url.startsWith("http://dashboard:8888")) throw new Error("connection refused");
       if (url.endsWith("/api/v1/system/info")) {
@@ -202,7 +353,12 @@ describe("a slow first start on hard drives", () => {
         setupRequests.push(url);
         return setupComplete();
       }
-      if (url.endsWith("/exec")) return Response.json({ Id: "exec-1" });
+      if (url.endsWith("/exec")) {
+        copying = Bun.deepEquals(JSON.parse(String(init?.body)).Cmd, copyMusicCommand());
+        if (copying) order.push("music copied");
+        return Response.json({ Id: "exec-1" });
+      }
+      if (url.endsWith("/start") && copying) return new Response(copySaid);
       if (url.endsWith("/notifications/channels")) return Response.json([]);
       return new Response("");
     }) as unknown as typeof fetch);
@@ -217,11 +373,13 @@ describe("a slow first start on hard drives", () => {
       fail: (message: string): never => {
         throw new Error(message);
       },
+      log: () => undefined,
       getAppValues: async () => ({}),
       sleep: async (ms: number) => setSystemTime(new Date(Date.now() + ms)),
       appContainers: async () => [{ id: "ripper-1", service: "ripper", state: "running", addresses: ["10.0.0.9"] }],
       restartApp: async () => {
         restarts++;
+        order.push("restarted");
         readyAt = Date.now() + 15 * MINUTE;
       },
     };
@@ -230,7 +388,8 @@ describe("a slow first start on hard drives", () => {
         () => undefined,
         (failure: Error) => failure.message,
       );
-      return { error, restarts, reached, setupRequests };
+      const saved = (name: string) => readFileSync(join(dir, "config", name), "utf-8");
+      return { error, restarts, reached, setupRequests, order, armYaml: saved("arm.yaml"), abcdeConf: saved("abcde.conf") };
     } finally {
       respond.mockRestore();
       chown.mockRestore();
@@ -244,6 +403,19 @@ describe("a slow first start on hard drives", () => {
     expect(run.error).toBeUndefined();
     expect(run.restarts).toBe(1);
     expect(run.reached).toEqual(["start", "settings", "drives", "handoff"]);
+  });
+
+  test("CDs already ripped are copied out before the setup step's restart, and the next ones go to Downloads", async () => {
+    const run = await runConfigure(() => Response.json({ success: true }));
+    expect(run.order).toEqual(["music copied", "restarted"]);
+    expect(run.abcdeConf).toBe(IN_DOWNLOADS);
+  });
+
+  test("music that can't be copied stops the setup step before the restart, and before the settings that ask for one", async () => {
+    const run = await runConfigure(() => Response.json({ success: true }), "cp: error writing: No space left on device");
+    expect(run.error).toContain("couldn't copy your ripped CDs");
+    expect(run.restarts).toBe(0);
+    expect(run.armYaml).toContain("SKIP_TRANSCODE: false");
   });
 
   // The dashboard starts only after the ripper answers, so it may still refuse connections here
@@ -271,8 +443,8 @@ describe("a slow first start on hard drives", () => {
 
   test("the setup step's timeout covers the install's wait and the restart's", () => {
     const hook = script.hooks.find((candidate: { id: string }) => candidate.id === "configure-arm");
-    // Two waits for a new ripper, MakeMKV's drive scan (up to about 5 minutes), and the requests between
-    expect(hook.timeout * 1000).toBeGreaterThanOrEqual(2 * RIPPER_START_WAIT_MS + 5 * MINUTE);
+    // Two waits for a new ripper, MakeMKV's drive scan and the copy of ripped CDs (up to about 5 minutes each)
+    expect(hook.timeout * 1000).toBeGreaterThanOrEqual(2 * RIPPER_START_WAIT_MS + 10 * MINUTE);
   });
 
   test("the dashboard starts only once the ripper answers", async () => {
