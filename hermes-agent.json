@@ -17,7 +17,7 @@
       "READ_WRITE_LOCATIONS"
     ],
     "ports": [
-      30433,
+      30629,
       30432
     ],
     "contained": {
@@ -28,7 +28,7 @@
   "installation_questions": [
     {
       "question": "Dashboard password",
-      "description": "You sign in to Hermes's dashboard with the username admin and this password.",
+      "description": "You sign in to Hermes with the username admin and this password.",
       "type": "password",
       "key": "dashboard_password",
       "required": true,
@@ -55,9 +55,12 @@
       "gateway_key": "$RANDOM_STRING(32)"
     },
     "network": {
-      "dashboard_port": {
+      "webapp_port": {
         "bind_mode": "published",
-        "port_number": "$PORT(30433)"
+        "port_number": "$PORT(30629)"
+      },
+      "dashboard_port": {
+        "bind_mode": ""
       },
       "gateway_port": {
         "bind_mode": "published",
@@ -113,6 +116,18 @@
       "script": "hermes-agent/connect_ollama.ts",
       "entrypoint": "run",
       "timeout": 300,
+      "retries": 0
+    },
+    {
+      "id": "open-webapp",
+      "title": "Open Hermes's Webapp",
+      "description": "Moving Hermes to its new page",
+      "kind": "maintain",
+      "events": ["onAfterUpgrade"],
+      "optional": true,
+      "script": "hermes-agent/open_webapp.ts",
+      "entrypoint": "afterUpdate",
+      "timeout": 900,
       "retries": 0
     }
   ]

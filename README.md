@@ -197,6 +197,10 @@ On a server with a card the app can use, the hook has no row of its own. The Gra
 }
 ```
 
+## Database settings
+
+On 2026-12-29 TrueNAS moved the database settings of its apps out of the app's own section, for example `immich.db_password` to `postgres.password` and `storage.postgres_data` to `postgres.data`. Redis, MariaDB and Meilisearch have sections of their own too. The scripts of the affected apps carry both names, because a server that hasn't refreshed its TrueNAS catalog still needs the old ones, and TrueNAS ignores a name its version doesn't know. Give both names the same password with `$SECRET(name, length)`. A reinstall that keeps its data then finds the password saved under either name.
+
 ## Ports
 
 A script states its ports twice. `requirements.ports` is the list HexOS reads, and its first entry is where HexOS reaches the app. The pins in `app_values` are what TrueNAS applies, so a port the script doesn't pin is published at the chart's default. `network` goes in `app_values`, under the chart's own keys; anywhere else it is never applied. A custom app runs on TrueNAS's `ix-app` chart, whose pins sit directly in `app_values`: `ports`, or `host_network` and `portals`.

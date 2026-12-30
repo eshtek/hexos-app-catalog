@@ -38,8 +38,8 @@
   "app_values": {
     "eurooffice": {
       "postgres_image_selector": "postgres_18_image",
-      "db_password": "$RANDOM_STRING(16)",
-      "redis_password": "$RANDOM_STRING(16)",
+      "db_password": "$SECRET(db, 16)",
+      "redis_password": "$SECRET(redis, 16)",
       "jwt_secret": "$RANDOM_STRING(40)",
       "additional_envs": [
         {
@@ -51,6 +51,14 @@
           "value": "true"
         }
       ]
+    },
+    "postgres": {
+      "image_selector": "postgres_18_image",
+      "password": "$SECRET(db, 16)",
+      "data": "$HOST_PATH($LOCATION(ApplicationsPerformance)/eurooffice/postgres_data)"
+    },
+    "redis": {
+      "password": "$SECRET(redis, 16)"
     },
     "storage": {
       "postgres_data": "$HOST_PATH($LOCATION(ApplicationsPerformance)/eurooffice/postgres_data)"
