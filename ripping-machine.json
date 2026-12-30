@@ -129,7 +129,7 @@
       "events": ["onBeforeStop"],
       "script": "arm/configure.ts",
       "entrypoint": "keepMusic",
-      "timeout": 55
+      "timeout": 40
     }
   ],
   "clean_stop_exit_codes": { "ripper": [2] }

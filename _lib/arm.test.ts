@@ -11,6 +11,7 @@ import {
   copyMusicCommand,
   drivesWithoutSdf,
   keepMusic,
+  MUSIC_COPY_BEFORE_STOP_MS,
   OMDB_KEY_ENV,
   omdbKeyFromValues,
   RIPPER_START_WAIT_MS,
@@ -83,7 +84,14 @@ describe("ripped CDs", () => {
     let dir: string;
     const at = (...parts: string[]) => join(dir, ...parts);
     const album = ["Some Artist", "Bob's \"Best\" $1"];
-    const copy = () => Bun.spawnSync(copyMusicCommand(at("music"), at("completed", "music"))).stdout.toString();
+    /** Runs the copy with `tools` (scripts by name) in place of the real commands. */
+    const copy = (tools: Record<string, string> = {}) => {
+      mkdirSync(at("bin"), { recursive: true });
+      for (const [name, body] of Object.entries(tools)) writeFileSync(at("bin", name), `#!/bin/sh\n${body}\n`, { mode: 0o700 });
+      const ran = Bun.spawnSync(copyMusicCommand(at("music"), at("completed", "music")), { env: { ...process.env, PATH: `${at("bin")}:${process.env.PATH}` } });
+      rmSync(at("bin"), { recursive: true });
+      return ran.stdout.toString();
+    };
     beforeEach(() => {
       dir = mkdtempSync(join(tmpdir(), "arm-music-"));
       mkdirSync(at("completed"));
@@ -100,13 +108,56 @@ describe("ripped CDs", () => {
       expect(readFileSync(at("music", ...album, "01 - One.flac"), "utf-8")).toBe("one");
     });
 
-    test("never replace a file that is in Downloads", () => {
+    test("never replace a different file in Downloads: that one is named, and the rest are copied", () => {
       mkdirSync(at("music"));
       mkdirSync(at("completed", "music"));
       writeFileSync(at("music", "01.flac"), "from the container");
+      writeFileSync(at("music", "02.flac"), "two");
       writeFileSync(at("completed", "music", "01.flac"), "the owner's");
-      expect(copy()).toContain("hexos-music-copied");
+      const said = copy();
+      expect(said).toContain("hexos-music-differs ./01.flac\n");
+      expect(said).not.toContain("hexos-music-copied");
       expect(readFileSync(at("completed", "music", "01.flac"), "utf-8")).toBe("the owner's");
+      expect(readFileSync(at("completed", "music", "02.flac"), "utf-8")).toBe("two");
+    });
+
+    test("count as saved when Downloads has the same file already", () => {
+      mkdirSync(at("music"));
+      writeFileSync(at("music", "01.flac"), "one");
+      expect(copy()).toContain("hexos-music-copied");
+      expect(copy()).toBe("hexos-music-copied\n");
+    });
+
+    test("wait for the rip that is still writing them, while CDs ripped before it are copied", async () => {
+      mkdirSync(at("music"));
+      writeFileSync(at("music", "before.flac"), "an earlier CD");
+      await Bun.sleep(3200);
+      writeFileSync(at("music", "01.flac"), "half a tr");
+      // abcde, the CD ripper, started within the last 3 seconds
+      const said = copy({ ps: "echo 2" });
+      expect(said).toContain("hexos-music-ripping");
+      expect(said).not.toContain("hexos-music-copied");
+      expect(readdirSync(at("completed", "music"))).toEqual(["before.flac"]);
+      writeFileSync(at("music", "01.flac"), "half a track, and the rest");
+      expect(copy()).toBe("hexos-music-copied\n");
+      expect(readFileSync(at("completed", "music", "01.flac"), "utf-8")).toBe("half a track, and the rest");
+    }, 20000);
+
+    test("wait for a rip that finishes writing one while it is copied", () => {
+      mkdirSync(at("music"));
+      writeFileSync(at("music", "01.flac"), "half");
+      writeFileSync(at("ripping"), "");
+      const said = copy({ cp: `/bin/cp "$1" "$2"; printf " and the rest" >> "$1"; rm ${at("ripping")}`, ps: `[ ! -e ${at("ripping")} ] || echo 60` });
+      expect(said).toBe("hexos-music-ripping\n");
+      expect(existsSync(at("completed", "music", "01.flac"))).toBe(false);
+    });
+
+    test("wait for a rip that starts writing one while it is copied", () => {
+      mkdirSync(at("music"));
+      writeFileSync(at("music", "01.flac"), "one");
+      const said = copy({ cp: `/bin/cp "$1" "$2"; touch ${at("ripping")}`, ps: `[ ! -e ${at("ripping")} ] || echo 60` });
+      expect(said).toBe("hexos-music-ripping\n");
+      expect(readdirSync(at("completed", "music"))).toEqual([]);
     });
 
     test("say so when they can't be copied", () => {
@@ -120,9 +171,7 @@ describe("ripped CDs", () => {
     test("cut short are copied again next time", () => {
       mkdirSync(at("music"));
       writeFileSync(at("music", "01.flac"), "the whole track");
-      writeFileSync(at("cp"), '#!/bin/sh\nprintf half > "$2"\nexit 1\n', { mode: 0o700 });
-      const cut = Bun.spawnSync(copyMusicCommand(at("music"), at("completed", "music")), { env: { ...process.env, PATH: `${dir}:${process.env.PATH}` } });
-      expect(cut.stdout.toString()).not.toContain("hexos-music-copied");
+      expect(copy({ cp: 'printf half > "$2"; exit 1' })).not.toContain("hexos-music-copied");
       expect(copy()).toContain("hexos-music-copied");
       expect(readFileSync(at("completed", "music", "01.flac"), "utf-8")).toBe("the whole track");
     });
@@ -154,6 +203,7 @@ describe("ripped CDs", () => {
           ...(options.ownMount ? [{ hostPath: "/mnt/pool/CDs", containerPath: "/home/arm/music", localPath: "/unused" }] : []),
         ],
         appContainers: async () => [{ id: "ripper-1", service: "ripper", state: options.state ?? "running", addresses: [] }],
+        log: () => undefined,
       };
       try {
         const error = await keepMusic(ctx as unknown as Parameters<typeof keepMusic>[0]).then(
@@ -168,10 +218,12 @@ describe("ripped CDs", () => {
       }
     };
 
-    test("the script runs it at every stop, inside the minute HexOS gives", () => {
+    test("the script runs it at every stop, and the copy ends inside the minute HexOS gives", () => {
       const hook = script.hooks.find((candidate: { id: string }) => candidate.id === "keep-music");
       expect(hook).toMatchObject({ events: ["onBeforeStop"], script: "arm/configure.ts", entrypoint: "keepMusic" });
-      expect(hook.timeout).toBeLessThan(60);
+      // HexOS can spend 20 of the 60 seconds on finding the app and the hook
+      expect(hook.timeout).toBeLessThanOrEqual(60 - 20);
+      expect(MUSIC_COPY_BEFORE_STOP_MS).toBeLessThan(hook.timeout * 1000);
     });
 
     test("they are copied out, and an app installed before this saves the next ones in Downloads", async () => {
@@ -179,15 +231,23 @@ describe("ripped CDs", () => {
     });
 
     test("a copy that failed is reported", async () => {
-      expect((await run({ said: "cp: error writing: No space left on device" })).error).toContain("No space left");
+      expect((await run({ said: "cp: error writing: No space left on device" })).error).toContain("The copy didn't finish");
+    });
+
+    test("a different file in Downloads is named, and so is a rip that is still running", async () => {
+      const { error } = await run({ said: "hexos-music-differs ./Some Artist/Best/01 - One.flac\r\nhexos-music-ripping\r\n" });
+      expect(error).toContain("rename that one: Some Artist/Best/01 - One.flac.");
+      expect(error).toContain("A CD is still being ripped");
     });
 
     test("a ripper with no settings file yet still has its music copied", async () => {
       expect(await run({ noSettings: true })).toEqual({ error: undefined, commands: [copyMusicCommand()], conf: undefined });
     });
 
-    test("a ripper that isn't running has nothing to copy", async () => {
-      expect(await run({ state: "exited" })).toMatchObject({ error: undefined, commands: [] });
+    test("a ripper that isn't running is reported, since its music may still be in the container", async () => {
+      const { error, commands } = await run({ state: "exited" });
+      expect(error).toContain("the ripper isn't running");
+      expect(commands).toEqual([]);
     });
 
     test("a folder the owner mapped there themselves is left alone", async () => {
@@ -328,7 +388,7 @@ describe("a slow first start on hard drives", () => {
    * Runs the setup step against a ripper that answers 15 minutes after each new container is made.
    * `setupComplete` answers the ripper's own setup-complete request; the dashboard refuses every connection.
    */
-  const runConfigure = async (setupComplete: () => Response, copySaid = "hexos-music-copied") => {
+  const runConfigure = async (setupComplete: () => Response, copySaid: string | null = "hexos-music-copied") => {
     const dir = mkdtempSync(join(tmpdir(), "arm-configure-"));
     mkdirSync(join(dir, "config"));
     mkdirSync(join(dir, "makemkv"));
@@ -358,7 +418,7 @@ describe("a slow first start on hard drives", () => {
         if (copying) order.push("music copied");
         return Response.json({ Id: "exec-1" });
       }
-      if (url.endsWith("/start") && copying) return new Response(copySaid);
+      if (url.endsWith("/start") && copying) return new Response(copySaid ?? "");
       if (url.endsWith("/notifications/channels")) return Response.json([]);
       return new Response("");
     }) as unknown as typeof fetch);
@@ -376,7 +436,8 @@ describe("a slow first start on hard drives", () => {
       log: () => undefined,
       getAppValues: async () => ({}),
       sleep: async (ms: number) => setSystemTime(new Date(Date.now() + ms)),
-      appContainers: async () => [{ id: "ripper-1", service: "ripper", state: "running", addresses: ["10.0.0.9"] }],
+      // No `copySaid`: the ripper answered, then stopped before the copy
+      appContainers: async () => [{ id: "ripper-1", service: "ripper", state: copySaid === null && reached.includes("start") ? "exited" : "running", addresses: ["10.0.0.9"] }],
       restartApp: async () => {
         restarts++;
         order.push("restarted");
@@ -411,9 +472,14 @@ describe("a slow first start on hard drives", () => {
     expect(run.abcdeConf).toBe(IN_DOWNLOADS);
   });
 
-  test("music that can't be copied stops the setup step before the restart, and before the settings that ask for one", async () => {
-    const run = await runConfigure(() => Response.json({ success: true }), "cp: error writing: No space left on device");
-    expect(run.error).toContain("couldn't copy your ripped CDs");
+  test.each([
+    ["the copy failed", "cp: error writing: No space left on device"],
+    ["Downloads has a different file", "hexos-music-differs ./01.flac\r\n"],
+    ["a CD is being ripped", "hexos-music-ripping\r\n"],
+    ["the ripper stopped", null],
+  ])("music that isn't saved stops the setup step before the restart, and before the settings that ask for one: %s", async (_why, said) => {
+    const run = await runConfigure(() => Response.json({ success: true }), said);
+    expect(run.error).toContain("HexOS didn't restart the app");
     expect(run.restarts).toBe(0);
     expect(run.armYaml).toContain("SKIP_TRANSCODE: false");
   });

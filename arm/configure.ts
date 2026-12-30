@@ -598,22 +598,39 @@ const DOWNLOADS_MUSIC = "/home/arm/media/completed/music";
 export const withMusicInDownloads = (settings: string): string =>
   settings.replace(new RegExp(`^OUTPUTDIR="${CONTAINER_MUSIC}/"$`, "m"), `OUTPUTDIR="${DOWNLOADS_MUSIC}/"`);
 
-/** What the copy below prints once every file is out. */
+/** What the copy below prints once Downloads has every file, with the same contents. */
 const MUSIC_COPIED = "hexos-music-copied";
+/** What it prints before the name of a file that Downloads has with other contents. */
+const MUSIC_DIFFERS = "hexos-music-differs";
+/** What it prints for a file it left out because a CD is still being ripped. */
+const MUSIC_RIPPING = "hexos-music-ripping";
 /**
  * Copies music out of the container's own folder. A file that is in Downloads already stays as it is.
  * Each file gets its name only when it is whole, so a copy that was cut short is made again next time.
+ * While abcde runs, a file changed since it started is left out: abcde still writes to a track after giving
+ * it its name (the cover). CDs ripped before that are copied.
  */
 export const copyMusicCommand = (from = CONTAINER_MUSIC, to = DOWNLOADS_MUSIC): string[] => [
   "sh",
   "-c",
   `if [ -d "$1" ]; then cd "$1" && find . -type f -exec sh -c '
-to=$1; shift
+to=$1; shift; left=0
+ripping() {
+  since=$(ps -C abcde -o etimes= | sort -n | tail -n 1)
+  [ -n "$since" ] && [ -n "$(find "$1" -newerct "$((since + 1)) seconds ago")" ]
+}
 for file; do
-  [ -e "$to/$file" ] && continue
-  part="$to/$file.$$.part"
-  mkdir -p "$(dirname "$to/$file")" && cp "$file" "$part" && mv "$part" "$to/$file" || { rm -f "$part"; exit 1; }
-done' sh "$2" {} +; fi && echo ${MUSIC_COPIED}`,
+  if ripping "$file"; then echo ${MUSIC_RIPPING}; left=1; continue; fi
+  if [ ! -e "$to/$file" ]; then
+    part="$to/$file.$$.part"
+    mkdir -p "$(dirname "$to/$file")" && cp "$file" "$part" || { rm -f "$part"; exit 1; }
+    if ripping "$file"; then rm -f "$part"; echo ${MUSIC_RIPPING}; left=1; continue; fi
+    mv -n "$part" "$to/$file" || exit 1
+    rm -f "$part"
+  fi
+  cmp -s "$file" "$to/$file" || { echo "${MUSIC_DIFFERS} $file"; left=1; }
+done
+exit $left' sh "$2" {} +; fi && echo ${MUSIC_COPIED}`,
   "sh",
   from,
   to,
@@ -696,9 +713,8 @@ export async function configure(ctx: HookContext) {
   writeForArm(`${folder}/after-rip.sh`, AFTER_RIP_SH, 0o750);
 
   // Before any setting that needs a restart is written: the restart deletes the music with the container
-  await saveMusicToDownloads(ctx).catch((error: Error) => {
-    ctx.log(error.message);
-    ctx.fail("HexOS couldn't copy your ripped CDs to Downloads, so it didn't restart the app. Check that Downloads has free space, then run this again.");
+  await saveMusicToDownloads(ctx, MUSIC_COPY_MS).catch((error: Error) => {
+    ctx.fail(`${error.message} HexOS didn't restart the app, because a restart deletes the music that is only in its container. Run this again after that is sorted out.`);
   });
 
   const current = readFileSync(path, "utf-8");
@@ -745,24 +761,39 @@ export async function configure(ctx: HookContext) {
   await ctx.emitCheckpoint("handoff");
 }
 
-/** Points CD rips at Downloads, then copies out what is in the container. Throws when a file couldn't be copied. */
-async function saveMusicToDownloads(ctx: HookContext) {
+/** Points CD rips at Downloads, then copies out what is in the container. Throws, in words for the owner, unless all of it is in Downloads. */
+async function saveMusicToDownloads(ctx: HookContext, copyMs: number) {
   // An owner who mapped a folder of their own there already has the music
   if (ctx.mounts.some((mount) => mount.containerPath === CONTAINER_MUSIC)) return;
   const config = mountAt(ctx.mounts, CONFIG_PATH, /\/ripping-machine(-\d+)?\/config$/);
   const path = config && `${config.localPath}/abcde.conf`;
   if (path && existsSync(path)) writeForArm(path, withMusicInDownloads(readFileSync(path, "utf-8")), 0o644);
-  const said = await runInRipper(ctx, copyMusicCommand(), MUSIC_COPY_MS);
-  if (said !== undefined && !said.includes(MUSIC_COPIED)) throw new Error(`Copying the music stopped: ${said.trim().slice(-300)}`);
+  const said = await runInRipper(ctx, copyMusicCommand(), copyMs).catch((error: Error) => error.message);
+  if (said === undefined) throw new Error("HexOS couldn't copy your ripped CDs to Downloads, because the ripper isn't running.");
+  if (said.includes(MUSIC_COPIED)) return;
+  const differing = [...said.matchAll(new RegExp(`^${MUSIC_DIFFERS} \\./(.*?)\\r?$`, "gm"))].map((found) => found[1]);
+  const why = [
+    ...(differing.length > 0
+      ? [`Downloads has a different file with the same name in arm/completed/music, so rename that one: ${differing.slice(0, 5).join(", ")}${differing.length > 5 ? ` and ${differing.length - 5} more` : ""}.`]
+      : []),
+    ...(said.includes(MUSIC_RIPPING) ? ["A CD is still being ripped, so wait until it is done."] : []),
+  ];
+  if (why.length === 0) {
+    ctx.log(`Copying the music stopped: ${said.trim().slice(-300)}`);
+    why.push("The copy didn't finish, so check that Downloads has free space.");
+  }
+  throw new Error(`HexOS couldn't copy all your ripped CDs to Downloads. ${why.join(" ")}`);
 }
 const MUSIC_COPY_MS = 5 * 60 * 1000;
+/** HexOS holds a stop for a minute, and finding the app and this hook can take 20 seconds of it. The hook itself has 40. */
+export const MUSIC_COPY_BEFORE_STOP_MS = 30 * 1000;
 
 /**
  * Runs before HexOS stops, restarts or updates the app, which deletes the container and any music in it.
  * HexOS reads this hook from the catalog, so an app installed before it has it too.
  */
 export async function keepMusic(ctx: HookContext) {
-  await saveMusicToDownloads(ctx);
+  await saveMusicToDownloads(ctx, MUSIC_COPY_BEFORE_STOP_MS);
 }
 
 const NOT_STARTED =
