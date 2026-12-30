@@ -157,6 +157,8 @@ describe("the hook", () => {
     startingStatus?: number;
     /** Only the encoding settings fail, every time, with this status. */
     encodingStatus?: number;
+    /** After a restart the encoding settings come as a 200 that is cut short. */
+    cutShortAfterRestart?: boolean;
     /** Jellyfin takes the restart and never finishes starting after it. */
     neverBack?: boolean;
     /** A run before this one left Jellyfin owing a restart. */
@@ -241,6 +243,7 @@ describe("the hook", () => {
       }
       if (path.endsWith("/network")) return Response.json(world.network ?? { KnownProxies: [], EnableIPv6: false });
       if (path.endsWith("/encoding") && world.encodingStatus) return new Response(null, { status: world.encodingStatus });
+      if (path.endsWith("/encoding") && world.cutShortAfterRestart && calls.includes("POST /System/Restart")) return new Response('{"Hardware');
       if (path.endsWith("/encoding")) return Response.json(world.current ?? { HardwareAccelerationType: "none", TonemappingPeak: 100 });
       return Response.json(world.server ?? { RemoteClientBitrateLimit: 0, ServerName: "Mine" });
     }) as typeof fetch;
@@ -730,6 +733,13 @@ describe("the hook", () => {
     expect(posted[SERVER_PATH]).toBeDefined();
     expect(calls).toContain("POST /System/Restart");
     expect(String(failure)).toContain("didn't finish starting");
+  });
+
+  test("settings that come cut short after a restart leave it owed", async () => {
+    const { calls, failure, owed } = await hook({ vainfo: JASPER_LAKE, cutShortAfterRestart: true });
+    expect(calls).toContain("POST /System/Restart");
+    expect(String(failure)).toContain("didn't finish starting");
+    expect(owed).toBe(true);
   });
 
   test.each([401, 403])("a key Jellyfin turns down (%d) fails at once and changes nothing", async (startingStatus) => {

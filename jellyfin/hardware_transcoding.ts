@@ -324,8 +324,10 @@ async function limitRemoteStreams(ctx: HookContext, headers: Record<string, stri
 async function waitUntilStarted(ctx: HookContext, headers: Record<string, string>): Promise<void> {
   for (let poll = 0; poll < START_POLLS; poll += 1) {
     const answer = await fetch(`${ctx.baseUrl}${ENCODING_PATH}`, { headers }).catch(() => null);
-    if (answer?.ok) return;
-    if (answer && answer.status < 500) throw new Error(`Jellyfin's settings didn't load (${answer.status})`);
+    if (answer?.ok) {
+      // A start that breaks off can cut the settings short
+      if (await answer.json().then(() => true, () => false)) return;
+    } else if (answer && answer.status < 500) throw new Error(`Jellyfin's settings didn't load (${answer.status})`);
     await ctx.sleep(START_POLL_MS);
   }
   throw new Error("Jellyfin didn't finish starting");
