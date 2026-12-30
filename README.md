@@ -121,6 +121,7 @@ Install scripts are JSON configurations that automate app deployment on HexOS â€
 | [Warracker](warracker.json) | warranty tracker |
 | [Wiki.js](wiki-js.json) | Open source Wiki software |
 | [Windrose](windrose.json) | Pirate survival game server, joined with an invite code |
+| [Wyoming Piper](wyoming-piper.json) | Gives Home Assistant a voice, on the server's processor |
 
 For schema documentation, macros reference, and contribution guidelines, see [docs.hexos.com](https://docs.hexos.com).
 
