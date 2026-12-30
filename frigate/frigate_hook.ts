@@ -31,17 +31,7 @@ export async function setPassword(ctx: HookContext) {
   if ([...password].length < MIN_PASSWORD_LENGTH) {
     ctx.fail(`The password needs at least ${MIN_PASSWORD_LENGTH} characters.`);
   }
-  if (!ctx.host) ctx.fail("The server's LAN address is not known.");
-
-  const config =
-    ctx.mounts.find((m) => m.containerPath === "/config") ??
-    ctx.mounts.find((m) => m.hostPath.endsWith("/frigate/config"));
-  if (!config) ctx.fail("Frigate's config folder is not available to this action.");
-
-  // HexOS can move the port when it is taken, so use the one it gave the app.
-  const port = ctx.port ?? ctx.fail("The app's port is not known.");
-  const base = `https://${ctx.host}:${port}`;
-  const token = await waitForFrigate(ctx, base, `${config.localPath}/${JWT_SECRET_FILE}`);
+  const { base, token } = await signedIn(ctx);
   await ctx.emitCheckpoint("ready");
 
   // An admin token can set any password without the old one (frigate/api/auth.py, update_password).
@@ -68,6 +58,141 @@ export async function setPassword(ctx: HookContext) {
   });
   if (!login.ok) ctx.fail(`Frigate did not accept the new password (status ${login.status}).`);
   await ctx.emitCheckpoint("signin", "Signed in as admin");
+}
+
+interface FrigateAi {
+  provider?: string;
+  base_url?: string;
+  model?: string;
+  roles?: string[];
+}
+
+/** The parts of Frigate's /api/config this link reads, at 0.18.4. */
+export interface FrigateConfig {
+  genai?: Record<string, FrigateAi>;
+  objects?: { genai?: { enabled?: boolean; prompt?: string } };
+  cameras?: Record<string, { objects?: { genai?: { enabled?: boolean } } }>;
+  detectors?: Record<string, { type?: string; device?: string }>;
+}
+
+type Settings = Record<string, unknown>;
+
+/** The name this link gives its provider in Frigate. */
+const PROVIDER = "hexos";
+/** How Frigate's own prompt starts (frigate/config/camera/objects.py). It asks for an analysis, which takes a card seconds an event. */
+const FRIGATE_PROMPT = "Analyze the sequence of images";
+const PROMPT = "Say in one short sentence what the {label} in these pictures is doing.";
+
+/** What to change in Frigate's settings, or why nothing: the owner uses another AI, or turned descriptions off since. */
+export function descriptions(config: FrigateConfig, url: string, model: string): { settings: Settings } | "owners" | "off" | "same" {
+  const { [PROVIDER]: ours, ...others } = config.genai ?? {};
+  if (Object.values(others).some(({ roles }) => roles?.includes("descriptions"))) return "owners";
+  if (ours && ours.provider !== "ollama") return "owners";
+  const provider = { provider: "ollama", base_url: url, model };
+  const wanted = config.objects?.genai;
+  if (ours) {
+    if (ours.base_url !== url || ours.model !== model) return { settings: { genai: { [PROVIDER]: provider } } };
+    return describing(config) ? "same" : "off";
+  }
+  const ownPrompt = wanted?.prompt && !wanted.prompt.startsWith(FRIGATE_PROMPT);
+  return {
+    settings: {
+      genai: { [PROVIDER]: { ...provider, roles: ["descriptions"] } },
+      objects: { genai: { enabled: true, ...(ownPrompt ? {} : { prompt: PROMPT }) } },
+    },
+  };
+}
+
+function describing(config: FrigateConfig): boolean {
+  return !!config.objects?.genai?.enabled || Object.values(config.cameras ?? {}).some((camera) => camera.objects?.genai?.enabled);
+}
+
+export async function connectOllama(ctx: HookContext) {
+  await ctx.registerCheckpoints([
+    { id: "locate", message: "Finding a model that reads pictures" },
+    { id: "ready", message: "Finding Frigate" },
+    { id: "configure", message: "Turning on descriptions" },
+  ]);
+  const url = (await ctx.getInstalledAppUrl("ollama"))?.replace(/\/+$/, "");
+  if (!url) ctx.fail("Ollama isn't installed, or HexOS can't find its port.");
+  // A box from before this names no model or card
+  const hardware = await ctx.readLocalAiHardware?.().catch(() => undefined);
+  const model = await pictureModel(ctx, url, hardware?.ollama?.wanted);
+  await ctx.emitCheckpoint("locate", `Using ${model}`);
+
+  const { base, token } = await signedIn(ctx);
+  const headers = { "Content-Type": "application/json", Authorization: `Bearer ${token}` };
+  const read = async (path: string) => {
+    const resp = await request(ctx, `${base}/api/${path}`, { headers, signal: AbortSignal.timeout(30000), ...TLS });
+    return resp.ok ? resp : ctx.fail(`Frigate did not show its settings (status ${resp.status}).`);
+  };
+  const [major = 0, minor = 0] = (await (await read("version")).text()).split(/[.-]/).map(Number);
+  if (major === 0 && minor < 18) ctx.fail("This needs Frigate 0.18 or later. Update Frigate, then run this again.");
+  await ctx.emitCheckpoint("ready");
+
+  const config = await (await read("config")).json() as FrigateConfig;
+  const change = descriptions(config, url, model);
+  if (change === "owners") {
+    const message = "Frigate already uses another AI for descriptions, so HexOS left it as it is.";
+    // Older HexOS versions have no skip
+    return ctx.skip ? ctx.skip(message) : ctx.fail(message);
+  }
+  if (change === "same") return ctx.skipCheckpoint("configure", "Frigate already uses this model");
+  if (change === "off") return ctx.skipCheckpoint("configure", "Descriptions are turned off in Frigate's settings. Turn them on there.");
+
+  // Frigate checks the settings and keeps the comments in its file. With a topic it uses them at once, so the cameras keep recording.
+  const save = async (config_data: Settings, update_topic: string) => {
+    const resp = await request(ctx, `${base}/api/config/set`, {
+      method: "PUT",
+      headers,
+      body: JSON.stringify({ config_data, requires_restart: 0, update_topic }),
+      signal: AbortSignal.timeout(30000),
+      ...TLS,
+    });
+    if (resp.ok) return;
+    const { message } = await resp.json().catch(() => ({})) as { message?: string };
+    ctx.fail(`Frigate did not save the settings: ${message ?? `status ${resp.status}`}.`);
+  };
+  const { genai, objects } = change.settings;
+  // The provider goes last: a run that stops halfway starts over next time
+  if (objects) await save({ objects }, "config/cameras/*/objects");
+  await save({ genai }, "config/genai");
+  if (!objects && !describing(config)) return ctx.emitCheckpoint("configure", "Frigate has the new model. Descriptions are still turned off in its settings.");
+  // Measured on an Arc B580 doing both: Frigate missed up to 4 of 5 pictures while a model wrote
+  const detectsOnIntel = Object.values(config.detectors ?? {}).some(({ type, device }) => type === "openvino" && /gpu/i.test(device ?? ""));
+  const card = hardware?.cards.find(({ pciSlot }) => pciSlot === hardware.ollama?.pciSlot);
+  const shared = detectsOnIntel && /intel|arc/i.test(card?.name ?? "");
+  await ctx.emitCheckpoint("configure", `Frigate describes new events. Read them in Explore.${shared ? " If cameras skip frames, set the detector to CPU in Frigate." : ""}`);
+}
+
+/** The model the owner picked for Ollama, if it reads pictures. Camera pictures stay on this server, so never one that runs in the cloud. */
+async function pictureModel(ctx: HookContext, url: string, wanted?: string): Promise<string> {
+  const ask = <T>(path: string, body?: object) =>
+    fetch(`${url}/api/${path}`, { ...(body ? { method: "POST", body: JSON.stringify(body) } : {}), signal: AbortSignal.timeout(15000) })
+      .then((resp) => (resp.ok ? (resp.json() as Promise<T>) : undefined))
+      .catch(() => undefined);
+  const tags = await ask<{ models?: Array<{ name: string; remote_host?: string }> }>("tags");
+  if (!tags) ctx.fail("Ollama didn't answer. Wait a minute for it to start, then run this again.");
+  const local = (tags.models ?? []).filter(({ name, remote_host }) => !remote_host && !/cloud$/i.test(name)).map(({ name }) => name);
+  for (const name of wanted ? local.filter((each) => each === wanted || each === `${wanted}:latest`) : local) {
+    if ((await ask<{ capabilities?: string[] }>("show", { model: name }))?.capabilities?.includes("vision")) return name;
+  }
+  return ctx.fail("Frigate needs a model on this server that can read pictures. Open Ollama in HexOS, choose one, such as Qwen 3.5, then run this again.");
+}
+
+/** Wait for Frigate and return its address with an admin token. */
+async function signedIn(ctx: HookContext): Promise<{ base: string; token: string }> {
+  if (!ctx.host) ctx.fail("The server's LAN address is not known.");
+
+  const config =
+    ctx.mounts.find((m) => m.containerPath === "/config") ??
+    ctx.mounts.find((m) => m.hostPath.endsWith("/frigate/config"));
+  if (!config) ctx.fail("Frigate's config folder is not available to this action.");
+
+  // HexOS can move the port when it is taken, so use the one it gave the app.
+  const port = ctx.port ?? ctx.fail("The app's port is not known.");
+  const base = `https://${ctx.host}:${port}`;
+  return { base, token: await waitForFrigate(ctx, base, `${config.localPath}/${JWT_SECRET_FILE}`) };
 }
 
 /**

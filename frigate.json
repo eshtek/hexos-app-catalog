@@ -1,8 +1,8 @@
 {
   "version": 6,
   "script": {
-    "version": "1.0.0",
-    "changeLog": "Initial curation"
+    "version": "1.1.0",
+    "changeLog": "Frigate can connect to Ollama and write a sentence about what your cameras spot."
   },
   "requirements": {
     "locations": [
@@ -97,6 +97,37 @@
           }
         }
       ]
+    },
+    {
+      "id": "connect-ollama",
+      "title": "Connect to Ollama",
+      "description": "Frigate writes a sentence about what your cameras spot, with the model on your graphics card. Camera pictures stay on this server.",
+      "kind": "connect",
+      "conditions": [
+        {
+          "role": "visibility",
+          "type": "appInstalled",
+          "app": "ollama"
+        },
+        {
+          "role": "availability",
+          "type": "appRunning",
+          "app": "ollama"
+        },
+        {
+          "role": "availability",
+          "type": "appRunning",
+          "app": "frigate"
+        }
+      ],
+      "rerun": "converge",
+      "rerunsOn": [
+        "local-ai-model"
+      ],
+      "script": "frigate/frigate_hook.ts",
+      "entrypoint": "connectOllama",
+      "timeout": 600,
+      "retries": 0
     }
   ]
 }
