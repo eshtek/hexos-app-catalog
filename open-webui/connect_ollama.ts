@@ -140,6 +140,77 @@ export function withConnection(current: OllamaConfig, url: string, ours: number)
   return { ENABLE_OLLAMA_API: true, OLLAMA_BASE_URLS: next, OLLAMA_API_CONFIGS: keyed };
 }
 
+/**
+ * The model HexOS set Ollama to, else the first on this box that writes answers. None while that one
+ * still downloads, and none from an Ollama too old to say what a model can do. Throws when HexOS
+ * can't say which model it set or Ollama answers with an error, because the choice made here lasts.
+ */
+async function ollamaModel(ctx: HookContext, url: string): Promise<string | undefined> {
+  // A box from before this sets no model, so the first one is right there
+  const hardware = await ctx.readLocalAiHardware?.();
+  if (hardware && !hardware.ollama) throw new Error("HexOS couldn't read Ollama's settings");
+  const wanted = hardware?.ollama?.wanted;
+  const response = await fetch(`${trimmed(url)}/api/tags`, { signal: AbortSignal.timeout(15_000) });
+  if (!response.ok) throw new Error(`Ollama answered ${response.status} for its models`);
+  const { models = [] } = (await response.json()) as { models?: Array<{ name: string; remote_host?: string }> };
+  // Ollama lists models it runs in its cloud too
+  const local = models.filter(({ name, remote_host }) => !remote_host && !/cloud$/i.test(name) && (!wanted || name === wanted || name === `${wanted}:latest`));
+  for (const { name } of local) {
+    const shown = await fetch(`${trimmed(url)}/api/show`, { method: "POST", body: JSON.stringify({ model: name }), signal: AbortSignal.timeout(15_000) });
+    if (!shown.ok) throw new Error(`Ollama answered ${shown.status} for ${name}`);
+    const { capabilities } = (await shown.json()) as { capabilities?: string[] };
+    if (capabilities?.includes("completion")) return name;
+  }
+  return undefined;
+}
+
+const SMALL_JOBS_FAILED = "Open WebUI uses this Ollama, but its small jobs, like chat titles, couldn't be set up. Run Connect to Ollama again to try once more.";
+
+/** 1000 is what Open WebUI allows its small jobs itself while it has no settings for them. */
+const QUICK = { think: false, max_tokens: 1000 };
+
+/** Open WebUI's small-jobs settings while HexOS may fill them in, else undefined: the owner chose, or it has none. */
+async function openSmallJobs(at: string, headers: Record<string, string>): Promise<Json | undefined> {
+  const read = await fetch(at, { headers, signal: AbortSignal.timeout(30_000) });
+  if (read.status === 404) return undefined;
+  if (!read.ok) throw new Error(`${read.status} ${(await read.text()).slice(0, 200)}`);
+  const current = (await read.json()) as Json;
+  if (!isRecord(current) || !("SYSTEM_MODEL_PARAMS" in current)) return undefined;
+  // Nothing says who filled these in, so a model picked here once stays too
+  const chosen = Object.entries(current).some(([name, value]) => value && (name === "SYSTEM_MODEL" || name === "SYSTEM_MODEL_EXTERNAL" || name.endsWith("_GENERATION_MODEL")));
+  const params = Object.entries(current.SYSTEM_MODEL_PARAMS ?? {});
+  const quick = params.length === Object.keys(QUICK).length && params.every(([name, value]) => (QUICK as Json)[name] === value);
+  return chosen || (params.length && !quick) ? undefined : current;
+}
+
+/**
+ * Open WebUI has the chat's model name each chat, tag it, suggest questions and write search words.
+ * A model that thinks first makes the owner wait up to a minute for those, so they run without it.
+ * The setting goes to every model, and an OpenAI one refuses it, so chats with a model from outside
+ * have Ollama's model do these jobs. An owner's own choice stays. Read at Open WebUI 0.14; an older
+ * one has no such address and is left alone.
+ */
+async function quickSmallJobs(ctx: HookContext, headers: Record<string, string>, url: string, config: OllamaConfig): Promise<"changed" | "kept"> {
+  const at = `${ctx.baseUrl}/api/v1/system_model/config`;
+  if (!(await openSmallJobs(at, headers))) return "kept";
+  const model = await ollamaModel(ctx, url);
+  if (!model) return "kept";
+  const place = (config.OLLAMA_BASE_URLS ?? []).findIndex((each) => trimmed(each) === trimmed(url));
+  const connection = config.OLLAMA_API_CONFIGS?.[String(place)];
+  const prefix = isRecord(connection) && connection.prefix_id ? `${connection.prefix_id}.` : "";
+  // Finding the model takes a while, and a save replaces every setting, so what the owner saved meanwhile is read first
+  const current = await openSmallJobs(at, headers);
+  if (!current) return "kept";
+  const saved = await fetch(`${at}/update`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ ...current, SYSTEM_MODEL_EXTERNAL: prefix + model, SYSTEM_MODEL_PARAMS: QUICK }),
+    signal: AbortSignal.timeout(30_000),
+  });
+  if (!saved.ok) throw new Error(`${saved.status} ${(await saved.text()).slice(0, 200)}`);
+  return "changed";
+}
+
 /** Makes the first account, which Open WebUI makes its administrator. */
 export async function configure(ctx: HookContext) {
   await ctx.registerCheckpoints([
@@ -196,8 +267,16 @@ export async function connect(ctx: HookContext) {
   const ours = await ourConnection(current.OLLAMA_BASE_URLS ?? [], url, ctx.host ?? hostOf(url));
   const next = withConnection(current, url, ours);
   const before = { ENABLE_OLLAMA_API: current.ENABLE_OLLAMA_API, OLLAMA_BASE_URLS: current.OLLAMA_BASE_URLS ?? [], OLLAMA_API_CONFIGS: current.OLLAMA_API_CONFIGS ?? {} };
+  // Chats work without it, so it never fails the link
+  const smallJobs = () =>
+    quickSmallJobs(ctx, headers, url, next).catch((error: unknown) => {
+      ctx.log(`Open WebUI's small jobs keep their settings: ${reasonOf(error)}`);
+      return "failed" as const;
+    });
   if (JSON.stringify(next) === JSON.stringify(before)) {
-    await ctx.skipCheckpoint("configure", "Open WebUI already uses this Ollama");
+    const jobs = await smallJobs();
+    if (jobs === "kept") await ctx.skipCheckpoint("configure", "Open WebUI already uses this Ollama");
+    else await ctx.emitCheckpoint("configure", jobs === "failed" ? SMALL_JOBS_FAILED : undefined);
     return;
   }
 
@@ -209,5 +288,5 @@ export async function connect(ctx: HookContext) {
   }).catch((error: unknown) => new Error(reasonOf(error)));
   if (response instanceof Error) ctx.fail("Open WebUI stopped answering. Run this again.", [{ label: "Reason", value: response.message }]);
   if (!response.ok) ctx.fail("Open WebUI didn't take Ollama's address", [{ label: "Reason", value: (await response.text()).slice(0, 200) }]);
-  await ctx.emitCheckpoint("configure");
+  await ctx.emitCheckpoint("configure", (await smallJobs()) === "failed" ? SMALL_JOBS_FAILED : undefined);
 }
