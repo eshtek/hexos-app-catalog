@@ -155,6 +155,8 @@ describe("the hook", () => {
     starting?: number;
     /** What Jellyfin answers for its settings while `starting` lasts. Default 503. */
     startingStatus?: number;
+    /** Only the encoding settings fail, every time, with this status. */
+    encodingStatus?: number;
     /** Jellyfin takes the restart and never finishes starting after it. */
     neverBack?: boolean;
     /** A run before this one left Jellyfin owing a restart. */
@@ -238,6 +240,7 @@ describe("the hook", () => {
         return new Response(null, { status: 204 });
       }
       if (path.endsWith("/network")) return Response.json(world.network ?? { KnownProxies: [], EnableIPv6: false });
+      if (path.endsWith("/encoding") && world.encodingStatus) return new Response(null, { status: world.encodingStatus });
       if (path.endsWith("/encoding")) return Response.json(world.current ?? { HardwareAccelerationType: "none", TonemappingPeak: 100 });
       return Response.json(world.server ?? { RemoteClientBitrateLimit: 0, ServerName: "Mine" });
     }) as typeof fetch;
@@ -720,6 +723,13 @@ describe("the hook", () => {
     const next = await hook({ vainfo: JASPER_LAKE, current: first.saved[0], network, owed: first.owed });
     expect(next.calls).toContain("POST /System/Restart");
     expect(next.owed).toBe(false);
+  });
+
+  test("encoding settings that keep failing cost no stream limit and no owed restart", async () => {
+    const { posted, calls, failure } = await hook({ vainfo: JASPER_LAKE, encodingStatus: 500, owed: true });
+    expect(posted[SERVER_PATH]).toBeDefined();
+    expect(calls).toContain("POST /System/Restart");
+    expect(String(failure)).toContain("didn't finish starting");
   });
 
   test.each([401, 403])("a key Jellyfin turns down (%d) fails at once and changes nothing", async (startingStatus) => {

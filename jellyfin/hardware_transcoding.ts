@@ -356,7 +356,6 @@ export async function run(ctx: HookContext): Promise<void> {
     return;
   }
   const headers = { Authorization: `MediaBrowser Token="${token}"`, "Content-Type": "application/json" };
-  await waitUntilStarted(ctx, headers);
   const restart = restartOwed(ctx);
   const failures: unknown[] = [];
   const attempt = async <T>(step: () => Promise<T>): Promise<T | undefined> => {
@@ -368,6 +367,7 @@ export async function run(ctx: HookContext): Promise<void> {
     }
   };
   // Each step runs whatever became of the one before: a card that can't be set up costs no stream limit
+  await attempt(() => waitUntilStarted(ctx, headers));
   const undoCard = await attempt(() => enableHardware(ctx, headers, card, restart));
   // A check after a server start is about the card alone: a limit the owner took off stays off
   if (!card?.recheck) await attempt(() => limitRemoteStreams(ctx, headers, restart));
