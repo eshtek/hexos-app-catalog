@@ -1,5 +1,5 @@
 {
-  "version": 5,
+  "version": 6,
   "script": {
     "version": "1.1.1",
     "changeLog": "Updated location bindings"
@@ -106,5 +106,18 @@
         "memory": "$MEMORY(10%, 2048)"
       }
     }
-  }
+  },
+  "hooks": [
+    {
+      "id": "configure-syncthing",
+      "title": "Pre-configure Syncthing",
+      "description": "Choosing where Syncthing keeps new folders",
+      "events": ["onAfterInstall"],
+      "optional": true,
+      "script": "syncthing/configure.ts",
+      "entrypoint": "configure",
+      "timeout": 600,
+      "retries": 0
+    }
+  ]
 }
