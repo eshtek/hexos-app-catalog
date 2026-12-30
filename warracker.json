@@ -22,13 +22,17 @@
   ],
   "app_values": {
     "warracker": {
-      "db_password": "$RANDOM_STRING(16)"
+      "db_password": "$SECRET(db, 16)"
     },
     "network": {
       "web_port": {
         "bind_mode": "published",
         "port_number": "$PORT(30148)"
       }
+    },
+    "postgres": {
+      "password": "$SECRET(db, 16)",
+      "data": "$HOST_PATH($LOCATION(ApplicationsPerformance)/warracker/postgres_data)"
     },
     "storage": {
       "uploads": "$HOST_PATH($LOCATION(ApplicationsCapacity)/warracker/uploads)",

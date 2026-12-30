@@ -22,7 +22,7 @@
   ],
   "app_values": {
     "blinko": {
-      "db_password": "$RANDOM_STRING(16)",
+      "db_password": "$SECRET(db, 16)",
       "nextauth_secret": "$RANDOM_STRING(32)",
       "additional_envs": []
     },
@@ -31,6 +31,10 @@
         "bind_mode": "published",
         "port_number": "$PORT(30412)"
       }
+    },
+    "postgres": {
+      "password": "$SECRET(db, 16)",
+      "data": "$HOST_PATH($LOCATION(ApplicationsPerformance)/blinko/postgres_data)"
     },
     "storage": {
       "data": "$HOST_PATH($LOCATION(ApplicationsCapacity)/blinko/data)",
