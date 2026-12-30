@@ -907,7 +907,12 @@ describe("jellyfin on the host's network, where it answers on 8096 and not on th
     throw new Error("no such socket");
   };
   const playing = [{ UserName: "sam", NowPlayingItem: { Id: "film", Name: "Heat", ImageTags: { Primary: "tag" } } }];
-  const sessions = { "/Sessions": () => Response.json(playing) };
+  const OUR_ID = "0f3a5c7e9b1d4f6080a2c4e6f8091b3d";
+  /** The app's id file, which Jellyfin starts with a byte order mark. */
+  const ID_FILE = `\uFEFF${OUR_ID}`;
+  const INFO = "/System/Info/Public";
+  const ours = { [INFO]: () => Response.json({ Id: OUR_ID }) };
+  const sessions = { ...ours, "/Sessions": () => Response.json(playing) };
   const SCHEMA = [
     "CREATE TABLE ApiKeys (Name TEXT, AccessToken TEXT, DateCreated TEXT)",
     "INSERT INTO ApiKeys VALUES ('HexOS', 'the-key', '2026-01-01')",
@@ -921,13 +926,18 @@ describe("jellyfin on the host's network, where it answers on 8096 and not on th
     })]));
 
   /** One refresh of a card given port 30013, with `answers` by port and path. A port with none refuses the connection. */
-  async function refresh(answers: Record<string, Record<string, () => Response>>, docker: () => Readable) {
+  async function refresh(
+    answers: Record<string, Record<string, () => Response>>,
+    docker: () => Readable,
+    idFile: string | null = ID_FILE,
+  ) {
     const { run } = await fresh("jellyfin/widget_now_playing.ts");
     const dir = scratch();
     mkdirSync(join(dir, "data"));
     const db = new Database(join(dir, "data/jellyfin.db"));
     for (const statement of SCHEMA) db.run(statement);
     db.close();
+    if (idFile !== null) writeFileSync(join(dir, "data/device.txt"), idFile);
     const asked: string[] = [];
     box("jellyfin", {}, (url, headers) => {
       const withKey = headers.get("Authorization")?.includes("the-key") ? " with the key" : "";
@@ -938,7 +948,7 @@ describe("jellyfin on the host's network, where it answers on 8096 and not on th
     });
     dockerOverHttp((options) => {
       asked.push(`docker ${options.path}`);
-      return docker();
+      return String(options.path).endsWith("/json") ? docker() : answer(404, Readable.from([]));
     });
     const result = run({ ...context("jellyfin", dir), port: 30013 });
     return { result, asked };
@@ -957,6 +967,7 @@ describe("jellyfin on the host's network, where it answers on 8096 and not on th
     expect(asked).toEqual([
       "30013/Sessions with the key",
       INSPECT,
+      `8096${INFO}`,
       "8096/Sessions with the key",
       "8096/Items/film/Images/Primary with the key",
     ]);
@@ -974,6 +985,40 @@ describe("jellyfin on the host's network, where it answers on 8096 and not on th
     expect(asked).toEqual(["30013/Sessions with the key", INSPECT]);
   });
 
+  const noAnswer = () => {
+    throw new Error(REFUSED);
+  };
+  test.each([
+    ["it gives another server's id", () => Response.json({ Id: "another-server" }), ID_FILE],
+    ["it gives no id", () => Response.json({}), ID_FILE],
+    ["its info page isn't Jellyfin's", () => new Response("<html>"), ID_FILE],
+    ["its info page doesn't answer", noAnswer, ID_FILE],
+    ["the app's own data has no id", () => Response.json({ Id: null }), null],
+    ["the app's own id file is empty", () => Response.json({ Id: "" }), ""],
+  ])("a server on 8096 never gets the key when %s, though Docker says ours is running", async (_what, info, idFile) => {
+    const { result, asked } = await refresh({ 8096: { ...sessions, [INFO]: info } }, container("running", "host"), idFile);
+    await expect(result).rejects.toThrow(REFUSED);
+    expect(asked.filter((request) => request.includes("with the key"))).toEqual(["30013/Sessions with the key"]);
+  });
+
+  test("the app's own id is read through Docker when its dataset can't be seen", async () => {
+    const { run } = await fresh("jellyfin/widget_now_playing.ts");
+    const files: Files = { "jellyfin.db": checkpointedDatabase(SCHEMA), "device.txt": ID_FILE };
+    box("jellyfin", {}, (url) => {
+      if (url.port !== "8096") throw new Error(REFUSED);
+      return url.pathname === INFO ? ours[INFO]() : Response.json(playing);
+    });
+    dockerOverHttp((options) => {
+      const url = new URL(String(options.path), "http://docker");
+      if (url.pathname.endsWith("/json")) return container("running", "host")();
+      const name = url.searchParams.get("path")?.replace("/config/data/", "") ?? "";
+      const content = files[name];
+      return content ? answer(200, Readable.from([Buffer.from(tarOf(name, content))])) : answer(404, Readable.from([]));
+    });
+    const result = await run({ ...context("jellyfin", NOT_MOUNTED()), port: 30013 });
+    expect(result.fields?.streams).toMatchObject({ value: "1" });
+  });
+
   test("a Jellyfin that answers on its own port is asked nothing more, whatever it answers", async () => {
     const onHost = container("running", "host");
     const normal = await refresh({ 30013: { "/Sessions": () => Response.json([]) }, 8096: sessions }, onHost);
@@ -985,7 +1030,7 @@ describe("jellyfin on the host's network, where it answers on 8096 and not on th
   });
 
   test("a key Jellyfin refuses on 8096 asks for a sign-in", async () => {
-    const refused = { "/Sessions": () => new Response("", { status: 401 }) };
+    const refused = { ...ours, "/Sessions": () => new Response("", { status: 401 }) };
     const { result } = await refresh({ 8096: refused }, container("running", "host"));
     expect((await result).needsSetup).toBe(true);
   });
