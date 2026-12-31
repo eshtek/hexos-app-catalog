@@ -33,8 +33,9 @@ const NO_THINKING = { reasoningEffort: "none" };
 const NEW_FILE_MODE = 0o644;
 /** OpenCode's settings files, the one it writes to first. */
 const FILES = ["opencode.jsonc", "opencode.json", "config.json"];
-/** Beside the settings while OpenCode still has to restart to read them: the containers that ran before they were saved. */
+/** Beside the settings while OpenCode still has to restart to read them: the containers that ran right after the save, or none named while that isn't known. */
 const NOTE = ".hexos-restart.json";
+const NOT_RESTARTED = "OpenCode's settings are saved, but it hasn't restarted to use them. Stop and start OpenCode in HexOS, then run this again.";
 
 type Json = Record<string, unknown>;
 
@@ -161,7 +162,7 @@ function readNote(path: string): string | undefined {
   }
 }
 
-const writeNote = (path: string, containers: string[] | undefined) => replaceFile(path, JSON.stringify({ containers }), NEW_FILE_MODE);
+const writeNote = (path: string, containers?: string[]) => replaceFile(path, JSON.stringify({ containers }), NEW_FILE_MODE);
 
 /** The containers a note names, or undefined when it doesn't say. */
 function notedContainers(note: string): string[] | undefined {
@@ -176,6 +177,13 @@ function notedContainers(note: string): string[] | undefined {
 function dropNote(path: string) {
   try {
     rmSync(path, { force: true });
+  } catch {}
+}
+
+/** Names the containers in the note. One that can't be written still names none, which asks for a restart too. */
+function nameContainers(path: string, containers: string[]) {
+  try {
+    writeNote(path, containers);
   } catch {}
 }
 
@@ -210,50 +218,50 @@ export async function run(ctx: HookContext) {
     return "refused" in lower || setsThinking(lower.settings, model);
   });
   const next = withOllama(read.settings, url, model, contextLength, keepThinking);
-  // A server from before it can't tell whether OpenCode restarted, so it keeps no note
-  const keepsNote = typeof ctx.appContainers === "function";
+  // Without the containers, nothing can say whether OpenCode uses its settings, even unchanged ones
+  if (typeof ctx.restartApp !== "function" || typeof ctx.appContainers !== "function")
+    ctx.fail("This server's HexOS needs an update first. Try again after it updates.");
   const note = `${folder}/${NOTE}`;
-  const earlierNote = keepsNote ? readNote(note) : undefined;
+  const earlierNote = readNote(note);
   if (JSON.stringify(next) === JSON.stringify(read.settings)) {
     if (earlierNote !== undefined) {
       const running = await runningContainers(ctx);
       const noted = notedContainers(earlierNote);
       if (!running || running.some((id) => !noted || noted.includes(id))) {
         // One that names no containers gets today's, so the owner's restart clears it
-        if (running && !noted)
-          try {
-            writeNote(note, running);
-          } catch {}
-        ctx.fail("OpenCode's settings are saved, but it hasn't restarted to use them. Stop and start OpenCode in HexOS, then run this again.");
+        if (running && !noted) nameContainers(note, running);
+        ctx.fail(NOT_RESTARTED);
       }
       dropNote(note);
     }
     await ctx.skipCheckpoint("configure", `OpenCode already uses ${model}`);
     return;
   }
-  if (typeof ctx.restartApp !== "function") ctx.fail("This server's HexOS needs an update first. Try again after it updates.");
-  const running = await runningContainers(ctx);
-  const stopped = running?.length === 0;
+  if (!(await runningContainers(ctx))) ctx.fail("HexOS couldn't check whether OpenCode is running, so it changed nothing. Run this again.");
   try {
     mkdirSync(folder, { recursive: true });
     for (const owned of [`${data.localPath}/.config`, folder]) chownSync(owned, APPS_UID, APPS_UID);
     // Before the save, so settings are never saved with nothing to say OpenCode hasn't read them
-    if (keepsNote && !stopped) writeNote(note, running);
+    writeNote(note);
     save(path, `${JSON.stringify(next, null, 2)}\n`);
   } catch (error) {
-    if (keepsNote && !stopped) {
-      if (earlierNote === undefined) dropNote(note);
-      else
-        try {
-          replaceFile(note, earlierNote, NEW_FILE_MODE);
-        } catch {}
-    }
+    if (earlierNote === undefined) dropNote(note);
+    else
+      try {
+        replaceFile(note, earlierNote, NEW_FILE_MODE);
+      } catch {}
     ctx.fail("HexOS couldn't save OpenCode's settings, so they're as they were. Run this again.", [
       { label: "Reason", value: error instanceof Error ? error.message : String(error) },
     ]);
   }
-  // The owner stopped it, and its next start reads the settings
-  if (!stopped) await ctx.restartApp();
-  if (keepsNote) dropNote(note);
+  // Read again, since a container that started just before the save has the old settings
+  const running = await runningContainers(ctx);
+  if (!running) ctx.fail(NOT_RESTARTED);
+  // None: the owner stopped it, and its next start reads the settings
+  if (running.length) {
+    nameContainers(note, running);
+    await ctx.restartApp();
+  }
+  dropNote(note);
   await ctx.emitCheckpoint("configure");
 }
