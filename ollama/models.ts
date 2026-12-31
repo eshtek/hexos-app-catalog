@@ -14,7 +14,8 @@ const CONTEXT = "OLLAMA_CONTEXT_LENGTH";
 
 /** What this card can run. Kept with the walk's own list, and models only this tab offers. */
 const CHOICES = [
-  { model: "qwen3.5:4b-q4_K_M", sizeGB: 3.3, minVramGB: 4, contextK: 8 },
+  { model: "gemma4:e2b-it-q4_K_M", sizeGB: 4.6, minVramGB: 4, contextK: 16 },
+  { model: "qwen3.5:4b-q4_K_M", sizeGB: 3.3, minVramGB: 5, contextK: 8 },
   { model: "qwen3.5:9b-q4_K_M", sizeGB: 6.6, minVramGB: 8, contextK: 16 },
   { model: "gemma4:12b-it-qat", sizeGB: 7.2, minVramGB: 10, contextK: 64 },
   { model: "gemma4:26b-a4b-it-qat", sizeGB: 16, minVramGB: 16, contextK: 64 },
