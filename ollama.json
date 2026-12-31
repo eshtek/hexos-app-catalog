@@ -1,8 +1,8 @@
 {
   "version": 6,
   "script": {
-    "version": "1.0.3",
-    "changeLog": "Uses far less of your server's memory in long chats"
+    "version": "1.0.4",
+    "changeLog": "A newly downloaded Gemma 4 E2B or E4B no longer runs a server with 8 GB of memory out of memory"
   },
   "requirements": {
     "locations": [
