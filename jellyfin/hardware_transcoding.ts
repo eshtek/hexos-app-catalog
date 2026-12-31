@@ -243,8 +243,8 @@ class SettingsRefused extends Error {}
 const saveError = (message: string, status: number): Error =>
   status < 500 ? new SettingsRefused(`${message} (${status})`) : new Error(`${message} (${status})`);
 
-const askJellyfin = (ctx: HookContext, path: string, init: RequestInit): Promise<Response> =>
-  fetch(`${ctx.baseUrl}${path}`, { ...init, signal: AbortSignal.timeout(ANSWER_TIMEOUT_MS) });
+const askJellyfin = (ctx: HookContext, path: string, init: RequestInit, limitMs = ANSWER_TIMEOUT_MS): Promise<Response> =>
+  fetch(`${ctx.baseUrl}${path}`, { ...init, signal: AbortSignal.timeout(limitMs) });
 
 /** The restart Jellyfin owes, kept on disk: the saved settings alone would tell the next run that all is done. */
 function restartOwed(ctx: HookContext) {
@@ -324,29 +324,37 @@ async function limitRemoteStreams(ctx: HookContext, headers: Record<string, stri
 
 /**
  * Jellyfin calls itself healthy while it still starts, so only settings it hands over count as started.
- * An answer in the 400s stays the same however long this waits.
+ * Video settings refused in the 400s stay refused however long this waits.
  *
  * With a restart owed, either page handed over shows Jellyfin is back, which settles it. Video settings that can't
  * be read still fail the run, but don't ask for another restart on every run.
  */
 async function waitUntilStarted(ctx: HookContext, headers: Record<string, string>, restart?: RestartOwed): Promise<void> {
-  const ask = (path: string) => askJellyfin(ctx, path, { headers }).catch(() => null);
-  // A start that breaks off can cut the settings short
-  const inFull = async (answer: Response | null) => answer?.ok === true && (await answer.json().then(() => true, () => false));
-  let owed = restart;
   // An answer that never ends takes far longer than a poll, so the time counts too
   const giveUpAt = Date.now() + START_POLLS * START_POLL_MS;
-  for (let poll = 0; poll < START_POLLS && Date.now() < giveUpAt; poll += 1) {
-    if (owed && (await inFull(await ask(SERVER_PATH)))) {
+  const left = () => Math.max(0, giveUpAt - Date.now());
+  const ask = async (path: string) => {
+    const answer = await askJellyfin(ctx, path, { headers }, Math.min(ANSWER_TIMEOUT_MS, left())).catch(() => null);
+    // A start that breaks off can cut the settings short
+    const inFull = answer?.ok === true && (await answer.json().then(() => true, () => false));
+    return { status: answer?.status ?? 0, inFull: inFull && left() > 0 };
+  };
+  let owed = restart;
+  let refused: Error | undefined;
+  for (let poll = 0; poll < START_POLLS && left() > 0; poll += 1) {
+    if (owed && (await ask(SERVER_PATH)).inFull) {
       owed.done();
       owed = undefined;
     }
-    const answer = await ask(ENCODING_PATH);
-    if (await inFull(answer)) return owed?.done();
-    if (answer && !answer.ok && answer.status < 500) throw new Error(`Jellyfin's settings didn't load (${answer.status})`);
-    await ctx.sleep(START_POLL_MS);
+    if (!refused && left() > 0) {
+      const { status, inFull } = await ask(ENCODING_PATH);
+      if (inFull) return owed?.done();
+      if (status >= 400 && status < 500) refused = new Error(`Jellyfin's settings didn't load (${status})`);
+    }
+    if (refused && !owed) throw refused;
+    await ctx.sleep(Math.min(START_POLL_MS, left()));
   }
-  throw new Error("Jellyfin didn't finish starting");
+  throw refused ?? new Error("Jellyfin didn't finish starting");
 }
 
 async function restartJellyfin(ctx: HookContext, headers: Record<string, string>, restart: RestartOwed, refused?: () => Promise<void>): Promise<void> {

@@ -136,8 +136,9 @@ describe("the hook", () => {
   });
 
   /** Time that only passes when an answer runs into its limit. Resolves to how much passed. */
+  let passed = 0;
   const withoutWaiting = async (work: () => Promise<void>): Promise<number> => {
-    let passed = 0;
+    passed = 0;
     const start = Date.now();
     const clock = spyOn(Date, "now").mockImplementation(() => start + passed);
     const limit = spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
@@ -202,6 +203,8 @@ describe("the hook", () => {
     cutShortAfterRestart?: "encoding" | "all";
     serverStatusAfterRestart?: number;
     startingAfterRestart?: number;
+    /** Answers a read after a restart. Undefined leaves it to the rest of this world. */
+    readAfterRestart?: (path: string, signal: AbortSignal | null | undefined) => Response | undefined;
     /** Jellyfin takes the restart and never finishes starting after it. */
     neverBack?: boolean;
     /** A run before this one left Jellyfin owing a restart. */
@@ -285,6 +288,8 @@ describe("the hook", () => {
         }
         return new Response(null, { status: 204 });
       }
+      const reading = calls.includes("POST /System/Restart") ? world.readAfterRestart?.(path, init?.signal) : undefined;
+      if (reading) return reading;
       if (path.endsWith("/encoding") && world.encodingStalls) return stall(init?.signal);
       const cutShort = calls.includes("POST /System/Restart") ? world.cutShortAfterRestart : undefined;
       if (cutShort === "all" || (cutShort === "encoding" && path.endsWith("/encoding"))) return new Response('{"Hardware');
@@ -305,8 +310,9 @@ describe("the hook", () => {
         calls.push("wait");
         return new Response();
       },
-      sleep: async () => {
+      sleep: async (ms: number) => {
         slept += 1;
+        passed += ms;
       },
       ...(world.card === undefined ? {} : { videoCard: async () => {
               if (world.card === "unreadable") throw new Error("the picked card can't be read");
@@ -818,6 +824,52 @@ describe("the hook", () => {
     expect(slept).toBeLessThanOrEqual(121);
     expect(String(failure)).toContain("didn't finish starting");
     expect(owed).toBe(false);
+  });
+
+  test("encoding settings refused before the server settings load still settle the restart and fail the step", async () => {
+    const network = { KnownProxies: [GATEWAY] };
+    let serverReads = 0;
+    const first = await hook({
+      vainfo: JASPER_LAKE,
+      network,
+      readAfterRestart: (path) => {
+        if (path !== SERVER_PATH) return new Response(null, { status: 403 });
+        serverReads += 1;
+        return serverReads < 3 ? new Response(null, { status: 503 }) : undefined;
+      },
+    });
+    expect(first.calls).toContain("POST /System/Restart");
+    expect(String(first.failure)).toContain("didn't load (403)");
+    expect(first.owed).toBe(false);
+    const next = await hook({ vainfo: JASPER_LAKE, network, encodingStatus: 403, owed: first.owed });
+    expect(next.calls).not.toContain("POST /System/Restart");
+  });
+
+  test("the wait after a restart ends at ten minutes, answers that stall included", async () => {
+    let result: Awaited<ReturnType<typeof hook>> | undefined;
+    const took = await withoutWaiting(async () => {
+      result = await hook({ vainfo: JASPER_LAKE, network: { KnownProxies: [GATEWAY] }, readAfterRestart: (_, signal) => stall(signal) });
+    });
+    expect(String(result?.failure)).toContain("didn't finish starting");
+    expect(result?.owed).toBe(true);
+    // With the five seconds before the first question
+    expect(took).toBeLessThanOrEqual(605_000);
+  });
+
+  test("settings that come after the ten minutes don't count", async () => {
+    let result: Awaited<ReturnType<typeof hook>> | undefined;
+    await withoutWaiting(async () => {
+      result = await hook({
+        vainfo: JASPER_LAKE,
+        network: { KnownProxies: [GATEWAY] },
+        readAfterRestart: () => {
+          passed += 600_000;
+          return undefined;
+        },
+      });
+    });
+    expect(String(result?.failure)).toContain("didn't finish starting");
+    expect(result?.owed).toBe(true);
   });
 
   test("a start that hands over no settings in full leaves the restart owed", async () => {
