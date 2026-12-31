@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, mock, setSystemTime, spyOn, test } from "bun:test";
 import * as fs from "node:fs";
 import * as fsPromises from "node:fs/promises";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -91,13 +91,13 @@ describe("ripped CDs", () => {
     let dir: string;
     const at = (...parts: string[]) => join(dir, ...parts);
     const album = ["Some Artist", "Bob's \"Best\" $1"];
-    /** Runs the copy with `tools` (scripts by name) in place of the real commands. */
+    /** Runs the copy with `tools` (scripts by name) in place of the real commands, and gives what it printed without what the copies look like. */
     const copy = (tools: Record<string, string> = {}) => {
       mkdirSync(at("bin"), { recursive: true });
       for (const [name, body] of Object.entries(tools)) writeFileSync(at("bin", name), `#!/bin/sh\n${body}\n`, { mode: 0o700 });
       const ran = Bun.spawnSync(copyMusicCommand(at("music"), at("completed", "music")), { env: { ...process.env, PATH: `${at("bin")}:${process.env.PATH}` } });
       rmSync(at("bin"), { recursive: true });
-      return ran.stdout.toString();
+      return ran.stdout.toString().replace(/ \d+ \d+ \d+\.\d{9} \d+\.\d{9} \.\//g, " ./");
     };
     beforeEach(() => {
       dir = mkdtempSync(join(tmpdir(), "arm-music-"));
@@ -509,6 +509,76 @@ describe("ripped CDs", () => {
     });
 
     test.each([
+      ["copied", "emptied", ""],
+      ["copied", "replaced by another of the same length", "eno"],
+      ["found the same", "emptied", ""],
+      ["found the same", "replaced by another of the same length", "eno"],
+    ])("a file that was %s and is then %s in Downloads, while the next one is worked on, isn't called saved", async (how, _what, text) => {
+      const names = ["01.flac", "02.flac"];
+      for (const name of names) put(music(name), "one");
+      if (how === "found the same") for (const name of names) put(downloads(name), "one");
+      // The first file that is through when the ripper starts on the next one
+      const changeFirst = `for file in "${downloads()}"/*.flac; do if [ -e "$file" ] && [ "$(basename "$file")" != "$(basename "$3")" ] && [ ! -e "${dir}/changed" ]; then printf "${text}" > "$file"; echo "$file" > "${dir}/changed"; fi; done`;
+      ripper.tools =
+        how === "copied"
+          ? { cp: `${changeFirst}; /bin/cp "$@"` }
+          : { cmp: `if [ -e "${dir}/one" ]; then ${changeFirst}; fi; touch "${dir}/one"; /usr/bin/cmp "$@"` };
+      expect(await run()).toBeDefined();
+      const changed = readFileSync(join(dir, "changed"), "utf-8").trim().slice(downloads().length + 1);
+      expect(note()).toMatchObject({ state: "held", reason: "unknown", files: [changed] });
+      // Nor by the next check, which leaves both files as they are
+      ripper.tools = {};
+      expect(await run()).toContain("Downloads has a different file");
+      expect(note()).toMatchObject({ state: "held", reason: "differs", files: [changed] });
+      expect(filesIn(downloads())).toEqual({ "01.flac": "one", "02.flac": "one", [changed]: text });
+      expect(filesIn(music())).toEqual({ "01.flac": "one", "02.flac": "one" });
+    });
+
+    test("a file of the first 200 that is changed in Downloads when the next ones start isn't called saved", async () => {
+      for (let track = 0; track < 201; track++) put(music(`${track}.flac`), "one");
+      let changed = "";
+      ripper.beforeCopy = () => {
+        if (copies.length !== 2) return;
+        changed = copies[0][0].slice(2);
+        writeFileSync(downloads(changed), "eno");
+      };
+      expect(await run()).toBeDefined();
+      expect(copies.map((files) => files.length)).toEqual([200, 1]);
+      expect(note()).toMatchObject({ state: "held", reason: "unknown", files: [changed] });
+      expect(readFileSync(downloads(changed), "utf-8")).toBe("eno");
+      expect(readFileSync(music(changed), "utf-8")).toBe("one");
+    }, 30000);
+
+    test.each([
+      ["alone", "unknown", {}],
+      ["beside a different file", "differs", { "02.flac": "own" }],
+    ])("a file that is changed in Downloads right while it is compared isn't called saved, %s", async (_what, reason, own) => {
+      put(music("01.flac"), "one");
+      for (const [name, text] of Object.entries(own)) {
+        put(music(name), "two");
+        put(downloads(name), text);
+      }
+      ripper.tools = { cmp: `/usr/bin/cmp "$@"; said=$?; case "$3" in */01.flac) printf eno > "$3";; esac; exit $said` };
+      expect(await run()).toBeDefined();
+      expect(note()).toMatchObject({ state: "held", reason, saved: [] });
+      expect(note()?.files?.sort()).toEqual(["01.flac", ...Object.keys(own)]);
+      expect(filesIn(downloads())).toEqual({ "01.flac": "eno", ...own });
+    });
+
+    test("a copy is remembered as HexOS sees it in Downloads, whatever its name", async () => {
+      const names = ["Bob's \"Best\" $1/01 - One.flac", "back\\slash \\n.flac", "Ünï – 日本/曲 ♪.flac", " 12 3 4.5 .flac"];
+      for (const name of names) put(music(name), name);
+      put(downloads(names[1]), names[1]);
+      fs.utimesSync(downloads(names[1]), 0.25, 0.25);
+      expect(await run()).toBeUndefined();
+      const looks = names.map((name) => {
+        const file = fs.lstatSync(downloads(name), { bigint: true });
+        return [name, `${file.size} ${file.ino} ${file.mtimeNs} ${file.ctimeNs}`];
+      });
+      expect(Object.fromEntries(note()?.saved.map(([name, , inDownloads]) => [name, inDownloads]) ?? [])).toEqual(Object.fromEntries(looks));
+    });
+
+    test.each([
       ["running", keepMusic],
       ["exited", copyMusic],
     ] as const)("a check that Docker doesn't answer leaves no note that says safe, for a ripper that is %s", async (state, hook) => {
@@ -663,6 +733,38 @@ describe("ripped CDs", () => {
         await run();
         expect(note()).toMatchObject({ state: "held" });
         expect(note()?.files).toHaveLength(1);
+      });
+
+      test.each([
+        ["alone", "unknown", {}],
+        ["beside a different file", "differs", { "02.flac": "own" }],
+      ])("a file that is changed in Downloads while Docker still sends it isn't called saved, %s", async (_what, reason, own) => {
+        rmSync(music(), { recursive: true });
+        put(music("01.flac"), files["A/02.flac"]);
+        put(downloads("01.flac"), files["A/02.flac"]);
+        for (const [name, text] of Object.entries(own)) {
+          put(music(name), "two");
+          put(downloads(name), text);
+        }
+        const whole = new Uint8Array(Bun.spawnSync(["tar", "--format=pax", "-C", join(dir, "container"), "-cf", "-", "music"]).stdout);
+        const other = `y${files["A/02.flac"].slice(1)}`;
+        ripper.archive = () =>
+          new Response(
+            new ReadableStream({
+              async start(stream) {
+                stream.enqueue(whole.slice(0, 100_000));
+                await Bun.sleep(100);
+                writeFileSync(downloads("01.flac"), other);
+                stream.enqueue(whole.slice(100_000));
+                stream.close();
+              },
+            }),
+          );
+        await run(copyMusic);
+        expect(note()).toMatchObject({ state: "held", reason, saved: [] });
+        expect(note()?.files?.sort()).toEqual(["01.flac", ...Object.keys(own)]);
+        expect(filesIn(downloads())).toEqual({ "01.flac": other, ...own });
+        expect(readFileSync(music("01.flac"), "utf-8")).toBe(files["A/02.flac"]);
       });
 
       test("no music folder means nothing to copy", async () => {
@@ -847,7 +949,7 @@ describe("a slow first start on hard drives", () => {
    * Runs the setup step against a ripper that answers 15 minutes after each new container is made.
    * `setupComplete` answers the ripper's own setup-complete request; the dashboard refuses every connection.
    */
-  const runConfigure = async (setupComplete: () => Response, copySaid: string | null = "hexos-music-new ./01.flac\r\n") => {
+  const runConfigure = async (setupComplete: () => Response, copySaid?: string | null) => {
     const dir = mkdtempSync(join(tmpdir(), "arm-configure-"));
     mkdirSync(join(dir, "config"));
     mkdirSync(join(dir, "makemkv"));
@@ -884,7 +986,11 @@ describe("a slow first start on hard drives", () => {
       }
       if (url.includes("/containers/json")) return Response.json([]);
       if (url.endsWith("/start") && looking) return new Response(`7 1.0 1.0 01.flac\0${copySaid === "ripping" ? "hexos-abcde-runs\0" : ""}done\0`);
-      if (url.endsWith("/start") && copying) return new Response(copySaid ?? "");
+      if (url.endsWith("/start") && copying) {
+        const file = statSync(join(dir, "arm", "completed", "music", "01.flac"), { bigint: true });
+        const time = (ns: bigint) => `${ns / 1_000_000_000n}.${String(ns % 1_000_000_000n).padStart(9, "0")}`;
+        return new Response(copySaid ?? `hexos-music-new ${file.size} ${file.ino} ${time(file.mtimeNs)} ${time(file.ctimeNs)} ./01.flac\r\n`);
+      }
       if (url.endsWith("/notifications/channels")) return Response.json([]);
       return new Response("");
     }) as unknown as typeof fetch);

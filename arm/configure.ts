@@ -600,7 +600,7 @@ const DOWNLOADS_MUSIC = "/home/arm/media/completed/music";
 export const withMusicInDownloads = (settings: string): string =>
   settings.replace(new RegExp(`^OUTPUTDIR="${CONTAINER_MUSIC}/"$`, "m"), `OUTPUTDIR="${DOWNLOADS_MUSIC}/"`);
 
-/** What the copy below prints before the name of each file: copied, there already, there with other contents, or left out while a CD is being ripped. */
+/** What the copy below prints for each file: copied, there already, there with other contents, or left out while a CD is being ripped. */
 const MUSIC_NEW = "hexos-music-new";
 const MUSIC_SAME = "hexos-music-same";
 const MUSIC_DIFFERS = "hexos-music-differs";
@@ -610,6 +610,7 @@ const MUSIC_RIPPING = "hexos-music-ripping";
  * already stays as it is. Each file gets its name only when it is whole, so a copy that was cut short is made again
  * next time. While abcde runs, a file changed since it started is left out: abcde still writes to a track after
  * giving it its name (the cover). CDs ripped before that are copied. Only "new" and "same" were compared byte for byte.
+ * They come with what the copy looked like (size, inode, change times), when that was the same before and after the comparison.
  */
 export const copyMusicCommand = (from = CONTAINER_MUSIC, to = DOWNLOADS_MUSIC, files: string[] = []): string[] => [
   "sh",
@@ -623,6 +624,7 @@ if [ $# -gt 0 ]; then sh -c "$copy" sh "$to" "$@"; else find . -type f -exec sh 
   to,
   `to=$1; shift
 say() { printf "%s %s\\n" "$1" "$file"; }
+look() { LC_ALL=C stat -c "%s %i %.9Y %.9Z" "$to/$file"; }
 ripping() {
   since=$(ps -C abcde -o etimes= | sort -n | tail -n 1)
   [ -n "$since" ] && [ -n "$(find "$1" -newerct "$((since + 1)) seconds ago")" ]
@@ -638,7 +640,9 @@ for file; do
     mv -n "$part" "$to/$file"
     rm -f "$part"
   fi
-  if cmp -s "$file" "$to/$file"; then say $said; else say ${MUSIC_DIFFERS}; fi
+  looks=$(look)
+  if ! cmp -s "$file" "$to/$file"; then say ${MUSIC_DIFFERS}
+  elif [ -n "$looks" ] && [ "$(look)" = "$looks" ]; then say "$said $looks"; fi
 done`,
   ...files,
 ];
@@ -854,7 +858,7 @@ async function saveMusicToDownloads(ctx: HookContext, copyMs: number, onProgress
     if (!ripper) throw new MusicHeld("not_running", RIPPER_GONE);
     if (ripper.running) await copyInRipper(ctx, check, deadline, onProgress);
     else await copyFromExited(ctx, ripper.id, check, deadline, onProgress);
-    // An earlier copy can change in Downloads while others are copied
+    // A copy can change in Downloads while others are copied
     const changed = await forgetChangedCopies(ctx, check);
     if (changed.length > 0) throw new MusicHeld("unknown", notAllCopied(whyNot(false, [])), changed);
     record({ state: "safe", settled: true });
@@ -902,6 +906,14 @@ const copyLooks = (path: string): Promise<string | undefined> =>
     () => undefined,
   );
 
+/** A file the copy compared: its word, what its copy in Downloads looked like as `copyLooks` words it, and its name. */
+const comparedFile = (line: string) => {
+  const [, word, sizeAndInode, modified, changed, name] = line.match(/^(\S+) (\d+ \d+) (\d+\.\d{9}) (\d+\.\d{9}) \.\/(.+)$/) ?? [];
+  // Seconds with nine decimals, so without the point they are nanoseconds
+  const ns = (time: string) => BigInt(time.replace(".", ""));
+  return name && (word === MUSIC_NEW || word === MUSIC_SAME) ? { word, name, looks: `${sizeAndInode} ${ns(modified)} ${ns(changed)}` } : undefined;
+};
+
 /** Drops each file whose copy isn't in Downloads as it was any more, and names them. */
 async function forgetChangedCopies(ctx: HookContext, check: MusicCheck): Promise<string[]> {
   const to = musicInDownloads(ctx.mounts);
@@ -939,13 +951,11 @@ const UNREADABLE_NAME = /[\u0000-\u001f\u007f\ufffd]/;
 
 /** Copies in the ripper what has no proven copy yet. */
 async function copyInRipper(ctx: HookContext, check: MusicCheck, deadline: number, onProgress?: Progress): Promise<void> {
-  const to = musicInDownloads(ctx.mounts);
   const { files: before } = await lookInRipper(ctx, LOOK_MS);
   await forgetChangedCopies(ctx, check);
   for (const [name, inContainer] of check.saved.values()) if (before.get(name) !== inContainer) check.saved.delete(name);
   const wanted = [...before.keys()].filter((name) => !check.saved.has(name));
   const lines: string[] = [];
-  const named = (word: string) => lines.filter((line) => line.startsWith(`${word} ./`)).map((line) => line.slice(word.length + 3));
   let done = 0;
   let isLate = false;
   const isWhole = wanted.some((name) => UNREADABLE_NAME.test(name));
@@ -953,28 +963,25 @@ async function copyInRipper(ctx: HookContext, check: MusicCheck, deadline: numbe
     const some = isWhole ? [] : wanted.slice(at, at + FILES_AT_ONCE).map((name) => `./${name}`);
     await runInRipper(ctx, copyMusicCommand(undefined, undefined, some), Math.max(1, deadline - Date.now()), (line) => {
       lines.push(line);
-      if (line.startsWith(`${MUSIC_NEW} `) || line.startsWith(`${MUSIC_SAME} `)) onProgress?.(++done, wanted.length);
+      if (comparedFile(line)) onProgress?.(++done, wanted.length);
     }).catch((error: Error) => {
       if (error.name !== "TimeoutError") throw error;
       isLate = true;
     });
   }
-  const copied = named(MUSIC_NEW);
-  check.copied += copied.length;
+  const compared = lines.flatMap((line) => comparedFile(line) ?? []);
+  check.copied += compared.filter(({ word }) => word === MUSIC_NEW).length;
 
   // A file that changed while it was copied, or came after the first look, isn't proved
   const { files: after, isRipping } = await lookInRipper(ctx, LOOK_MS);
-  await Promise.all(
-    [...copied, ...named(MUSIC_SAME)].map(async (name) => {
-      const inContainer = before.get(name);
-      const inDownloads = await copyLooks(`${to}/${name}`);
-      if (inContainer && inDownloads && !UNREADABLE_NAME.test(name)) check.saved.set(name, [name, inContainer, inDownloads]);
-    }),
-  );
+  for (const { name, looks } of compared) {
+    const inContainer = before.get(name);
+    if (inContainer && !UNREADABLE_NAME.test(name)) check.saved.set(name, [name, inContainer, looks]);
+  }
   const left = [...after].filter(([name, looks]) => check.saved.get(name)?.[1] !== looks).map(([name]) => name);
   if (left.length === 0 && !isRipping) return;
 
-  const differing = named(MUSIC_DIFFERS);
+  const differing = lines.filter((line) => line.startsWith(`${MUSIC_DIFFERS} ./`)).map((line) => line.slice(MUSIC_DIFFERS.length + 3));
   const isFull = lines.some((line) => /: (No space left on device|Disk quota exceeded)$/.test(line));
   if (isLate && !isFull && !isRipping) throw new MusicHeld("time", OUT_OF_TIME, left);
   if (!isFull && differing.length === 0 && !isRipping) ctx.log(`Copying the music stopped: ${lines.join("\n").slice(-300)}`);
@@ -1008,17 +1015,16 @@ async function copyFromExited(ctx: HookContext, id: string, check: MusicCheck, d
       if (!name || name.split("/").includes("..")) throw new Error("Docker gave a file name HexOS can't use.");
       // A second name for a file comes without its contents
       const placed = file.isLink
-        ? "left"
+        ? { as: "left" as const }
         : await placeFile(`${to}/${name}`, file, to).catch((error: Error & { code?: string }) => {
             if (error.code !== "ENOSPC" && error.code !== "EDQUOT") throw error;
             isFull = true;
-            return "left" as const;
+            return { as: "left" as const };
           });
-      const looks = placed === "new" || placed === "same" ? await copyLooks(`${to}/${name}`) : undefined;
-      if (looks) check.saved.set(name, [name, "exited", looks]);
+      if (placed.looks) check.saved.set(name, [name, "exited", placed.looks]);
       else left.push(name);
-      if (placed === "differs") differing.push(name);
-      if (placed === "new") check.copied++;
+      if (placed.as === "differs") differing.push(name);
+      if (placed.as === "new") check.copied++;
       onProgress?.(++done, 0);
     }
   } catch (error) {
@@ -1040,14 +1046,18 @@ interface TarFile {
   data: () => AsyncGenerator<Uint8Array>;
 }
 
+/** `looks`: what the copy looked like, for one that was the same all along. */
+type Placed = { as: "new" | "same" | "differs" | "left"; looks?: string };
+
 /** Writes a file under a name of its own, then gives it its real one, or compares it with the file that is there. */
-async function placeFile(path: string, file: TarFile, root: string): Promise<"new" | "same" | "differs"> {
+async function placeFile(path: string, file: TarFile, root: string): Promise<Placed> {
   const there = await lstat(path).catch((error: Error & { code?: string }) => {
     if (error.code === "ENOENT") return undefined;
     throw error;
   });
   if (there) {
-    if (!there.isFile() || there.size !== file.size) return "differs";
+    if (!there.isFile() || there.size !== file.size) return { as: "differs" };
+    const looks = await copyLooks(path);
     const handle = await open(path, "r");
     try {
       let at = 0;
@@ -1055,16 +1065,16 @@ async function placeFile(path: string, file: TarFile, root: string): Promise<"ne
         const mine = Buffer.alloc(chunk.length);
         for (let got = 0; got < mine.length; ) {
           const { bytesRead } = await handle.read(mine, got, mine.length - got, at + got);
-          if (bytesRead === 0) return "differs";
+          if (bytesRead === 0) return { as: "differs" };
           got += bytesRead;
         }
-        if (!mine.equals(chunk)) return "differs";
+        if (!mine.equals(chunk)) return { as: "differs" };
         at += chunk.length;
       }
     } finally {
       await handle.close();
     }
-    return "same";
+    return (await copyLooks(path)) === looks ? { as: "same", looks } : { as: "left" };
   }
   const made = await mkdir(dirname(path), { recursive: true });
   if (made) for (let folder = dirname(path); folder.length >= made.length && folder.length >= dirname(root).length; folder = dirname(folder)) await chown(folder, APPS_UID, APPS_UID);
@@ -1083,7 +1093,7 @@ async function placeFile(path: string, file: TarFile, root: string): Promise<"ne
   } finally {
     await rm(part, { force: true });
   }
-  return "new";
+  return { as: "new", looks: await copyLooks(path) };
 }
 
 /** The regular files of a tar stream as Docker writes it (USTAR, with PAX records for long names). A cut stream throws. */
