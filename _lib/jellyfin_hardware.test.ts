@@ -845,6 +845,25 @@ describe("the hook", () => {
     expect(next.calls).not.toContain("POST /System/Restart");
   });
 
+  test("encoding settings refused once and then handed over settle the restart, and the refusal still fails the step", async () => {
+    const network = { KnownProxies: [GATEWAY] };
+    let encodingReads = 0;
+    const first = await hook({
+      vainfo: JASPER_LAKE,
+      network,
+      readAfterRestart: (path) => {
+        if (path === SERVER_PATH) return new Response(null, { status: 503 });
+        encodingReads += 1;
+        return encodingReads === 1 ? new Response(null, { status: 403 }) : undefined;
+      },
+    });
+    expect(first.calls).toContain("POST /System/Restart");
+    expect(String(first.failure)).toContain("didn't load (403)");
+    expect(first.owed).toBe(false);
+    const next = await hook({ vainfo: JASPER_LAKE, current: first.saved[0], network, owed: first.owed });
+    expect(next.calls).not.toContain("POST /System/Restart");
+  });
+
   test("the wait after a restart ends at ten minutes, answers that stall included", async () => {
     let result: Awaited<ReturnType<typeof hook>> | undefined;
     const took = await withoutWaiting(async () => {

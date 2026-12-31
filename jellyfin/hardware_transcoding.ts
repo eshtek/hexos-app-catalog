@@ -324,7 +324,7 @@ async function limitRemoteStreams(ctx: HookContext, headers: Record<string, stri
 
 /**
  * Jellyfin calls itself healthy while it still starts, so only settings it hands over count as started.
- * Video settings refused in the 400s stay refused however long this waits.
+ * Video settings refused in the 400s fail the run, at once when no restart is owed.
  *
  * With a restart owed, either page handed over shows Jellyfin is back, which settles it. Video settings that can't
  * be read still fail the run, but don't ask for another restart on every run.
@@ -346,10 +346,14 @@ async function waitUntilStarted(ctx: HookContext, headers: Record<string, string
       owed.done();
       owed = undefined;
     }
-    if (!refused && left() > 0) {
+    if ((owed || !refused) && left() > 0) {
       const { status, inFull } = await ask(ENCODING_PATH);
-      if (inFull) return owed?.done();
-      if (status >= 400 && status < 500) refused = new Error(`Jellyfin's settings didn't load (${status})`);
+      if (inFull) {
+        owed?.done();
+        owed = undefined;
+        if (!refused) return;
+      }
+      if (status >= 400 && status < 500) refused ??= new Error(`Jellyfin's settings didn't load (${status})`);
     }
     if (refused && !owed) throw refused;
     await ctx.sleep(Math.min(START_POLL_MS, left()));
