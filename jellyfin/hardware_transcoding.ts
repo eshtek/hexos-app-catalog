@@ -325,16 +325,25 @@ async function limitRemoteStreams(ctx: HookContext, headers: Record<string, stri
 /**
  * Jellyfin calls itself healthy while it still starts, so only settings it hands over count as started.
  * An answer in the 400s stays the same however long this waits.
+ *
+ * With a restart owed, either page handed over shows Jellyfin is back, which settles it. Video settings that can't
+ * be read still fail the run, but don't ask for another restart on every run.
  */
-async function waitUntilStarted(ctx: HookContext, headers: Record<string, string>, path = ENCODING_PATH): Promise<void> {
+async function waitUntilStarted(ctx: HookContext, headers: Record<string, string>, restart?: RestartOwed): Promise<void> {
+  const ask = (path: string) => askJellyfin(ctx, path, { headers }).catch(() => null);
+  // A start that breaks off can cut the settings short
+  const inFull = async (answer: Response | null) => answer?.ok === true && (await answer.json().then(() => true, () => false));
+  let owed = restart;
   // An answer that never ends takes far longer than a poll, so the time counts too
   const giveUpAt = Date.now() + START_POLLS * START_POLL_MS;
   for (let poll = 0; poll < START_POLLS && Date.now() < giveUpAt; poll += 1) {
-    const answer = await askJellyfin(ctx, path, { headers }).catch(() => null);
-    if (answer?.ok) {
-      // A start that breaks off can cut the settings short
-      if (await answer.json().then(() => true, () => false)) return;
-    } else if (answer && answer.status < 500) throw new Error(`Jellyfin's settings didn't load (${answer.status})`);
+    if (owed && (await inFull(await ask(SERVER_PATH)))) {
+      owed.done();
+      owed = undefined;
+    }
+    const answer = await ask(ENCODING_PATH);
+    if (await inFull(answer)) return owed?.done();
+    if (answer && !answer.ok && answer.status < 500) throw new Error(`Jellyfin's settings didn't load (${answer.status})`);
     await ctx.sleep(START_POLL_MS);
   }
   throw new Error("Jellyfin didn't finish starting");
@@ -348,11 +357,8 @@ async function restartJellyfin(ctx: HookContext, headers: Record<string, string>
   }
   await ctx.sleep(RESTART_GRACE_MS);
   await ctx.waitForApp("/health");
-  // Owed until Jellyfin is back: a start that never finishes leaves the restart to the next run. Its server
-  // settings show that, since video settings that can't be read would ask for another restart on every run.
-  await waitUntilStarted(ctx, headers, SERVER_PATH);
-  restart.done();
-  await waitUntilStarted(ctx, headers);
+  // Owed until Jellyfin is back: a start that never finishes leaves the restart to the next run
+  await waitUntilStarted(ctx, headers, restart);
 }
 
 export async function run(ctx: HookContext): Promise<void> {

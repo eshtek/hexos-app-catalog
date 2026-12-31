@@ -200,6 +200,8 @@ describe("the hook", () => {
     encodingStalls?: boolean;
     /** After a restart these settings come as a 200 that is cut short. */
     cutShortAfterRestart?: "encoding" | "all";
+    serverStatusAfterRestart?: number;
+    startingAfterRestart?: number;
     /** Jellyfin takes the restart and never finishes starting after it. */
     neverBack?: boolean;
     /** A run before this one left Jellyfin owing a restart. */
@@ -273,6 +275,7 @@ describe("the hook", () => {
         calls.push(`POST ${path}`);
         if (path === "/System/Restart" && world.restart === "unreachable") throw new Error("connection reset");
         if (path === "/System/Restart" && world.restart === "refused") return new Response(null, { status: 503 });
+        if (path === "/System/Restart" && world.startingAfterRestart) starting = world.startingAfterRestart;
         if (path === "/System/Restart" && world.neverBack) starting = Number.POSITIVE_INFINITY;
         const body = JSON.parse(String(init.body)) as Record<string, unknown>;
         posted[path] = body;
@@ -285,6 +288,7 @@ describe("the hook", () => {
       if (path.endsWith("/encoding") && world.encodingStalls) return stall(init?.signal);
       const cutShort = calls.includes("POST /System/Restart") ? world.cutShortAfterRestart : undefined;
       if (cutShort === "all" || (cutShort === "encoding" && path.endsWith("/encoding"))) return new Response('{"Hardware');
+      if (path === SERVER_PATH && world.serverStatusAfterRestart && calls.includes("POST /System/Restart")) return new Response(null, { status: world.serverStatusAfterRestart });
       if (path.endsWith("/network")) return Response.json(world.network ?? { KnownProxies: [], EnableIPv6: false });
       if (path.endsWith("/encoding") && world.encodingStatus) return new Response(null, { status: world.encodingStatus });
       if (path.endsWith("/encoding")) return Response.json(world.current ?? { HardwareAccelerationType: "none", TonemappingPeak: 100 });
@@ -792,6 +796,28 @@ describe("the hook", () => {
     );
     expect(passed).toBeGreaterThan(0);
     expect(passed).toBeLessThan((timeout * 1000) / 2);
+  });
+
+  test("server settings that fail after the restart don't ask for another one while the encoding settings load", async () => {
+    const network = { KnownProxies: [GATEWAY] };
+    const first = await hook({ vainfo: JASPER_LAKE, network, serverStatusAfterRestart: 500 });
+    expect(first.calls).toContain("POST /System/Restart");
+    expect(first.owed).toBe(false);
+    const next = await hook({ vainfo: JASPER_LAKE, current: first.saved[0], network, owed: first.owed });
+    expect(next.calls).not.toContain("POST /System/Restart");
+  });
+
+  test("a slow start and encoding settings that stay unreadable share one ten-minute wait", async () => {
+    const { slept, failure, owed } = await hook({
+      vainfo: JASPER_LAKE,
+      network: { KnownProxies: [GATEWAY] },
+      startingAfterRestart: 119,
+      cutShortAfterRestart: "encoding",
+    });
+    // 120 polls and the pause after the restart
+    expect(slept).toBeLessThanOrEqual(121);
+    expect(String(failure)).toContain("didn't finish starting");
+    expect(owed).toBe(false);
   });
 
   test("a start that hands over no settings in full leaves the restart owed", async () => {
