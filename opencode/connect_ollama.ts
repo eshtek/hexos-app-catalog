@@ -27,8 +27,6 @@ import type { HookContext } from "../_lib/hook_context";
 const APPS_UID = 568;
 /** The longest reply OpenCode asks for (packages/opencode/src/provider/transform.ts, OUTPUT_TOKEN_MAX). */
 const OUTPUT_TOKEN_MAX = 32_000;
-/** Sent to Ollama as reasoning_effort. A model that thinks does it before every step otherwise. */
-const NO_THINKING = { reasoningEffort: "none" };
 /** The mode OpenCode gives a file it makes. */
 const NEW_FILE_MODE = 0o644;
 /** OpenCode's settings files, the one it writes to first. */
@@ -85,29 +83,17 @@ function readSettings(path: string): { settings: Json } | { refused: string } {
   return { refused: "OpenCode's settings file has comments or isn't plain JSON, so HexOS won't rewrite it. Set Ollama as OpenCode's model in its own settings." };
 }
 
-/** Whether these settings say how much the model on Ollama should think. */
-function setsThinking(settings: Json, model: string): boolean {
-  let at: unknown = settings;
-  for (const key of ["provider", "ollama", "models", model, "options"]) at = isRecord(at) ? at[key] : undefined;
-  return isRecord(at) && "reasoningEffort" in at;
-}
-
 /**
  * The settings with Ollama as a provider and the model, everything else as it was. With
- * `contextLength`, this model's `limit` gets it; without, its limit is left alone. The model doesn't
- * think unless these settings say how much it should, or `keepThinking` says another file may.
+ * `contextLength`, this model's `limit` gets it; without, its entry is left alone.
  */
-export function withOllama(settings: Json, url: string, model: string, contextLength?: number, keepThinking = false): Json {
+export function withOllama(settings: Json, url: string, model: string, contextLength?: number): Json {
   const providers = isRecord(settings.provider) ? settings.provider : {};
   const ollama = isRecord(providers.ollama) ? providers.ollama : {};
   const options = isRecord(ollama.options) ? ollama.options : {};
   // Models the owner added to this provider, and their settings, stay
   const models = isRecord(ollama.models) ? ollama.models : {};
-  const saved = models[model] ?? { name: model };
-  const entry =
-    isRecord(saved) && !keepThinking && !setsThinking(settings, model)
-      ? { ...saved, options: { ...(isRecord(saved.options) ? saved.options : {}), ...NO_THINKING } }
-      : saved;
+  const entry = models[model] ?? { name: model };
   const sized =
     contextLength && isRecord(entry) ? { ...entry, limit: { ...(isRecord(entry.limit) ? entry.limit : {}), ...limitFor(contextLength) } } : entry;
   return {
@@ -211,29 +197,26 @@ export async function run(ctx: HookContext) {
   const path = `${folder}/${file}`;
   const read = readSettings(path);
   if ("refused" in read) refuse(ctx, read.refused, [{ label: "File", value: `${data.hostPath}/.config/opencode/${file}` }]);
-  // OpenCode merges its files key by key, so a default here would hide a choice in a lower one. A
-  // lower file HexOS can't read may hold one.
-  const keepThinking = FILES.filter((name) => name !== file).some((name) => {
-    const lower = readSettings(`${folder}/${name}`);
-    return "refused" in lower || setsThinking(lower.settings, model);
-  });
-  const next = withOllama(read.settings, url, model, contextLength, keepThinking);
-  // Without the containers, nothing can say whether OpenCode uses its settings, even unchanged ones
-  if (typeof ctx.restartApp !== "function" || typeof ctx.appContainers !== "function")
-    ctx.fail("This server's HexOS needs an update first. Try again after it updates.");
+  const next = withOllama(read.settings, url, model, contextLength);
   const note = `${folder}/${NOTE}`;
   const earlierNote = readNote(note);
-  if (JSON.stringify(next) === JSON.stringify(read.settings)) {
-    if (earlierNote !== undefined) {
-      const running = await runningContainers(ctx);
-      const noted = notedContainers(earlierNote);
-      if (!running || running.some((id) => !noted || noted.includes(id))) {
-        // One that names no containers gets today's, so the owner's restart clears it
-        if (running && !noted) nameContainers(note, running);
-        ctx.fail(NOT_RESTARTED);
-      }
-      dropNote(note);
+  const unchanged = JSON.stringify(next) === JSON.stringify(read.settings);
+  if (unchanged && earlierNote === undefined) {
+    await ctx.skipCheckpoint("configure", `OpenCode already uses ${model}`);
+    return;
+  }
+  // Without the containers, nothing can say whether OpenCode has read the settings
+  if (typeof ctx.restartApp !== "function" || typeof ctx.appContainers !== "function")
+    ctx.fail("This server's HexOS needs an update first. Try again after it updates.");
+  if (unchanged && earlierNote !== undefined) {
+    const running = await runningContainers(ctx);
+    const noted = notedContainers(earlierNote);
+    if (!running || running.some((id) => !noted || noted.includes(id))) {
+      // One that names no containers gets today's, so the owner's restart clears it
+      if (running && !noted) nameContainers(note, running);
+      ctx.fail(NOT_RESTARTED);
     }
+    dropNote(note);
     await ctx.skipCheckpoint("configure", `OpenCode already uses ${model}`);
     return;
   }

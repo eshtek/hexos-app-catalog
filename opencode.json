@@ -23,7 +23,7 @@
   },
   "script": {
     "version": "1.0.2",
-    "changeLog": "OpenCode opens in your workspace folder, ready to chat. To get answers sooner too, run Connect to Ollama again: the model then stops thinking before every step."
+    "changeLog": "OpenCode opens in your workspace folder, ready to chat."
   },
   "requirements": {
     "locations": [
