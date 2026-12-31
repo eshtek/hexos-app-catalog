@@ -78,6 +78,7 @@
             "model": "gemma4:e2b-it-q4_K_M",
             "sizeGB": 4.6,
             "minVramGB": 4,
+            "belowVramGB": 5,
             "contextK": 16,
             "memory": { "baseGB": 3.1, "perKGB": 0.007, "maxContextK": 128 }
           }
