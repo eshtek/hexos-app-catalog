@@ -624,7 +624,7 @@ if [ $# -gt 0 ]; then sh -c "$copy" sh "$to" "$@"; else find . -type f -exec sh 
   to,
   `to=$1; shift
 say() { printf "%s %s\\n" "$1" "$file"; }
-look() { LC_ALL=C stat -c "%s %i %.9Y %.9Z" "$to/$file"; }
+look() { find "$to/$file" -maxdepth 0 -printf "%s %i %T@ %C@"; }
 ripping() {
   since=$(ps -C abcde -o etimes= | sort -n | tail -n 1)
   [ -n "$since" ] && [ -n "$(find "$1" -newerct "$((since + 1)) seconds ago")" ]
@@ -908,8 +908,8 @@ const copyLooks = (path: string): Promise<string | undefined> =>
 
 /** A file the copy compared: its word, what its copy in Downloads looked like as `copyLooks` words it, and its name. */
 const comparedFile = (line: string) => {
-  const [, word, sizeAndInode, modified, changed, name] = line.match(/^(\S+) (\d+ \d+) (\d+\.\d{9}) (\d+\.\d{9}) \.\/(.+)$/) ?? [];
-  // Seconds with nine decimals, so without the point they are nanoseconds
+  const [, word, sizeAndInode, modified, changed, name] = line.match(/^(\S+) (\d+ \d+) (\d+\.\d{9})0 (\d+\.\d{9})0 \.\/(.+)$/) ?? [];
+  // find gives seconds with nine decimals and a zero, so without the point and the zero they are nanoseconds
   const ns = (time: string) => BigInt(time.replace(".", ""));
   return name && (word === MUSIC_NEW || word === MUSIC_SAME) ? { word, name, looks: `${sizeAndInode} ${ns(modified)} ${ns(changed)}` } : undefined;
 };

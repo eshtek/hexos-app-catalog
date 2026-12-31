@@ -97,7 +97,7 @@ describe("ripped CDs", () => {
       for (const [name, body] of Object.entries(tools)) writeFileSync(at("bin", name), `#!/bin/sh\n${body}\n`, { mode: 0o700 });
       const ran = Bun.spawnSync(copyMusicCommand(at("music"), at("completed", "music")), { env: { ...process.env, PATH: `${at("bin")}:${process.env.PATH}` } });
       rmSync(at("bin"), { recursive: true });
-      return ran.stdout.toString().replace(/ \d+ \d+ \d+\.\d{9} \d+\.\d{9} \.\//g, " ./");
+      return ran.stdout.toString().replace(/ \d+ \d+ \d+\.\d{10} \d+\.\d{10} \.\//g, " ./");
     };
     beforeEach(() => {
       dir = mkdtempSync(join(tmpdir(), "arm-music-"));
@@ -988,7 +988,7 @@ describe("a slow first start on hard drives", () => {
       if (url.endsWith("/start") && looking) return new Response(`7 1.0 1.0 01.flac\0${copySaid === "ripping" ? "hexos-abcde-runs\0" : ""}done\0`);
       if (url.endsWith("/start") && copying) {
         const file = statSync(join(dir, "arm", "completed", "music", "01.flac"), { bigint: true });
-        const time = (ns: bigint) => `${ns / 1_000_000_000n}.${String(ns % 1_000_000_000n).padStart(9, "0")}`;
+        const time = (ns: bigint) => `${ns / 1_000_000_000n}.${String(ns % 1_000_000_000n).padStart(9, "0")}0`;
         return new Response(copySaid ?? `hexos-music-new ${file.size} ${file.ino} ${time(file.mtimeNs)} ${time(file.ctimeNs)} ./01.flac\r\n`);
       }
       if (url.endsWith("/notifications/channels")) return Response.json([]);
