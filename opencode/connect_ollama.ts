@@ -22,6 +22,8 @@ import type { HookContext } from "../_lib/hook_context";
 const APPS_UID = 568;
 /** The longest reply OpenCode asks for (packages/opencode/src/provider/transform.ts, OUTPUT_TOKEN_MAX). */
 const OUTPUT_TOKEN_MAX = 32_000;
+/** Sent to Ollama as reasoning_effort. A model that thinks does it before every step otherwise. */
+const NO_THINKING = { reasoningEffort: "none" };
 /** The mode OpenCode gives a file it makes. */
 const NEW_FILE_MODE = 0o644;
 /** OpenCode's settings files, the one it writes to first. */
@@ -77,7 +79,8 @@ function readSettings(path: string): { settings: Json } | { refused: string } {
 
 /**
  * The settings with Ollama as a provider and the model, everything else as it was. With
- * `contextLength`, this model's `limit` gets it; without, its entry is left alone.
+ * `contextLength`, this model's `limit` gets it; without, its limit is left alone. The model doesn't
+ * think unless its entry already says how much it should.
  */
 export function withOllama(settings: Json, url: string, model: string, contextLength?: number): Json {
   const providers = isRecord(settings.provider) ? settings.provider : {};
@@ -85,7 +88,8 @@ export function withOllama(settings: Json, url: string, model: string, contextLe
   const options = isRecord(ollama.options) ? ollama.options : {};
   // Models the owner added to this provider, and their settings, stay
   const models = isRecord(ollama.models) ? ollama.models : {};
-  const entry = models[model] ?? { name: model };
+  const saved = models[model] ?? { name: model };
+  const entry = isRecord(saved) ? { ...saved, options: { ...NO_THINKING, ...(isRecord(saved.options) ? saved.options : {}) } } : saved;
   const sized =
     contextLength && isRecord(entry) ? { ...entry, limit: { ...(isRecord(entry.limit) ? entry.limit : {}), ...limitFor(contextLength) } } : entry;
   return {

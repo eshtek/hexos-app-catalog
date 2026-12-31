@@ -332,7 +332,7 @@ describe("OpenCode's link to Ollama", () => {
     npm: "@ai-sdk/openai-compatible",
     name: "Ollama",
     options: { baseURL: `${OLLAMA}/v1` },
-    models: { [MODEL]: { name: MODEL } },
+    models: { [MODEL]: { name: MODEL, options: { reasoningEffort: "none" } } },
   };
   /** What OpenCode 1.19.5 writes on its first start when its config folder has no settings file. */
   const SEEDED = JSON.stringify({ $schema: "https://opencode.ai/config.json" }, null, 2);
@@ -442,7 +442,7 @@ describe("OpenCode's link to Ollama", () => {
           npm: "@ai-sdk/openai-compatible",
           name: "My Ollama",
           options: { baseURL: `${OLLAMA}/v1`, timeout: 600000 },
-          models: { "qwen3:8b": { name: "Qwen", limit: { context: 32768 } }, [MODEL]: { name: MODEL } },
+          models: { "qwen3:8b": { name: "Qwen", limit: { context: 32768 } }, [MODEL]: { name: MODEL, options: { reasoningEffort: "none" } } },
         },
       },
       model: `ollama/${MODEL}`,
@@ -455,7 +455,7 @@ describe("OpenCode's link to Ollama", () => {
     const { folder, mounts } = openCode({ "opencode.jsonc": SEEDED });
     await connectOpenCode(harness({ mounts, contextLength: 65536 }).ctx);
     const saved = JSON.parse(real.readFileSync(join(folder, "opencode.jsonc"), "utf-8"));
-    expect(saved.provider.ollama.models).toEqual({ [MODEL]: { name: MODEL, limit: { context: 65536, output: 16384 } } });
+    expect(saved.provider.ollama.models).toEqual({ [MODEL]: { name: MODEL, options: { reasoningEffort: "none" }, limit: { context: 65536, output: 16384 } } });
   });
 
   test("the reply's share stops at OpenCode's own 32,000 on a large window", async () => {
@@ -481,7 +481,7 @@ describe("OpenCode's link to Ollama", () => {
     const saved = JSON.parse(real.readFileSync(join(folder, "opencode.json"), "utf-8"));
     expect(saved.provider.ollama.models).toEqual({
       "qwen3:8b": { name: "Qwen", limit: { context: 32768, output: 4096 } },
-      [MODEL]: { name: "Mine", tool_call: true, limit: { context: 32768, input: 6000, output: 8192 } },
+      [MODEL]: { name: "Mine", tool_call: true, options: { reasoningEffort: "none" }, limit: { context: 32768, input: 6000, output: 8192 } },
     });
   });
 
@@ -489,21 +489,28 @@ describe("OpenCode's link to Ollama", () => {
     const mine = { name: "Mine", limit: { context: 8192, output: 1024 } };
     const { folder, mounts } = openCode({ "opencode.json": JSON.stringify({ provider: { ollama: { models: { [MODEL]: mine } } } }, null, 2) });
     await connectOpenCode(harness({ mounts }).ctx);
-    expect(JSON.parse(real.readFileSync(join(folder, "opencode.json"), "utf-8")).provider.ollama.models[MODEL]).toEqual(mine);
+    expect(JSON.parse(real.readFileSync(join(folder, "opencode.json"), "utf-8")).provider.ollama.models[MODEL].limit).toEqual(mine.limit);
   });
 
   test.each([0, -1, 65536.5])("a context that isn't a whole number of tokens (%d) is left out", async (contextLength) => {
     const { folder, mounts } = openCode();
     await connectOpenCode(harness({ mounts, contextLength }).ctx);
-    expect(JSON.parse(real.readFileSync(join(folder, "opencode.json"), "utf-8")).provider.ollama.models).toEqual({ [MODEL]: { name: MODEL } });
+    expect(JSON.parse(real.readFileSync(join(folder, "opencode.json"), "utf-8")).provider.ollama.models).toEqual({ [MODEL]: { name: MODEL, options: { reasoningEffort: "none" } } });
   });
 
   test("the model the owner chose on Ollama, still downloading, gets the context too", async () => {
     const { folder, mounts } = openCode();
     await connectOpenCode(harness({ mounts, tags: [], wanted: "qwen3:8b", contextLength: 32768 }).ctx);
     expect(JSON.parse(real.readFileSync(join(folder, "opencode.json"), "utf-8")).provider.ollama.models).toEqual({
-      "qwen3:8b": { name: "qwen3:8b", limit: { context: 32768, output: 8192 } },
+      "qwen3:8b": { name: "qwen3:8b", options: { reasoningEffort: "none" }, limit: { context: 32768, output: 8192 } },
     });
+  });
+
+  test("how much the owner has the model think stays, beside its other options", async () => {
+    const mine = { name: "Mine", options: { reasoningEffort: "medium", temperature: 0.2 } };
+    const { folder, mounts } = openCode({ "opencode.json": JSON.stringify({ provider: { ollama: { models: { [MODEL]: mine } } } }, null, 2) });
+    await connectOpenCode(harness({ mounts }).ctx);
+    expect(JSON.parse(real.readFileSync(join(folder, "opencode.json"), "utf-8")).provider.ollama.models[MODEL]).toEqual(mine);
   });
 
   test("a run with the same context writes nothing and doesn't restart OpenCode", async () => {
