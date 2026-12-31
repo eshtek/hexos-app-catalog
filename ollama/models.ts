@@ -45,11 +45,11 @@ async function presentModels(url: string): Promise<string[]> {
 }
 
 /**
- * Gemma 4's two small models keep about 2 GB outside the graphics card. When the server is short of
+ * Gemma 4's two small models, by Ollama's own names, keep about 2 GB outside the graphics card. When the server is short of
  * free memory Ollama copies that part into memory it can't give back, and a server with 8 GB runs
  * out. Saved in the model, `use_mmap` keeps that part read from the disk, for every app that uses it.
  */
-const KEEPS_PART_OFF_CARD = /^gemma4:e[24]b(-|$)/;
+const KEEPS_PART_OFF_CARD = /^(?:(?:registry\.ollama\.ai\/)?library\/)?gemma4:e[24]b(?:-|$)/i;
 
 /** Saves `use_mmap` in a model that needs it, under its own name. One the owner set stays. */
 async function saveMemorySetting(url: string, model: string): Promise<void> {
@@ -79,10 +79,15 @@ export async function download(ctx: HookContext) {
     await ctx.skipCheckpoint("download", "No model is chosen yet. Choose one from this tab.");
     return;
   }
-  // The model works without the setting, so a failed save doesn't fail the download
-  const saved = () => saveMemorySetting(url, model).then(() => "", () => ". HexOS couldn't save its memory setting");
+  const saveSetting = () =>
+    saveMemorySetting(url, model).catch((error: unknown) =>
+      ctx.fail(`Ollama has ${model}, but HexOS couldn't save its memory setting. Run Download your model again. It won't download twice.`, [
+        { label: "Reason", value: error instanceof Error ? error.message : String(error) },
+      ]),
+    );
   if ((await presentModels(url)).includes(model)) {
-    await ctx.skipCheckpoint("download", `Ollama already has ${model}${await saved()}`);
+    await saveSetting();
+    await ctx.skipCheckpoint("download", `Ollama already has ${model}`);
     return;
   }
 
@@ -134,7 +139,8 @@ export async function download(ctx: HookContext) {
     }
   }
   if (!finished) ctx.fail(`The download of ${model} stopped early. Run this again and it picks up where it stopped.`);
-  await ctx.emitCheckpoint("download", `Ollama has ${model}${await saved()}`, 99);
+  await saveSetting();
+  await ctx.emitCheckpoint("download", `Ollama has ${model}`, 99);
 }
 
 /** Lets the owner pick any model their card can run, which then downloads in the background. */

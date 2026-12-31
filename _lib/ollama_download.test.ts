@@ -12,7 +12,7 @@ let present: string[];
 let parameters: string | undefined;
 let created: object[];
 let createStatus: number;
-let messages: string[];
+let pulls: number;
 
 const ctx = {
   host: "10.0.0.5",
@@ -23,9 +23,7 @@ const ctx = {
     percents.push(percent);
   },
   updateCheckpointMessage: async () => {},
-  emitCheckpoint: async (_id: string, message: string) => {
-    messages.push(message);
-  },
+  emitCheckpoint: async () => {},
   skipCheckpoint: async () => {},
   fail: (message: string) => {
     throw new Error(message);
@@ -38,7 +36,7 @@ beforeEach(() => {
   parameters = undefined;
   created = [];
   createStatus = 200;
-  messages = [];
+  pulls = 0;
   spyOn(globalThis, "fetch").mockImplementation((async (url: string, init?: RequestInit) => {
     if (url.endsWith("/api/tags")) return Response.json({ models: present.map((name) => ({ name })) });
     if (url.endsWith("/api/show")) return Response.json({ parameters });
@@ -46,6 +44,7 @@ beforeEach(() => {
       created.push(JSON.parse(String(init?.body)));
       return Response.json({ status: "success" }, { status: createStatus });
     }
+    pulls++;
     const body = pullLines.map((line) => `${JSON.stringify(line)}\n`).join("");
     return new Response(new Blob([body]).stream());
   }) as typeof fetch);
@@ -116,11 +115,29 @@ describe("the memory setting of Gemma 4's small models", () => {
     expect(created).toEqual(saved(wanted));
   });
 
-  test("doesn't fail a good download when it can't be saved", async () => {
+  test("fails the run when it can't be saved, and the next run saves it without a download", async () => {
     wanted = "gemma4:e2b";
     createStatus = 500;
+    const said = "Ollama has gemma4:e2b, but HexOS couldn't save its memory setting. Run Download your model again. It won't download twice.";
+    await expect(download(ctx)).rejects.toThrow(said);
+    expect(pulls).toBe(1);
+    present = [wanted];
+    await expect(download(ctx)).rejects.toThrow(said);
+    createStatus = 200;
     await download(ctx);
-    expect(messages).toEqual(["Ollama has gemma4:e2b. HexOS couldn't save its memory setting"]);
+    expect(created).toHaveLength(3);
+    expect(pulls).toBe(1);
+  });
+
+  test("is for each way Ollama's own two models are named, and no one else's", async () => {
+    const own = ["Gemma4:E2B", "library/gemma4:e4b", "registry.ollama.ai/library/gemma4:e2b-it-q4_K_M"];
+    const others = ["gemma4", "gemma4:e2bx", "someone/gemma4:e2b", "hf.co/library/gemma4:e2b", "mygemma4:e4b"];
+    for (const model of [...own, ...others]) {
+      created = [];
+      wanted = model;
+      await download(ctx);
+      expect([model, created.length]).toEqual([model, own.includes(model) ? 1 : 0]);
+    }
   });
 
   test("stays as the owner set it", async () => {
