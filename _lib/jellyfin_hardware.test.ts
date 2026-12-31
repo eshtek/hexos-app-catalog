@@ -1,6 +1,6 @@
 import { Database } from "bun:sqlite";
-import { afterEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { encodingSettings, type Gpu, parseVainfo, run, testEncode } from "../jellyfin/hardware_transcoding";
@@ -135,6 +135,45 @@ describe("the hook", () => {
     globalThis.fetch = realFetch;
   });
 
+  /** Time that only passes when an answer runs into its limit. Resolves to how much passed. */
+  const withoutWaiting = async (work: () => Promise<void>): Promise<number> => {
+    let passed = 0;
+    const start = Date.now();
+    const clock = spyOn(Date, "now").mockImplementation(() => start + passed);
+    const limit = spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
+      const controller = new AbortController();
+      setTimeout(() => {
+        // An answer that came in time leaves nothing to abort
+        if (controller.signal.reason === undefined) controller.abort(new DOMException("timed out", "TimeoutError"));
+      }, 1);
+      controller.signal.addEventListener("abort", () => {
+        if (stalled.delete(controller.signal)) passed += ms;
+      });
+      return controller.signal;
+    });
+    try {
+      await work();
+    } finally {
+      clock.mockRestore();
+      limit.mockRestore();
+      stalled.clear();
+    }
+    return passed;
+  };
+  const stalled = new Set<AbortSignal>();
+  /** A 200 whose body never ends, until the caller gives up on it. */
+  const stall = (signal: AbortSignal | null | undefined) =>
+    new Response(
+      new ReadableStream({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode('{"Hardware'));
+          if (!signal) return;
+          stalled.add(signal);
+          signal.addEventListener("abort", () => controller.error(signal.reason));
+        },
+      }),
+    );
+
   interface World {
     current?: Record<string, unknown>;
     nvidia?: boolean;
@@ -157,8 +196,10 @@ describe("the hook", () => {
     startingStatus?: number;
     /** Only the encoding settings fail, every time, with this status. */
     encodingStatus?: number;
-    /** After a restart the encoding settings come as a 200 that is cut short. */
-    cutShortAfterRestart?: boolean;
+    /** The encoding settings come as a 200 whose body never ends. */
+    encodingStalls?: boolean;
+    /** After a restart these settings come as a 200 that is cut short. */
+    cutShortAfterRestart?: "encoding" | "all";
     /** Jellyfin takes the restart and never finishes starting after it. */
     neverBack?: boolean;
     /** A run before this one left Jellyfin owing a restart. */
@@ -241,9 +282,11 @@ describe("the hook", () => {
         }
         return new Response(null, { status: 204 });
       }
+      if (path.endsWith("/encoding") && world.encodingStalls) return stall(init?.signal);
+      const cutShort = calls.includes("POST /System/Restart") ? world.cutShortAfterRestart : undefined;
+      if (cutShort === "all" || (cutShort === "encoding" && path.endsWith("/encoding"))) return new Response('{"Hardware');
       if (path.endsWith("/network")) return Response.json(world.network ?? { KnownProxies: [], EnableIPv6: false });
       if (path.endsWith("/encoding") && world.encodingStatus) return new Response(null, { status: world.encodingStatus });
-      if (path.endsWith("/encoding") && world.cutShortAfterRestart && calls.includes("POST /System/Restart")) return new Response('{"Hardware');
       if (path.endsWith("/encoding")) return Response.json(world.current ?? { HardwareAccelerationType: "none", TonemappingPeak: 100 });
       return Response.json(world.server ?? { RemoteClientBitrateLimit: 0, ServerName: "Mine" });
     }) as typeof fetch;
@@ -735,11 +778,40 @@ describe("the hook", () => {
     expect(String(failure)).toContain("didn't finish starting");
   });
 
-  test("settings that come cut short after a restart leave it owed", async () => {
-    const { calls, failure, owed } = await hook({ vainfo: JASPER_LAKE, cutShortAfterRestart: true });
+  test("encoding settings that never finish coming cost no stream limit and no owed restart, and stay within the hook's time", async () => {
+    let result: Awaited<ReturnType<typeof hook>> | undefined;
+    const passed = await withoutWaiting(async () => {
+      result = await hook({ vainfo: JASPER_LAKE, encodingStalls: true, owed: true });
+    });
+    expect(result?.posted[SERVER_PATH]).toEqual({ RemoteClientBitrateLimit: 20_000_000, ServerName: "Mine" });
+    expect(result?.calls).toContain("POST /System/Restart");
+    expect(result?.owed).toBe(false);
+    expect(String(result?.failure)).toContain("didn't finish starting");
+    const { timeout } = JSON.parse(readFileSync(join(import.meta.dir, "../jellyfin.json"), "utf8")).hooks.find(
+      (one: { id: string }) => one.id === "hardware-transcoding",
+    );
+    expect(passed).toBeGreaterThan(0);
+    expect(passed).toBeLessThan((timeout * 1000) / 2);
+  });
+
+  test("a start that hands over no settings in full leaves the restart owed", async () => {
+    const { calls, failure, owed } = await hook({ vainfo: JASPER_LAKE, cutShortAfterRestart: "all" });
     expect(calls).toContain("POST /System/Restart");
     expect(String(failure)).toContain("didn't finish starting");
     expect(owed).toBe(true);
+  });
+
+  test.each([
+    { what: "cut short after the restart", world: { cutShortAfterRestart: "encoding" } },
+    { what: "failing all along", world: { encodingStatus: 500, owed: true } },
+  ] as const)("with only the encoding settings $what, the restart is done and the next run makes no other", async ({ world }) => {
+    const network = { KnownProxies: [GATEWAY] };
+    const first = await hook({ vainfo: JASPER_LAKE, network, ...world });
+    expect(first.calls).toContain("POST /System/Restart");
+    expect(String(first.failure)).toContain("didn't finish starting");
+    expect(first.owed).toBe(false);
+    const next = await hook({ vainfo: JASPER_LAKE, network, encodingStatus: 500, owed: first.owed });
+    expect(next.calls).not.toContain("POST /System/Restart");
   });
 
   test.each([401, 403])("a key Jellyfin turns down (%d) fails at once and changes nothing", async (startingStatus) => {

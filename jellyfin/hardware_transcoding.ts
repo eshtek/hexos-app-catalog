@@ -30,6 +30,8 @@ const RESTART_GRACE_MS = 5_000;
 /** Ten minutes for Jellyfin's start, which can upgrade its database on a slow server. */
 const START_POLLS = 120;
 const START_POLL_MS = 5_000;
+/** For a whole answer from Jellyfin, its body included: one that never ends must not use up the hook's time. */
+const ANSWER_TIMEOUT_MS = 30_000;
 const TEST_SOURCE = ["-f", "lavfi", "-i", "testsrc2=size=1920x1080:rate=24", "-t", "1"];
 const TEST_OUTPUT = ["-b:v", "8M", "-maxrate", "8M", "-f", "null", "-"];
 
@@ -241,6 +243,9 @@ class SettingsRefused extends Error {}
 const saveError = (message: string, status: number): Error =>
   status < 500 ? new SettingsRefused(`${message} (${status})`) : new Error(`${message} (${status})`);
 
+const askJellyfin = (ctx: HookContext, path: string, init: RequestInit): Promise<Response> =>
+  fetch(`${ctx.baseUrl}${path}`, { ...init, signal: AbortSignal.timeout(ANSWER_TIMEOUT_MS) });
+
 /** The restart Jellyfin owes, kept on disk: the saved settings alone would tell the next run that all is done. */
 function restartOwed(ctx: HookContext) {
   const path = `${configMount(ctx)?.localPath}${RESTART_OWED_RELATIVE}`;
@@ -299,12 +304,12 @@ async function dockerGateway(ctx: HookContext): Promise<string | undefined> {
  */
 async function limitRemoteStreams(ctx: HookContext, headers: Record<string, string>, restart: RestartOwed): Promise<void> {
   const load = async <T>(path: string): Promise<T> => {
-    const answer = await fetch(`${ctx.baseUrl}${path}`, { headers });
+    const answer = await askJellyfin(ctx, path, { headers });
     if (!answer.ok) throw new Error(`Jellyfin's settings didn't load (${answer.status})`);
     return (await answer.json()) as T;
   };
   const save = async (path: string, body: unknown): Promise<void> => {
-    const answer = await fetch(`${ctx.baseUrl}${path}`, { method: "POST", headers, body: JSON.stringify(body) });
+    const answer = await askJellyfin(ctx, path, { method: "POST", headers, body: JSON.stringify(body) });
     if (!answer.ok) throw saveError("Jellyfin refused its settings", answer.status);
   };
 
@@ -321,9 +326,11 @@ async function limitRemoteStreams(ctx: HookContext, headers: Record<string, stri
  * Jellyfin calls itself healthy while it still starts, so only settings it hands over count as started.
  * An answer in the 400s stays the same however long this waits.
  */
-async function waitUntilStarted(ctx: HookContext, headers: Record<string, string>): Promise<void> {
-  for (let poll = 0; poll < START_POLLS; poll += 1) {
-    const answer = await fetch(`${ctx.baseUrl}${ENCODING_PATH}`, { headers }).catch(() => null);
+async function waitUntilStarted(ctx: HookContext, headers: Record<string, string>, path = ENCODING_PATH): Promise<void> {
+  // An answer that never ends takes far longer than a poll, so the time counts too
+  const giveUpAt = Date.now() + START_POLLS * START_POLL_MS;
+  for (let poll = 0; poll < START_POLLS && Date.now() < giveUpAt; poll += 1) {
+    const answer = await askJellyfin(ctx, path, { headers }).catch(() => null);
     if (answer?.ok) {
       // A start that breaks off can cut the settings short
       if (await answer.json().then(() => true, () => false)) return;
@@ -334,16 +341,18 @@ async function waitUntilStarted(ctx: HookContext, headers: Record<string, string
 }
 
 async function restartJellyfin(ctx: HookContext, headers: Record<string, string>, restart: RestartOwed, refused?: () => Promise<void>): Promise<void> {
-  const answer = await fetch(`${ctx.baseUrl}/System/Restart`, { method: "POST", headers, body: "{}" }).catch(() => null);
+  const answer = await askJellyfin(ctx, "/System/Restart", { method: "POST", headers, body: "{}" }).catch(() => null);
   if (!answer?.ok) {
     await refused?.().catch((error: unknown) => ctx.log(`Jellyfin's settings from before weren't put back: ${error}`));
     throw new Error(`Jellyfin refused to restart (${answer?.status ?? "no answer"})`);
   }
   await ctx.sleep(RESTART_GRACE_MS);
   await ctx.waitForApp("/health");
-  await waitUntilStarted(ctx, headers);
-  // Owed until Jellyfin is back: a start that never finishes leaves the restart to the next run
+  // Owed until Jellyfin is back: a start that never finishes leaves the restart to the next run. Its server
+  // settings show that, since video settings that can't be read would ask for another restart on every run.
+  await waitUntilStarted(ctx, headers, SERVER_PATH);
   restart.done();
+  await waitUntilStarted(ctx, headers);
 }
 
 export async function run(ctx: HookContext): Promise<void> {
@@ -379,11 +388,11 @@ export async function run(ctx: HookContext): Promise<void> {
 
 /** Resolves what to do when Jellyfin refuses the restart that what was saved here needs. */
 async function enableHardware(ctx: HookContext, headers: Record<string, string>, card: VideoCard, restart: RestartOwed): Promise<(() => Promise<void>) | undefined> {
-  const answer = await fetch(`${ctx.baseUrl}${ENCODING_PATH}`, { headers });
+  const answer = await askJellyfin(ctx, ENCODING_PATH, { headers });
   if (!answer.ok) throw new Error(`Jellyfin's encoding settings didn't load (${answer.status})`);
   const current = (await answer.json()) as EncodingOptions;
   const save = async (settings: EncodingOptions): Promise<void> => {
-    const saved = await fetch(`${ctx.baseUrl}${ENCODING_PATH}`, {
+    const saved = await askJellyfin(ctx, ENCODING_PATH, {
       method: "POST",
       headers,
       body: JSON.stringify({ ...current, ...settings }),
