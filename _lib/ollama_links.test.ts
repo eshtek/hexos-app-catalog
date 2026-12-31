@@ -513,6 +513,62 @@ describe("OpenCode's link to Ollama", () => {
     expect(JSON.parse(real.readFileSync(join(folder, "opencode.json"), "utf-8")).provider.ollama.models[MODEL]).toEqual(mine);
   });
 
+  /** Settings with this model's options. */
+  const thinks = (options: Record<string, unknown>) => JSON.stringify({ provider: { ollama: { models: { [MODEL]: { name: "Mine", options } } } } }, null, 2);
+  const optionsIn = (path: string) => JSON.parse(real.readFileSync(path, "utf-8")).provider.ollama.models[MODEL].options;
+
+  // OpenCode 1.19.5 merges config.json, opencode.json and opencode.jsonc key by key, a later one winning (loadGlobal in packages/opencode/src/config/config.ts).
+  const PAIRS = [
+    ["opencode.json", "opencode.jsonc"],
+    ["config.json", "opencode.jsonc"],
+    ["config.json", "opencode.json"],
+  ] as const;
+
+  test.each(PAIRS)("how much the model thinks, set in %s, isn't hidden by a default in %s", async (lower, higher) => {
+    const text = thinks({ reasoningEffort: "medium" });
+    const { folder, mounts } = openCode({ [lower]: text, [higher]: SEEDED });
+    await connectOpenCode(harness({ mounts }).ctx);
+    expect(JSON.parse(real.readFileSync(join(folder, higher), "utf-8")).model).toBe(`ollama/${MODEL}`);
+    expect(optionsIn(join(folder, higher))).toBeUndefined();
+    expect(real.readFileSync(join(folder, lower), "utf-8")).toBe(text);
+  });
+
+  test("a lower file HexOS can't read as plain JSON may hold a choice, so no default is added", async () => {
+    const text = `{ // the owner's\n${thinks({ reasoningEffort: "medium" }).slice(1)}`;
+    const { folder, mounts } = openCode({ "opencode.json": text, "opencode.jsonc": SEEDED });
+    await connectOpenCode(harness({ mounts }).ctx);
+    expect(optionsIn(join(folder, "opencode.jsonc"))).toBeUndefined();
+    expect(real.readFileSync(join(folder, "opencode.json"), "utf-8")).toBe(text);
+  });
+
+  test("a lower file that doesn't say how much the model thinks leaves the default in", async () => {
+    const { folder, mounts } = openCode({ "opencode.json": thinks({ temperature: 0.2 }), "opencode.jsonc": SEEDED });
+    await connectOpenCode(harness({ mounts }).ctx);
+    expect(optionsIn(join(folder, "opencode.jsonc"))).toEqual({ reasoningEffort: "none" });
+  });
+
+  test.each([
+    [{ temperature: 0.2, reasoningEffort: "medium" }],
+    [{ reasoningEffort: "medium", temperature: 0.2 }],
+  ])("options the owner set, in the order %j, cause no rewrite or restart, and a new context does", async (options) => {
+    const { folder, mounts } = openCode({ "opencode.json": thinks(options) });
+    const path = join(folder, "opencode.json");
+    // Linked once by hand, so only the options can differ from what the link writes
+    const linked = JSON.parse(thinks(options));
+    linked.provider.ollama = { models: linked.provider.ollama.models, npm: ours.npm, name: ours.name, options: ours.options };
+    linked.model = `ollama/${MODEL}`;
+    const text = JSON.stringify(linked, null, 2);
+    real.writeFileSync(path, text);
+    const same = harness({ mounts });
+    await connectOpenCode(same.ctx);
+    expect(real.readFileSync(path, "utf-8")).toBe(text);
+    expect(same.restarts()).toBe(0);
+    const changed = harness({ mounts, contextLength: 32768 });
+    await connectOpenCode(changed.ctx);
+    expect(JSON.stringify(optionsIn(path))).toBe(JSON.stringify(options));
+    expect(changed.restarts()).toBe(1);
+  });
+
   test("a run with the same context writes nothing and doesn't restart OpenCode", async () => {
     const { folder, mounts } = openCode();
     await connectOpenCode(harness({ mounts, contextLength: 32768 }).ctx);
