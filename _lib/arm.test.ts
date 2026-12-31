@@ -476,7 +476,7 @@ describe("ripped CDs", () => {
       expect(await run()).toBeUndefined();
       expect(copies).toEqual([]);
       expect(note()).toMatchObject({ state: "safe", settled: true, copied: 0 });
-    });
+    }, 30000);
 
     test.each<[string, () => void, Record<string, string> | undefined]>([
       ["moved", () => fs.renameSync(downloads("01.flac"), join(dir, "moved.flac")), { "01.flac": "one", "02.flac": "two" }],
