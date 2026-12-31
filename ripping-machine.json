@@ -12,7 +12,7 @@
     "sources": ["https://github.com/uprightbass360/automatic-ripping-machine-neu", "https://github.com/uprightbass360/automatic-ripping-machine-ui"]
   },
   "script": {
-    "version": "1.0.7",
+    "version": "1.0.8",
     "changeLog": "Ripped CDs are saved in Downloads, under arm/completed/music. Run Copy ripped CDs to Downloads to copy out the ones you ripped before."
   },
   "installation_questions": [
