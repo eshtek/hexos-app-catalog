@@ -1,15 +1,24 @@
 // Away, the front door gives every link to Wings the visitor's own address (nginx runs this, see front.conf).
 //
 // The panel writes a link with the address its node was saved with, which an owner may have changed
-// and an install keeps when the server's own changes. So a link is known by Wings' port, whatever
-// its host. An https address stays: an https page may open it, and Wings may answer it there itself.
+// and an install keeps when the server's own changes. So a link is known by Wings' port and what the
+// panel puts around it, whatever its host. Any other address in a page is the owner's own text and
+// stays. An https address stays too: an https page may open it, and Wings may answer it there itself.
 const chunks = [];
 
-const links = (r, text) =>
-  text.replace(
-    new RegExp("(http|ws)(:\\\\?/\\\\?/)[\\w.-]+:" + r.variables.wings_address.split(":")[1] + "(?!\\d)", "g"),
-    (_, scheme, slashes) => scheme + "s" + slashes + r.variables.away,
+// The links a panel writes, with plain or JSON-escaped slashes: the console, uploads and downloads, and
+// the check behind Pelican's node health icon (node-client-connectivity.blade.php).
+const links = (r, text) => {
+  const address = "(://)[\\w.-]+:" + r.variables.wings_address.split(":")[1];
+  return [
+    "(ws)" + address + "(?=/api/servers/[0-9a-f-]+/ws[\"'&\\\\])",
+    "(http)" + address + "(?=/(?:upload/file|download/file|download/backup)\\?token=)",
+    "(?<=fetch\\(')(http)" + address + "(?=', \\{ mode: 'no-cors')",
+  ].reduce(
+    (page, link) => page.replace(new RegExp(link.replace(/\//g, "\\\\?/"), "g"), (_, scheme, slashes) => scheme + "s" + slashes + r.variables.away),
+    text,
   );
+};
 
 const changes = (r) => r.variables.away && /^(text\/html|application\/json)/.test(r.headersOut["Content-Type"]);
 

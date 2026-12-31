@@ -81,7 +81,7 @@ for (const app of PANELS) {
       const node = `nas.local:${wingsPort}`;
       const json = JSON.stringify({ socket: `ws://${node}/api/servers/1a2b/ws`, url: `http://${node}/upload/file?token=é` });
       const escaped = json.replaceAll("/", "\\/");
-      const html = `<p>\u00e9</p><script>fetch('http://${node}', {}); new WebSocket("ws://${node}/api/servers/1a2b/ws")</script>`;
+      const html = `<p>\u00e9</p><script>fetch('http://${node}', { mode: 'no-cors' }); new WebSocket("ws://${node}/api/servers/1a2b/ws")</script>`;
 
       test("away, its console and file links carry the visitor's address", () => {
         for (const page of [json, escaped, html]) {
@@ -90,6 +90,7 @@ for (const app of PANELS) {
           expect(seen).not.toContain("nas.local");
         }
         expect(at("panel.example.com").location(`http://${node}/download/file?token=x`)).toBe("https://panel.example.com/download/file?token=x");
+        expect(at("panel.example.com").location(`http://${node}/download/backup?token=x`)).toBe("https://panel.example.com/download/backup?token=x");
       });
 
       test("at home, every page and redirect is as the panel wrote it", () => {
@@ -102,6 +103,27 @@ for (const app of PANELS) {
         expect(at("panel.example.com").page(page)).toBe(page);
         expect(at("panel.example.com").location("https://panel.example.com/login")).toBe("https://panel.example.com/login");
         expect(at("panel.example.com").location(undefined)).toBe("");
+      });
+
+      // The panel's own link is in the same answer, so the page is one that does get changed
+      const text = (words: string) => JSON.stringify({ description: words, socket: `ws://${node}/api/servers/1a2b/ws` });
+      const onlySocket = (page: string) => page.replace(`ws://${node}/api`, "wss://panel.example.com/api");
+
+      test("a guide link in a server's description stays, at home and away, on Wings' port too", () => {
+        for (const page of [text(`Guide: http://guide.lan:${wingsPort}/help`), text(`Guide: http://${node}/help`)]) {
+          expect(at("").page(page, "application/json")).toBe(page);
+          expect(at("panel.example.com").page(page, "application/json")).toBe(onlySocket(page));
+          const slashed = page.replaceAll("/", "\\/");
+          expect(at("panel.example.com").page(slashed, "application/json")).toBe(onlySocket(page).replaceAll("/", "\\/"));
+        }
+        expect(at("panel.example.com").location(`http://guide.lan:${wingsPort}/help`)).toBe(`http://guide.lan:${wingsPort}/help`);
+      });
+
+      test("a bare address on Wings' port in a text stays, at home and away", () => {
+        for (const words of [`Wings is at http://${node}`, `'http://${node}' and ws://${node}/`, `http://guide.lan:${wingsPort}`]) {
+          expect(at("").page(text(words), "application/json")).toBe(text(words));
+          expect(at("panel.example.com").page(text(words), "application/json")).toBe(onlySocket(text(words)));
+        }
       });
 
       test("away, a file or script passes through as it came", () => {
