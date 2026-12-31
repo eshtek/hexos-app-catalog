@@ -1000,9 +1000,9 @@ describe("a slow first start on hard drives", () => {
   });
 
   /** `drives` is what each check of drives and rips gives, and the last one stands for every later check. A `dir` of the test's own is kept for its next run. */
-  type ArmServer = { drives?: Array<string | Error>; armYaml?: string; newDrive?: string; dir?: string };
+  type ArmServer = { startMs?: number; drives?: Array<string | Error>; armYaml?: string; newDrive?: string; dir?: string };
   /**
-   * Runs the setup step against a ripper that answers 15 minutes after each new container is made.
+   * Runs the setup step against a ripper that answers `startMs` (15 minutes) after each new container is made.
    * `setupComplete` answers the ripper's own setup-complete request; the dashboard refuses every connection.
    */
   const runConfigure = async (setupComplete: () => Response, copySaid?: string | null, server: ArmServer = {}) => {
@@ -1015,7 +1015,9 @@ describe("a slow first start on hard drives", () => {
     writeFileSync(join(dir, "arm", "completed", "music", "01.flac"), "a track");
     const chown = spyOn(fs, "chownSync").mockImplementation(() => undefined);
     setSystemTime(new Date("2026-12-10T12:00:00Z"));
-    let readyAt = Date.now() + 15 * MINUTE;
+    const began = Date.now();
+    const startMs = server.startMs ?? 15 * MINUTE;
+    let readyAt = began + startMs;
     let restarts = 0;
     let checks = 0;
     const reached: string[] = [];
@@ -1080,7 +1082,7 @@ describe("a slow first start on hard drives", () => {
       restartApp: async () => {
         restarts++;
         order.push("restarted");
-        readyAt = Date.now() + 15 * MINUTE;
+        readyAt = Date.now() + startMs;
       },
     };
     try {
@@ -1090,7 +1092,7 @@ describe("a slow first start on hard drives", () => {
       );
       const saved = (name: string) => readFileSync(join(dir, "config", name), "utf-8");
       const makemkv = join(dir, "makemkv", "settings.conf");
-      return { error, restarts, reached, setupRequests, order, armYaml: saved("arm.yaml"), abcdeConf: saved("abcde.conf"), makemkv: existsSync(makemkv) ? readFileSync(makemkv, "utf-8") : "" };
+      return { error, tookMs: Date.now() - began, restarts, reached, setupRequests, order, armYaml: saved("arm.yaml"), abcdeConf: saved("abcde.conf"), makemkv: existsSync(makemkv) ? readFileSync(makemkv, "utf-8") : "" };
     } finally {
       respond.mockRestore();
       chown.mockRestore();
@@ -1284,10 +1286,15 @@ describe("a slow first start on hard drives", () => {
     expect(run.reached).not.toContain("handoff");
   });
 
-  test("the setup step's timeout covers the install's wait and the restart's", () => {
+  test("the setup step's timeout covers a slow start and both restarts of a new drive that needs MakeMKV's workaround", async () => {
     const hook = script.hooks.find((candidate: { id: string }) => candidate.id === "configure-arm");
-    // Two waits for a new ripper, MakeMKV's drive scan and the copy of ripped CDs (up to about 5 minutes each)
-    expect(hook.timeout * 1000).toBeGreaterThanOrEqual(2 * RIPPER_START_WAIT_MS + 10 * MINUTE);
+    const unseen = "hexos-drive-unseen\r\nhexos-drives-checked\r\n";
+    const run = await runConfigure(() => Response.json({ success: true }), undefined, { startMs: 19 * MINUTE, drives: [unseen, unseen, "hexos-drives-checked\r\n"], newDrive: "NEW_DRIVE" });
+    expect(run).toMatchObject({ error: undefined, restarts: 2 });
+    expect(run.tookMs).toBeGreaterThanOrEqual(57 * MINUTE);
+    expect(hook.timeout * 1000).toBeGreaterThan(run.tookMs);
+    // Three waits for a new ripper, 5 minutes each for the copy of ripped CDs and MakeMKV's scan, and an estimated 5 for the restarts
+    expect(hook.timeout * 1000).toBeGreaterThanOrEqual(3 * RIPPER_START_WAIT_MS + 15 * MINUTE);
   });
 
   test("the dashboard starts only once the ripper answers", async () => {
