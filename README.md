@@ -106,7 +106,7 @@ Install scripts are JSON configurations that automate app deployment on HexOS â€
 | [Sure](sure.json) | Financial planning software |
 | [Stardew Valley](stardew-valley.json) | Dedicated farm friends join with an invite code, any time |
 | [Swiparr](swiparr.json) | Collaborative content watching decision software |
-| [Syncthing](syncthing.json) | Continuous file synchronization |
+| [Syncthing](syncthing.json) | Continuous file synchronization ([notes](syncthing/README.md)) |
 | [Vikunja](vikunja.json) | Task manager with lists |
 | [Tautulli](tautulli.json) | Watch history and stats for Plex |
 | [UniFi Protect Backup](unifi-protect-backup.json) | Backs up UniFi Protect camera events |
