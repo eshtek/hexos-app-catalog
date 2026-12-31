@@ -88,7 +88,7 @@ describe("the catalog's hooks", () => {
 
   test.each([
     ["emby", "Also limits streams from outside your network to 20 Mbps."],
-    ["plex", "On a newly claimed server, limits streams from outside your network to 20 Mbps."],
+    ["plex", "Sets the name and a 20 Mbps remote stream limit unless HexOS sees the server is already claimed."],
   ])("Pre-configure %s gives the applicable remote stream limit in a sentence of its own", (app, limit) => {
     const script = scripts.find((each) => each.app === app)?.script;
     const summary = (script?.hooks as Hook[]).find((each) => each.id === `configure-${app}`)?.summary;
