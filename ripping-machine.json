@@ -13,7 +13,7 @@
   },
   "script": {
     "version": "1.0.7",
-    "changeLog": "Ripped CDs are saved in Downloads, under arm/completed/music. Run Pre-configure Automatic Ripping Machine to copy out the ones you ripped before."
+    "changeLog": "Ripped CDs are saved in Downloads, under arm/completed/music. Run Copy ripped CDs to Downloads to copy out the ones you ripped before."
   },
   "installation_questions": [
     {
@@ -120,6 +120,18 @@
       "script": "arm/configure.ts",
       "entrypoint": "configure",
       "timeout": 3000,
+      "retries": 0
+    },
+    {
+      "id": "copy-music",
+      "title": "Copy ripped CDs to Downloads",
+      "description": "Copying ripped CDs to Downloads",
+      "summary": "Copies CDs that are only inside the app to arm/completed/music in Downloads. It never replaces a file and doesn't restart the app.",
+      "rerun": "converge",
+      "surfaces": ["card"],
+      "script": "arm/configure.ts",
+      "entrypoint": "copyMusic",
+      "timeout": 3600,
       "retries": 0
     },
     {
