@@ -682,6 +682,8 @@ export interface MusicResult {
   at: number;
   /** No CD was being ripped at the end. */
   settled?: boolean;
+  /** The mark HexOS gave this check before a stop (`ctx.inputs.mark`), so it can tell the note from another copy's. */
+  mark?: string;
 }
 export const MUSIC_RESULT = "hexos/ripped-cds.json";
 
@@ -831,21 +833,30 @@ async function saveMusicToDownloads(ctx: HookContext, copyMs: number, onProgress
   if (path && existsSync(path)) writeForArm(path, withMusicInDownloads(readFileSync(path, "utf-8")), 0o644);
 
   const since = Date.now();
-  const ripper = await ripperContainer(ctx);
   const last = config && readMusicResult(config.localPath);
-  const known = ripper && last?.container === ripper.id ? last : undefined;
-  const check: MusicCheck = { saved: new Map((known?.saved ?? []).map((file) => [file[0], file])), copied: known?.state === "held" ? known.copied : 0 };
+  let container = last?.container ?? null;
+  const check: MusicCheck = { saved: new Map((last?.saved ?? []).map((file) => [file[0], file])), copied: last?.state === "held" ? last.copied : 0 };
   const record = (result: Pick<MusicResult, "state"> & Partial<MusicResult>) => {
     if (!config) return;
     mkdirSync(`${config.localPath}/hexos`, { recursive: true, mode: 0o750 });
-    const written: MusicResult = { container: ripper?.id ?? null, since, at: Date.now(), copied: check.copied, saved: [...check.saved.values()], ...result };
+    const written: MusicResult = { container, mark: ctx.inputs.mark as string | undefined, since, at: Date.now(), copied: check.copied, saved: [...check.saved.values()], ...result };
     writeForArm(`${config.localPath}/${MUSIC_RESULT}`, JSON.stringify(written), 0o640);
   };
   try {
-    if (!ripper) throw new MusicHeld("not_running", RIPPER_GONE);
+    // Before Docker is asked, so a check it doesn't answer can't leave an older note that says safe
     record({ state: "held", reason: "unknown" });
+    const ripper = await ripperContainer(ctx);
+    if (!ripper || ripper.id !== container) {
+      container = ripper?.id ?? null;
+      check.saved.clear();
+      check.copied = 0;
+    }
+    if (!ripper) throw new MusicHeld("not_running", RIPPER_GONE);
     if (ripper.running) await copyInRipper(ctx, check, deadline, onProgress);
     else await copyFromExited(ctx, ripper.id, check, deadline, onProgress);
+    // An earlier copy can change in Downloads while others are copied
+    const changed = await forgetChangedCopies(ctx, check);
+    if (changed.length > 0) throw new MusicHeld("unknown", notAllCopied(whyNot(false, [])), changed);
     record({ state: "safe", settled: true });
   } catch (error) {
     const held = error instanceof MusicHeld ? error : new MusicHeld("unknown", (error as Error).message);
@@ -891,6 +902,15 @@ const copyLooks = (path: string): Promise<string | undefined> =>
     () => undefined,
   );
 
+/** Drops each file whose copy isn't in Downloads as it was any more, and names them. */
+async function forgetChangedCopies(ctx: HookContext, check: MusicCheck): Promise<string[]> {
+  const to = musicInDownloads(ctx.mounts);
+  const looks = await Promise.all([...check.saved.values()].map(async ([name, , inDownloads]) => ({ name, isSame: (await copyLooks(`${to}/${name}`)) === inDownloads })));
+  const changed = looks.filter(({ isSame }) => !isSame).map(({ name }) => name);
+  for (const name of changed) check.saved.delete(name);
+  return changed;
+}
+
 /** The container's music by name, with what each file looks like, and whether a CD is being ripped. */
 async function lookInRipper(ctx: HookContext, timeoutMs: number): Promise<{ files: Map<string, string>; isRipping: boolean }> {
   const said = await runInRipper(ctx, lookCommand(), timeoutMs);
@@ -921,11 +941,8 @@ const UNREADABLE_NAME = /[\u0000-\u001f\u007f\ufffd]/;
 async function copyInRipper(ctx: HookContext, check: MusicCheck, deadline: number, onProgress?: Progress): Promise<void> {
   const to = musicInDownloads(ctx.mounts);
   const { files: before } = await lookInRipper(ctx, LOOK_MS);
-  await Promise.all(
-    [...check.saved.values()].map(async ([name, inContainer, inDownloads]) => {
-      if (before.get(name) !== inContainer || (await copyLooks(`${to}/${name}`)) !== inDownloads) check.saved.delete(name);
-    }),
-  );
+  await forgetChangedCopies(ctx, check);
+  for (const [name, inContainer] of check.saved.values()) if (before.get(name) !== inContainer) check.saved.delete(name);
   const wanted = [...before.keys()].filter((name) => !check.saved.has(name));
   const lines: string[] = [];
   const named = (word: string) => lines.filter((line) => line.startsWith(`${word} ./`)).map((line) => line.slice(word.length + 3));
@@ -959,9 +976,10 @@ async function copyInRipper(ctx: HookContext, check: MusicCheck, deadline: numbe
 
   const differing = named(MUSIC_DIFFERS);
   const isFull = lines.some((line) => /: (No space left on device|Disk quota exceeded)$/.test(line));
-  if (isLate && !isFull) throw new MusicHeld("time", OUT_OF_TIME, left);
+  if (isLate && !isFull && !isRipping) throw new MusicHeld("time", OUT_OF_TIME, left);
   if (!isFull && differing.length === 0 && !isRipping) ctx.log(`Copying the music stopped: ${lines.join("\n").slice(-300)}`);
-  throw new MusicHeld(isFull ? "full" : differing.length > 0 ? "differs" : isRipping ? "ripping" : "unknown", notAllCopied(whyNot(isFull, differing, isRipping)), left);
+  // First, since the owner can't choose to lose the files while a CD is being ripped
+  throw new MusicHeld(isRipping ? "ripping" : isFull ? "full" : differing.length > 0 ? "differs" : "unknown", notAllCopied(whyNot(isFull, differing, isRipping)), left);
 }
 
 const whyNot = (isFull: boolean, differing: string[], isRipping = false): string[] => {

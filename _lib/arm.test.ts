@@ -205,11 +205,15 @@ describe("ripped CDs", () => {
       /** Runs right before each copy. */
       beforeCopy?: () => void;
       isRemoved: boolean;
+      /** Docker doesn't answer when it is asked for the containers. */
+      isSilent: boolean;
     };
     let dir: string;
     /** The files each copy was asked for, or "all". */
     let copies: Array<string[] | "all">;
     let archives: number;
+    /** The note at the moment a silent Docker was asked. */
+    let whenAsked: MusicResult | undefined;
     const music = (...parts: string[]) => join(dir, "container", "music", ...parts);
     const downloads = (...parts: string[]) => join(dir, "arm", "completed", "music", ...parts);
     const conf = () => join(dir, "config", "abcde.conf");
@@ -234,7 +238,7 @@ describe("ripped CDs", () => {
       dir = mkdtempSync(join(tmpdir(), "arm-keep-music-"));
       for (const folder of ["config", "container", "arm", "bin"]) mkdirSync(join(dir, folder));
       writeFileSync(conf(), ABCDE_CONF);
-      ripper = { state: "running", isRipping: false, tools: {}, ownMount: false, isSlow: false, isRemoved: false };
+      ripper = { state: "running", isRipping: false, tools: {}, ownMount: false, isSlow: false, isRemoved: false, isSilent: false };
       copies = [];
       archives = 0;
       spyOn(fs, "chownSync").mockImplementation(() => undefined);
@@ -242,6 +246,10 @@ describe("ripped CDs", () => {
       let command: string[] = [];
       spyOn(globalThis, "fetch").mockImplementation((async (input: string | URL, init?: RequestInit) => {
         const url = String(input);
+        if (ripper.isSilent) {
+          whenAsked = note();
+          return new Response("", { status: 500 });
+        }
         if (url.includes("/containers/json")) return Response.json(ripper.state === "gone" ? [] : [{ Id: "ripper-1", State: ripper.state }]);
         if (url.includes("/archive")) {
           archives++;
@@ -275,17 +283,24 @@ describe("ripped CDs", () => {
 
     const progress: number[] = [];
     /** Runs the hook and gives its words for the owner, or undefined when it succeeded. */
-    const run = (hook = keepMusic): Promise<string | undefined> => {
+    const run = (hook = keepMusic, mark?: string): Promise<string | undefined> => {
       progress.length = 0;
       const ctx = {
         resourceId: "ripping-machine",
+        inputs: mark ? { mark } : {},
         mounts: [
           { hostPath: "/mnt/pool/ripping-machine/config", containerPath: "/etc/arm/config", localPath: join(dir, "config") },
           { hostPath: "/mnt/pool/Downloads/arm", containerPath: "/home/arm/media", localPath: join(dir, "arm") },
           ...(ripper.ownMount ? [{ hostPath: "/mnt/pool/CDs", containerPath: "/home/arm/music", localPath: "/unused" }] : []),
         ],
         // As HexOS gives them: the running ones only
-        appContainers: async () => (ripper.state === "running" ? [{ id: "ripper-1", service: "ripper", state: "running", addresses: [] }] : []),
+        appContainers: async () => {
+          if (ripper.isSilent) {
+            whenAsked = note();
+            throw new Error("Docker didn't answer.");
+          }
+          return ripper.state === "running" ? [{ id: "ripper-1", service: "ripper", state: "running", addresses: [] }] : [];
+        },
         registerCheckpoints: async () => undefined,
         emitCheckpoint: async () => undefined,
         setProgress: async (percent: number) => void progress.push(percent),
@@ -333,6 +348,16 @@ describe("ripped CDs", () => {
       expect(note()).toMatchObject({ state: "held", reason: "time", files: ["01.flac"] });
     });
 
+    test("a copy that ran out of time while a CD is being ripped names the rip", async () => {
+      put(music("01.flac"), "one");
+      ripper.isSlow = true;
+      ripper.isRipping = true;
+      const timeout = AbortSignal.timeout;
+      const clock = spyOn(AbortSignal, "timeout").mockImplementation((ms) => timeout.call(AbortSignal, ms > 15000 && ms <= MUSIC_COPY_BEFORE_STOP_MS ? 1 : ms));
+      await run().finally(() => clock.mockRestore());
+      expect(note()).toMatchObject({ state: "held", reason: "ripping", files: ["01.flac"] });
+    });
+
     test.each(["hexos-music-copied.flac", "01\nhexos-music-copied", "01\nhexos-music-same ./01"])("a different file in Downloads never passes as saved, whatever its name: %j", async (name) => {
       put(music(name), "from the container");
       put(downloads(name), "the owner's");
@@ -352,7 +377,8 @@ describe("ripped CDs", () => {
       const error = await run();
       expect(error).toContain("rename that one: Some Artist/Best/01 - One.flac.");
       expect(error).toContain("A CD is still being ripped");
-      expect(note()).toMatchObject({ state: "held", reason: "differs", files: ["Some Artist/Best/01 - One.flac"], copied: 1 });
+      // HexOS lets the owner lose the files of any other reason, and the CD in the drive would go with them
+      expect(note()).toMatchObject({ state: "held", reason: "ripping", files: ["Some Artist/Best/01 - One.flac"], copied: 1 });
     });
 
     test("a ripper with no settings file yet still has its music copied", async () => {
@@ -466,6 +492,58 @@ describe("ripped CDs", () => {
       // What a server that lost its power here would find
       expect(during).toMatchObject({ container: "ripper-1", state: "held" });
       expect(during?.settled).toBeUndefined();
+    });
+
+    test.each([
+      ["changed", () => writeFileSync(downloads("01.flac"), "eno")],
+      ["deleted", () => rmSync(downloads("01.flac"))],
+    ])("a file that was copied earlier and is %s in Downloads while others are copied isn't called saved", async (_what, change) => {
+      put(music("01.flac"), "one");
+      await run();
+      put(music("02.flac"), "two");
+      ripper.beforeCopy = change;
+      expect(await run()).toBeDefined();
+      expect(note()).toMatchObject({ state: "held", reason: "unknown", files: ["01.flac"] });
+      expect(note()?.saved.map(([name]) => name)).toEqual(["02.flac"]);
+      expect(filesIn(music())).toEqual({ "01.flac": "one", "02.flac": "two" });
+    });
+
+    test.each([
+      ["running", keepMusic],
+      ["exited", copyMusic],
+    ] as const)("a check that Docker doesn't answer leaves no note that says safe, for a ripper that is %s", async (state, hook) => {
+      ripper.state = state;
+      put(music("01.flac"), "one");
+      expect(await run(hook)).toBeUndefined();
+      expect(note()).toMatchObject({ state: "safe" });
+      ripper.isSilent = true;
+      expect(await run(hook)).toBeDefined();
+      expect(whenAsked).toMatchObject({ state: "held" });
+      expect(note()).toMatchObject({ container: "ripper-1", state: "held", reason: "unknown" });
+      expect(note()?.settled).toBeUndefined();
+      // What was proved before is still known, so the next check is quick
+      ripper.isSilent = false;
+      ripper.state = "running";
+      expect(await run()).toBeUndefined();
+      expect(note()).toMatchObject({ state: "safe" });
+    });
+
+    test("the note repeats the mark HexOS gave this check, from its start, and a run without one leaves none", async () => {
+      put(music("01.flac"), "one");
+      let during: MusicResult | undefined;
+      ripper.beforeCopy = () => {
+        during = note();
+      };
+      await run(keepMusic, "first");
+      expect(during).toMatchObject({ state: "held", mark: "first" });
+      expect(note()).toMatchObject({ state: "safe", mark: "first" });
+      ripper.isRipping = true;
+      await run(keepMusic, "second");
+      expect(note()).toMatchObject({ state: "held", mark: "second" });
+      ripper.isRipping = false;
+      await run(copyMusic);
+      expect(note()).toMatchObject({ state: "safe" });
+      expect(note()?.mark).toBeUndefined();
     });
 
     test("a large library that was copied before is not compared again", async () => {
@@ -812,6 +890,7 @@ describe("a slow first start on hard drives", () => {
     }) as unknown as typeof fetch);
     const ctx = {
       baseUrl: "http://dashboard:8888",
+      inputs: {},
       mounts: [
         { hostPath: "/mnt/pool/ripping-machine/config", containerPath: "/etc/arm/config", localPath: join(dir, "config") },
         { hostPath: "/mnt/pool/ripping-machine/makemkv", containerPath: "/home/arm/.MakeMKV", localPath: join(dir, "makemkv") },
