@@ -1,5 +1,6 @@
-import { chownSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { chown, link, lstat, mkdir, open, rm } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { type BigIntStats, chownSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chown, type FileHandle, link, lstat, mkdir, open, rm } from "node:fs/promises";
 import { dirname } from "node:path";
 
 import type { ContextMount, HookContext } from "../_lib/hook_context";
@@ -899,10 +900,11 @@ const musicInDownloads = (mounts: ContextMount[]): string => {
   return `${holding.localPath}${DOWNLOADS_MUSIC.slice(holding.containerPath!.length)}`;
 };
 
+const looksOf = (file: BigIntStats) => `${file.size} ${file.ino} ${file.mtimeNs} ${file.ctimeNs}`;
 /** What a copy looks like: its size, inode and change times. Undefined when it isn't there. HexOS makes the same text (its interface/rippedCds.ts). */
 const copyLooks = (path: string): Promise<string | undefined> =>
   lstat(path, { bigint: true }).then(
-    (file) => (file.isFile() ? `${file.size} ${file.ino} ${file.mtimeNs} ${file.ctimeNs}` : undefined),
+    (file) => (file.isFile() ? looksOf(file) : undefined),
     () => undefined,
   );
 
@@ -1056,10 +1058,11 @@ async function placeFile(path: string, file: TarFile, root: string): Promise<Pla
     throw error;
   });
   if (there) {
-    if (!there.isFile() || there.size !== file.size) return { as: "differs" };
-    const looks = await copyLooks(path);
+    if (!there.isFile()) return { as: "differs" };
     const handle = await open(path, "r");
     try {
+      const opened = await handle.stat({ bigint: true });
+      if (opened.size !== BigInt(file.size)) return { as: "differs" };
       let at = 0;
       for await (const chunk of file.data()) {
         const mine = Buffer.alloc(chunk.length);
@@ -1071,30 +1074,46 @@ async function placeFile(path: string, file: TarFile, root: string): Promise<Pla
         if (!mine.equals(chunk)) return { as: "differs" };
         at += chunk.length;
       }
+      return await proved(path, handle, looksOf(opened), "same");
     } finally {
       await handle.close();
     }
-    return (await copyLooks(path)) === looks ? { as: "same", looks } : { as: "left" };
   }
   const made = await mkdir(dirname(path), { recursive: true });
   if (made) for (let folder = dirname(path); folder.length >= made.length && folder.length >= dirname(root).length; folder = dirname(folder)) await chown(folder, APPS_UID, APPS_UID);
   const part = `${path}.${process.pid}.${Date.now()}.part`;
+  const handle = await open(part, "wx+", 0o644);
   try {
-    const handle = await open(part, "wx", 0o644);
-    try {
-      for await (const chunk of file.data()) for (let put = 0; put < chunk.length; ) put += (await handle.write(chunk, put, chunk.length - put)).bytesWritten;
-      await handle.sync();
-    } finally {
-      await handle.close();
+    const sent = createHash("sha256");
+    for await (const chunk of file.data()) {
+      sent.update(chunk);
+      for (let put = 0; put < chunk.length; ) put += (await handle.write(chunk, put, chunk.length - put)).bytesWritten;
     }
+    await handle.sync();
     await chown(part, APPS_UID, APPS_UID);
     // Refuses a name that was taken meanwhile, where a rename would replace that file
     await link(part, path);
+    await rm(part);
+    // Anyone can change the file from here on, so it is read back
+    const looks = looksOf(await handle.stat({ bigint: true }));
+    const written = createHash("sha256");
+    const buffer = Buffer.alloc(1 << 20);
+    for (let at = 0; ; ) {
+      const { bytesRead } = await handle.read(buffer, 0, buffer.length, at);
+      if (bytesRead === 0) break;
+      written.update(buffer.subarray(0, bytesRead));
+      at += bytesRead;
+    }
+    return written.digest("hex") === sent.digest("hex") ? await proved(path, handle, looks, "new") : { as: "left" };
   } finally {
+    await handle.close();
     await rm(part, { force: true });
   }
-  return { as: "new", looks: await copyLooks(path) };
 }
+
+/** Counts a compared copy when the file that was read still looks as it did before, and still has its name. */
+const proved = async (path: string, handle: FileHandle, looks: string, as: "new" | "same"): Promise<Placed> =>
+  looksOf(await handle.stat({ bigint: true })) === looks && (await copyLooks(path)) === looks ? { as, looks } : { as: "left" };
 
 /** The regular files of a tar stream as Docker writes it (USTAR, with PAX records for long names). A cut stream throws. */
 export async function* tarFiles(stream: AsyncIterable<Uint8Array>): AsyncGenerator<TarFile> {

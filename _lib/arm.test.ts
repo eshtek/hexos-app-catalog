@@ -728,6 +728,59 @@ describe("ripped CDs", () => {
         expect(filesIn(downloads())).toEqual({});
       });
 
+      test.each([
+        ["emptied", "", 0],
+        ["changed at the same length", "eno", 0],
+        ["emptied while HexOS reads it back", "", 1],
+      ])("a new copy that is %s before it is proved isn't called saved", async (_what, text, reads) => {
+        rmSync(music(), { recursive: true });
+        put(music("01.flac"), "one");
+        const real = fsPromises.link;
+        const realOpen = fsPromises.open;
+        let change = () => {};
+        const link = spyOn(fsPromises, "link").mockImplementation(async (from, to) => {
+          await real(from, to);
+          change = () => writeFileSync(downloads("01.flac"), text);
+          if (reads === 0) change();
+        });
+        const open = spyOn(fsPromises, "open").mockImplementation(async (...args) => {
+          const handle = await realOpen(...args);
+          const read = handle.read.bind(handle) as (...given: unknown[]) => Promise<unknown>;
+          handle.read = (async (...given: unknown[]) => {
+            const answer = await read(...given);
+            change();
+            return answer;
+          }) as never;
+          return handle;
+        });
+        await run(copyMusic).finally(() => {
+          link.mockRestore();
+          open.mockRestore();
+        });
+        expect(note()).toMatchObject({ state: "held", files: ["01.flac"], saved: [] });
+        expect(filesIn(downloads())).toEqual({ "01.flac": text });
+      });
+
+      test("a file that grows after the first look at it isn't called saved", async () => {
+        rmSync(music(), { recursive: true });
+        put(music("01.flac"), "one");
+        put(downloads("01.flac"), "one");
+        const real = fsPromises.lstat;
+        let looked = false;
+        const lstat = spyOn(fsPromises, "lstat").mockImplementation((async (path: string, options: never) => {
+          const answer = await real(path, options);
+          if (path === downloads("01.flac") && !looked) {
+            looked = true;
+            writeFileSync(path, "one-plus");
+          }
+          return answer;
+        }) as never);
+        await run(copyMusic).finally(() => lstat.mockRestore());
+        expect(looked).toBe(true);
+        expect(note()).toMatchObject({ state: "held", reason: "differs", files: ["01.flac"], saved: [] });
+        expect(filesIn(downloads())).toEqual({ "01.flac": "one-plus" });
+      });
+
       test("a second name for a file comes without its contents, so it isn't called saved", async () => {
         fs.linkSync(music("A/01.flac"), music("A/03.flac"));
         await run();
