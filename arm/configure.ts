@@ -1,4 +1,4 @@
-import { chownSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { chownSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { chown, link, lstat, mkdir, open, rm } from "node:fs/promises";
 import { dirname } from "node:path";
 
@@ -600,94 +600,97 @@ const DOWNLOADS_MUSIC = "/home/arm/media/completed/music";
 export const withMusicInDownloads = (settings: string): string =>
   settings.replace(new RegExp(`^OUTPUTDIR="${CONTAINER_MUSIC}/"$`, "m"), `OUTPUTDIR="${DOWNLOADS_MUSIC}/"`);
 
-/** What the copy below prints once Downloads has every file, with the same contents. */
-const MUSIC_COPIED = "hexos-music-copied";
-/** What it prints before the name of a file that Downloads has with other contents. */
-const MUSIC_DIFFERS = "hexos-music-differs";
-/** What it prints for a file it left out because a CD is still being ripped. */
-const MUSIC_RIPPING = "hexos-music-ripping";
-/** What it prints for each file it copied, for each one Downloads had already, and before how many there are. */
+/** What the copy below prints before the name of each file: copied, there already, there with other contents, or left out while a CD is being ripped. */
 const MUSIC_NEW = "hexos-music-new";
 const MUSIC_SAME = "hexos-music-same";
-const MUSIC_TOTAL = "hexos-music-total";
+const MUSIC_DIFFERS = "hexos-music-differs";
+const MUSIC_RIPPING = "hexos-music-ripping";
 /**
- * Copies music out of the container's own folder. A file that is in Downloads already stays as it is.
- * Each file gets its name only when it is whole, so a copy that was cut short is made again next time.
- * While abcde runs, a file changed since it started is left out: abcde still writes to a track after giving
- * it its name (the cover). CDs ripped before that are copied.
+ * Copies music out of the container's own folder: `files` ("./name"), or all of it. A file that is in Downloads
+ * already stays as it is. Each file gets its name only when it is whole, so a copy that was cut short is made again
+ * next time. While abcde runs, a file changed since it started is left out: abcde still writes to a track after
+ * giving it its name (the cover). CDs ripped before that are copied. Only "new" and "same" were compared byte for byte.
  */
-export const copyMusicCommand = (from = CONTAINER_MUSIC, to = DOWNLOADS_MUSIC): string[] => [
+export const copyMusicCommand = (from = CONTAINER_MUSIC, to = DOWNLOADS_MUSIC, files: string[] = []): string[] => [
   "sh",
   "-c",
-  `if [ -d "$1" ]; then cd "$1" && echo "${MUSIC_TOTAL} $(find . -type f -printf x | wc -c)" && find . -type f -exec sh -c '
-to=$1; shift; left=0
+  `from=$1; to=$2; copy=$3; shift 3
+[ -d "$from" ] || exit 0
+cd "$from" || exit 1
+if [ $# -gt 0 ]; then sh -c "$copy" sh "$to" "$@"; else find . -type f -exec sh -c "$copy" sh "$to" {} +; fi`,
+  "sh",
+  from,
+  to,
+  `to=$1; shift
+say() { printf "%s %s\\n" "$1" "$file"; }
 ripping() {
   since=$(ps -C abcde -o etimes= | sort -n | tail -n 1)
   [ -n "$since" ] && [ -n "$(find "$1" -newerct "$((since + 1)) seconds ago")" ]
 }
 for file; do
-  if ripping "$file"; then echo ${MUSIC_RIPPING}; left=1; continue; fi
+  if ripping "$file"; then say ${MUSIC_RIPPING}; continue; fi
   said=${MUSIC_SAME}
   if [ ! -e "$to/$file" ]; then
     said=${MUSIC_NEW}
     part="$to/$file.$$.part"
-    mkdir -p "$(dirname "$to/$file")" && cp "$file" "$part" || { rm -f "$part"; exit 1; }
-    if ripping "$file"; then rm -f "$part"; echo ${MUSIC_RIPPING}; left=1; continue; fi
-    mv -n "$part" "$to/$file" || exit 1
+    mkdir -p "$(dirname "$to/$file")" && cp "$file" "$part" || { rm -f "$part"; continue; }
+    if ripping "$file"; then rm -f "$part"; say ${MUSIC_RIPPING}; continue; fi
+    mv -n "$part" "$to/$file"
     rm -f "$part"
   fi
-  if cmp -s "$file" "$to/$file"; then echo $said; else echo "${MUSIC_DIFFERS} $file"; left=1; fi
-done
-exit $left' sh "$2" {} +; fi && echo ${MUSIC_COPIED}`,
-  "sh",
-  from,
-  to,
+  if cmp -s "$file" "$to/$file"; then say $said; else say ${MUSIC_DIFFERS}; fi
+done`,
+  ...files,
 ];
 
-const MUSIC_CHANGED = "hexos-music-changed";
 const ABCDE_RUNS = "hexos-abcde-runs";
-/** Says whether the container's music folder has a file newer than `since` (seconds), and whether abcde is running. */
-export const musicChangedCommand = (since: number, from = CONTAINER_MUSIC): string[] => [
+/** Lists the container's music with each file's size and change times, and says whether abcde is running. It ends with "done" only when both could be read. */
+export const lookCommand = (from = CONTAINER_MUSIC): string[] => [
   "sh",
   "-c",
-  `if [ -d "$1" ]; then [ -z "$(find "$1" -type f -newerct "@$2" -print -quit)" ] || echo ${MUSIC_CHANGED}; fi
-ps -C abcde -o pid= >/dev/null && echo ${ABCDE_RUNS}
-echo done`,
+  `if [ -e "$1" ]; then find "$1" -type f -printf "%s %T@ %C@ %P\\0" || exit 1; fi
+ps -C abcde -o pid= >/dev/null
+case $? in 0) printf "${ABCDE_RUNS}\\0";; 1) ;; *) exit 1;; esac
+printf "done\\0"`,
   "sh",
   from,
-  String(since),
 ];
 
 /** Why music may still be only in the container. HexOS words each one for the owner. */
 export type MusicHeldReason = "ripping" | "full" | "differs" | "time" | "not_running" | "unknown";
 /**
- * What the last copy came to, kept in ARM's settings folder where HexOS reads it (its interface/rippedCds.ts).
- * It speaks for one ripper container only. "safe" holds until a file newer than `since` turns up there.
+ * A file that was the same on both sides, byte for byte, and what each side looked like then (size and change
+ * times). While both still look like that it needs no new comparison, so a large library can be checked at a stop.
+ */
+export type SavedFile = [name: string, inContainer: string, inDownloads: string];
+/**
+ * What the last check came to, kept in ARM's settings folder where HexOS reads it (its interface/rippedCds.ts).
+ * It speaks for one ripper container, and for the moment it was made.
  */
 export interface MusicResult {
   container: string | null;
+  /** "held" from the start of a check until it has proved the rest, so one that is cut short says nothing is safe. */
   state: "safe" | "held";
   reason?: MusicHeldReason;
-  /** Up to five files that Downloads has with other contents. */
+  /** Every file of the container with no proven copy in Downloads. Left out when the container couldn't be read in full. */
   files?: string[];
-  /** Files copied out of this container so far. */
+  saved: SavedFile[];
+  /** Files copied out of this container since it was last safe. */
   copied: number;
-  /** Seconds since 1970, when the copy started. */
+  /** Milliseconds since 1970, when the check started, and when it ended. */
   since: number;
-  /** No CD was being ripped at the end, so an exited container has nothing newer while abcde.conf stays as it is. */
-  settled?: boolean;
-  /** Milliseconds since 1970. */
   at: number;
+  /** No CD was being ripped at the end. */
+  settled?: boolean;
 }
 export const MUSIC_RESULT = "hexos/ripped-cds.json";
 
-/** A copy that didn't finish, with its reason for HexOS and its words for the owner. */
+/** A copy that didn't finish, with its reason for HexOS, its words for the owner, and every file that isn't safe when that is known. */
 class MusicHeld extends Error {
   constructor(
     readonly reason: MusicHeldReason,
     message: string,
-    readonly files: string[] = [],
-    readonly copied = 0,
+    readonly files?: string[],
   ) {
     super(message);
   }
@@ -818,52 +821,44 @@ export async function configure(ctx: HookContext) {
   await ctx.emitCheckpoint("handoff");
 }
 
-/** Points CD rips at Downloads, then copies out what is in the container. Throws, in words for the owner, unless all of it is in Downloads. */
-async function saveMusicToDownloads(ctx: HookContext, copyMs: number, onProgress?: (done: number, total: number) => void) {
+/** Points CD rips at Downloads, then copies out what is in the container. Throws, in words for the owner, unless all of it is in Downloads and no CD is being ripped. */
+async function saveMusicToDownloads(ctx: HookContext, copyMs: number, onProgress?: Progress) {
   // An owner who mapped a folder of their own there already has the music
   if (ctx.mounts.some((mount) => mount.containerPath === CONTAINER_MUSIC)) return;
+  const deadline = Date.now() + copyMs;
   const config = mountAt(ctx.mounts, CONFIG_PATH, /\/ripping-machine(-\d+)?\/config$/);
   const path = config && `${config.localPath}/abcde.conf`;
-  const conf = path && existsSync(path) ? readFileSync(path, "utf-8") : undefined;
-  const last = config && readMusicResult(config.localPath);
-  const pointedAtDownloads = conf !== undefined && /^OUTPUTDIR="?\/home\/arm\/media\//m.test(conf);
-  if (path && conf !== undefined) writeForArm(path, withMusicInDownloads(conf), 0o644);
+  if (path && existsSync(path)) writeForArm(path, withMusicInDownloads(readFileSync(path, "utf-8")), 0o644);
 
-  const started = Date.now();
+  const since = Date.now();
   const ripper = await ripperContainer(ctx);
+  const last = config && readMusicResult(config.localPath);
   const known = ripper && last?.container === ripper.id ? last : undefined;
-  if (known?.state === "safe" && pointedAtDownloads) {
-    const unchanged = ripper?.running
-      ? await runInRipper(ctx, musicChangedCommand(known.since), 15000).then((said) => said?.trim().endsWith("done") && !said.includes(MUSIC_CHANGED), () => false)
-      : known.settled && path && statSync(path).mtimeMs <= known.at;
-    if (unchanged) return;
-  }
-
-  // A second back, so a file written in this very second counts as newer
-  const since = Math.floor(Date.now() / 1000) - 1;
-  // Files an earlier copy that didn't finish took out count too, so the owner hears of all of them
-  const before = known?.state === "held" ? known.copied : 0;
-  const record = (result: Pick<MusicResult, "state" | "copied"> & Partial<MusicResult>) => {
+  const check: MusicCheck = { saved: new Map((known?.saved ?? []).map((file) => [file[0], file])), copied: known?.state === "held" ? known.copied : 0 };
+  const record = (result: Pick<MusicResult, "state"> & Partial<MusicResult>) => {
     if (!config) return;
     mkdirSync(`${config.localPath}/hexos`, { recursive: true, mode: 0o750 });
-    writeForArm(`${config.localPath}/${MUSIC_RESULT}`, JSON.stringify({ container: ripper?.id ?? null, since, at: Date.now(), ...result, copied: before + result.copied }), 0o640);
+    const written: MusicResult = { container: ripper?.id ?? null, since, at: Date.now(), copied: check.copied, saved: [...check.saved.values()], ...result };
+    writeForArm(`${config.localPath}/${MUSIC_RESULT}`, JSON.stringify(written), 0o640);
   };
   try {
-    if (!ripper) throw new MusicHeld("not_running", "HexOS couldn't copy your ripped CDs to Downloads, because the ripper isn't running.");
-    if (ripper.running) {
-      const copied = await copyInRipper(ctx, copyMs - (Date.now() - started), onProgress);
-      const after = await runInRipper(ctx, musicChangedCommand(since), 15000).catch(() => undefined);
-      // A rip that ended a track after the copy had listed the folder
-      if (after?.includes(MUSIC_CHANGED)) throw new MusicHeld("ripping", notAllCopied([STILL_RIPPING]), [], copied);
-      record({ state: "safe", copied, settled: !!after?.trim().endsWith("done") && !after.includes(ABCDE_RUNS) });
-    } else {
-      record({ state: "safe", copied: await copyFromExited(ctx, ripper.id, copyMs, onProgress), settled: true });
-    }
+    if (!ripper) throw new MusicHeld("not_running", RIPPER_GONE);
+    record({ state: "held", reason: "unknown" });
+    if (ripper.running) await copyInRipper(ctx, check, deadline, onProgress);
+    else await copyFromExited(ctx, ripper.id, check, deadline, onProgress);
+    record({ state: "safe", settled: true });
   } catch (error) {
     const held = error instanceof MusicHeld ? error : new MusicHeld("unknown", (error as Error).message);
-    record({ state: "held", reason: held.reason, copied: held.copied, ...(held.files.length > 0 ? { files: held.files.slice(0, 5) } : {}) });
+    record({ state: "held", reason: held.reason, files: held.files });
     throw held;
   }
+}
+
+type Progress = (done: number, total: number) => void;
+/** What a check has proved so far. */
+interface MusicCheck {
+  saved: Map<string, SavedFile>;
+  copied: number;
 }
 
 const readMusicResult = (configPath: string): MusicResult | undefined => {
@@ -874,6 +869,7 @@ const readMusicResult = (configPath: string): MusicResult | undefined => {
   }
 };
 
+const RIPPER_GONE = "HexOS couldn't copy your ripped CDs to Downloads, because the ripper isn't running.";
 const OUT_OF_TIME = "HexOS ran out of time before all your ripped CDs were copied to Downloads and compared.";
 const STILL_RIPPING = "A CD is still being ripped, so wait until it is done.";
 const NO_SPACE = "Downloads is full, so free some space there.";
@@ -881,71 +877,138 @@ const differ = (files: string[]) =>
   `Downloads has a different file with the same name in arm/completed/music, so rename that one: ${files.slice(0, 5).join(", ")}${files.length > 5 ? ` and ${files.length - 5} more` : ""}.`;
 const notAllCopied = (why: string[]) => `HexOS couldn't copy all your ripped CDs to Downloads. ${why.join(" ")}`;
 
-/** Runs the copy in the ripper and gives how many files are new in Downloads. */
-async function copyInRipper(ctx: HookContext, copyMs: number, onProgress?: (done: number, total: number) => void): Promise<number> {
-  let total = 0;
-  let done = 0;
-  const said = await runInRipper(ctx, copyMusicCommand(), copyMs, (line) => {
-    const counted = line.match(new RegExp(`^${MUSIC_TOTAL} (\\d+)$`));
-    if (counted) total = Number(counted[1]);
-    else if (line === MUSIC_NEW || line === MUSIC_SAME) onProgress?.(++done, total);
-  }).catch((error: Error) => {
-    if (error.name === "TimeoutError") throw new MusicHeld("time", OUT_OF_TIME);
-    return error.message;
-  });
-  if (said === undefined) throw new MusicHeld("not_running", "HexOS couldn't copy your ripped CDs to Downloads, because the ripper isn't running.");
-  const lines = said.split(/\r?\n/);
-  const copied = lines.filter((line) => line === MUSIC_NEW).length;
-  // Everything but the counts, because a file name can hold the success words too, even on a line of its own
-  const rest = lines.filter((line) => line !== MUSIC_NEW && line !== MUSIC_SAME && !new RegExp(`^${MUSIC_TOTAL} \\d+$`).test(line)).join("\n");
-  if (rest.trim() === MUSIC_COPIED) return copied;
-  const differing = [...rest.matchAll(new RegExp(`^${MUSIC_DIFFERS} \\./(.*?)$`, "gm"))].map((found) => found[1]);
-  const ripping = rest.includes(MUSIC_RIPPING);
-  const full = /: (No space left on device|Disk quota exceeded)$/m.test(rest);
-  const why = [
-    ...(full ? [NO_SPACE] : []),
-    ...(differing.length > 0 ? [differ(differing)] : []),
-    ...(ripping ? [STILL_RIPPING] : []),
-  ];
-  if (why.length === 0) {
-    ctx.log(`Copying the music stopped: ${rest.trim().slice(-300)}`);
-    why.push("The copy didn't finish, so check that Downloads has free space.");
-  }
-  throw new MusicHeld(full ? "full" : differing.length > 0 ? "differs" : ripping ? "ripping" : "unknown", notAllCopied(why), differing, copied);
+/** ARM's music folder in Downloads as HexOS sees it, through the mount that holds it most closely. */
+const musicInDownloads = (mounts: ContextMount[]): string => {
+  const holding = mounts.filter(({ containerPath: at }) => at && DOWNLOADS_MUSIC.startsWith(`${at}/`)).sort((a, b) => b.containerPath!.length - a.containerPath!.length)[0];
+  if (!holding) throw new Error("HexOS couldn't find Automatic Ripping Machine's folder in Downloads.");
+  return `${holding.localPath}${DOWNLOADS_MUSIC.slice(holding.containerPath!.length)}`;
+};
+
+/** What a copy looks like: its size, inode and change times. Undefined when it isn't there. HexOS makes the same text (its interface/rippedCds.ts). */
+const copyLooks = (path: string): Promise<string | undefined> =>
+  lstat(path, { bigint: true }).then(
+    (file) => (file.isFile() ? `${file.size} ${file.ino} ${file.mtimeNs} ${file.ctimeNs}` : undefined),
+    () => undefined,
+  );
+
+/** The container's music by name, with what each file looks like, and whether a CD is being ripped. */
+async function lookInRipper(ctx: HookContext, timeoutMs: number): Promise<{ files: Map<string, string>; isRipping: boolean }> {
+  const said = await runInRipper(ctx, lookCommand(), timeoutMs);
+  if (said === undefined) throw new MusicHeld("not_running", RIPPER_GONE);
+  const parts = said.split("\0");
+  if (parts.pop()?.trim() || parts.pop() !== "done") throw new Error("HexOS couldn't look at the music in the ripper.");
+  const isRipping = parts.at(-1) === ABCDE_RUNS;
+  if (isRipping) parts.pop();
+  return {
+    files: new Map(
+      parts.map((part) => {
+        const [, looks, name] = part.match(/^(\d+ \S+ \S+) (.+)$/s) ?? [];
+        if (!name) throw new Error("HexOS couldn't read the list of music in the ripper.");
+        return [name, looks];
+      }),
+    ),
+    isRipping,
+  };
 }
+
+const LOOK_MS = 8000;
+/** Names go to the copy this many at a time, which one command line can hold. */
+const FILES_AT_ONCE = 200;
+/** A name that doesn't come through the ripper's terminal as it is. Such a file is copied with the whole folder and never counts as proved. */
+const UNREADABLE_NAME = /[\u0000-\u001f\u007f\ufffd]/;
+
+/** Copies in the ripper what has no proven copy yet. */
+async function copyInRipper(ctx: HookContext, check: MusicCheck, deadline: number, onProgress?: Progress): Promise<void> {
+  const to = musicInDownloads(ctx.mounts);
+  const { files: before } = await lookInRipper(ctx, LOOK_MS);
+  await Promise.all(
+    [...check.saved.values()].map(async ([name, inContainer, inDownloads]) => {
+      if (before.get(name) !== inContainer || (await copyLooks(`${to}/${name}`)) !== inDownloads) check.saved.delete(name);
+    }),
+  );
+  const wanted = [...before.keys()].filter((name) => !check.saved.has(name));
+  const lines: string[] = [];
+  const named = (word: string) => lines.filter((line) => line.startsWith(`${word} ./`)).map((line) => line.slice(word.length + 3));
+  let done = 0;
+  let isLate = false;
+  const isWhole = wanted.some((name) => UNREADABLE_NAME.test(name));
+  for (let at = 0; at < wanted.length && !isLate; at += isWhole ? wanted.length : FILES_AT_ONCE) {
+    const some = isWhole ? [] : wanted.slice(at, at + FILES_AT_ONCE).map((name) => `./${name}`);
+    await runInRipper(ctx, copyMusicCommand(undefined, undefined, some), Math.max(1, deadline - Date.now()), (line) => {
+      lines.push(line);
+      if (line.startsWith(`${MUSIC_NEW} `) || line.startsWith(`${MUSIC_SAME} `)) onProgress?.(++done, wanted.length);
+    }).catch((error: Error) => {
+      if (error.name !== "TimeoutError") throw error;
+      isLate = true;
+    });
+  }
+  const copied = named(MUSIC_NEW);
+  check.copied += copied.length;
+
+  // A file that changed while it was copied, or came after the first look, isn't proved
+  const { files: after, isRipping } = await lookInRipper(ctx, LOOK_MS);
+  await Promise.all(
+    [...copied, ...named(MUSIC_SAME)].map(async (name) => {
+      const inContainer = before.get(name);
+      const inDownloads = await copyLooks(`${to}/${name}`);
+      if (inContainer && inDownloads && !UNREADABLE_NAME.test(name)) check.saved.set(name, [name, inContainer, inDownloads]);
+    }),
+  );
+  const left = [...after].filter(([name, looks]) => check.saved.get(name)?.[1] !== looks).map(([name]) => name);
+  if (left.length === 0 && !isRipping) return;
+
+  const differing = named(MUSIC_DIFFERS);
+  const isFull = lines.some((line) => /: (No space left on device|Disk quota exceeded)$/.test(line));
+  if (isLate && !isFull) throw new MusicHeld("time", OUT_OF_TIME, left);
+  if (!isFull && differing.length === 0 && !isRipping) ctx.log(`Copying the music stopped: ${lines.join("\n").slice(-300)}`);
+  throw new MusicHeld(isFull ? "full" : differing.length > 0 ? "differs" : isRipping ? "ripping" : "unknown", notAllCopied(whyNot(isFull, differing, isRipping)), left);
+}
+
+const whyNot = (isFull: boolean, differing: string[], isRipping = false): string[] => {
+  const why = [...(isFull ? [NO_SPACE] : []), ...(differing.length > 0 ? [differ(differing)] : []), ...(isRipping ? [STILL_RIPPING] : [])];
+  return why.length > 0 ? why : ["The copy didn't finish, so check that Downloads has free space."];
+};
 
 /**
  * The same copy for a container that has exited: nothing can run in it, but Docker still reads its files.
  * Docker sends the folder as a tar stream, and each file goes straight to Downloads or is compared with the one there.
  */
-async function copyFromExited(ctx: HookContext, id: string, copyMs: number, onProgress?: (done: number, total: number) => void): Promise<number> {
-  const media = mountAt(ctx.mounts, "/home/arm/media", /\/arm$/);
-  if (!media) throw new Error("HexOS couldn't find Automatic Ripping Machine's folder in Downloads.");
-  const to = `${media.localPath}${DOWNLOADS_MUSIC.slice("/home/arm/media".length)}`;
+async function copyFromExited(ctx: HookContext, id: string, check: MusicCheck, deadline: number, onProgress?: Progress): Promise<void> {
+  const to = musicInDownloads(ctx.mounts);
   const differing: string[] = [];
-  let copied = 0;
+  const left: string[] = [];
+  let isFull = false;
   let done = 0;
+  check.saved.clear();
   try {
-    const response = await fetch(`http://docker/containers/${id}/archive?path=${encodeURIComponent(CONTAINER_MUSIC)}`, { unix: DOCKER_SOCKET, signal: AbortSignal.timeout(copyMs) } as RequestInit);
+    const response = await fetch(`http://docker/containers/${id}/archive?path=${encodeURIComponent(CONTAINER_MUSIC)}`, { unix: DOCKER_SOCKET, signal: AbortSignal.timeout(Math.max(1, deadline - Date.now())) } as RequestInit);
     // 404 is Docker's answer for a folder that isn't there, once the container itself is known
-    if (response.status === 404 && (await dockerHas(id))) return 0;
+    if (response.status === 404 && (await dockerHas(id))) return;
     if (!response.ok || !response.body) throw new Error(`Docker answered ${response.status}`);
     for await (const file of tarFiles(response.body)) {
       const name = file.name.split("/").slice(1).join("/");
       if (!name || name.split("/").includes("..")) throw new Error("Docker gave a file name HexOS can't use.");
-      const placed = await placeFile(`${to}/${name}`, file, to);
+      // A second name for a file comes without its contents
+      const placed = file.isLink
+        ? "left"
+        : await placeFile(`${to}/${name}`, file, to).catch((error: Error & { code?: string }) => {
+            if (error.code !== "ENOSPC" && error.code !== "EDQUOT") throw error;
+            isFull = true;
+            return "left" as const;
+          });
+      const looks = placed === "new" || placed === "same" ? await copyLooks(`${to}/${name}`) : undefined;
+      if (looks) check.saved.set(name, [name, "exited", looks]);
+      else left.push(name);
       if (placed === "differs") differing.push(name);
-      if (placed === "new") copied++;
+      if (placed === "new") check.copied++;
       onProgress?.(++done, 0);
     }
   } catch (error) {
-    const { name, code, message } = error as Error & { code?: string };
-    if (name === "TimeoutError") throw new MusicHeld("time", OUT_OF_TIME, [], copied);
-    if (code === "ENOSPC" || code === "EDQUOT") throw new MusicHeld("full", notAllCopied([NO_SPACE]), [], copied);
-    throw new MusicHeld("unknown", notAllCopied([message]), [], copied);
+    const { name, message } = error as Error;
+    // The rest of the folder wasn't read, so what is left can't be named
+    throw name === "TimeoutError" ? new MusicHeld("time", OUT_OF_TIME) : new MusicHeld("unknown", notAllCopied([message]));
   }
-  if (differing.length > 0) throw new MusicHeld("differs", notAllCopied([differ(differing)]), differing, copied);
-  return copied;
+  if (left.length > 0) throw new MusicHeld(isFull ? "full" : differing.length > 0 ? "differs" : "unknown", notAllCopied(whyNot(isFull, differing)), left);
 }
 
 const dockerHas = async (id: string) =>
@@ -954,6 +1017,8 @@ const dockerHas = async (id: string) =>
 interface TarFile {
   name: string;
   size: number;
+  /** A second name for a file sent before. */
+  isLink: boolean;
   data: () => AsyncGenerator<Uint8Array>;
 }
 
@@ -1055,7 +1120,7 @@ export async function* tarFiles(stream: AsyncIterable<Uint8Array>): AsyncGenerat
           yield chunk;
         }
       };
-      if (type === "0") yield { name, size, data };
+      if (type === "0" || type === "1") yield { name, size, isLink: type === "1", data };
       for await (const _ of data());
     }
     await exactly(padding);
@@ -1074,7 +1139,7 @@ async function ripperContainer(ctx: HookContext): Promise<{ id: string; running:
 }
 
 const MUSIC_COPY_MS = 5 * 60 * 1000;
-/** HexOS holds a stop for a minute, and finding the app and this hook can take 20 seconds of it. The hook itself has 40. */
+/** HexOS holds a stop for a minute, and finding the app and this hook can take 20 seconds of it. The hook itself has 40, with a last look at the ripper after the copy. */
 export const MUSIC_COPY_BEFORE_STOP_MS = 30 * 1000;
 
 /**
@@ -1089,7 +1154,7 @@ export async function keepMusic(ctx: HookContext) {
 export const MUSIC_COPY_LONG_MS = 59 * 60 * 1000;
 
 /**
- * The same copy with time for a large collection. HexOS runs it by itself until it has succeeded once, and
+ * The same copy with time for a large collection. HexOS runs it by itself until the music is safe, and
  * the owner can press it. It never restarts the app.
  */
 export async function copyMusic(ctx: HookContext) {

@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, setSystemTime, spyOn, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, mock, setSystemTime, spyOn, test } from "bun:test";
 import * as fs from "node:fs";
 import * as fsPromises from "node:fs/promises";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -13,10 +13,10 @@ import {
   copyMusicCommand,
   drivesWithoutSdf,
   keepMusic,
+  lookCommand,
   MUSIC_COPY_BEFORE_STOP_MS,
   MUSIC_COPY_LONG_MS,
   MUSIC_RESULT,
-  musicChangedCommand,
   type MusicResult,
   OMDB_KEY_ENV,
   omdbKeyFromValues,
@@ -109,7 +109,7 @@ describe("ripped CDs", () => {
       mkdirSync(at("music", ...album), { recursive: true });
       writeFileSync(at("music", ...album, "01 - One.flac"), "one");
       writeFileSync(at("music", ...album, "02 - Two.flac"), "two");
-      expect(copy()).toContain("hexos-music-copied");
+      expect(copy()).toContain("hexos-music-new ./Some Artist/Bob's \"Best\" $1/01 - One.flac\n");
       expect(readdirSync(at("completed", "music", ...album)).sort()).toEqual(["01 - One.flac", "02 - Two.flac"]);
       expect(readFileSync(at("completed", "music", ...album, "02 - Two.flac"), "utf-8")).toBe("two");
       expect(readFileSync(at("music", ...album, "01 - One.flac"), "utf-8")).toBe("one");
@@ -122,8 +122,7 @@ describe("ripped CDs", () => {
       writeFileSync(at("music", "02.flac"), "two");
       writeFileSync(at("completed", "music", "01.flac"), "the owner's");
       const said = copy();
-      expect(said).toContain("hexos-music-differs ./01.flac\n");
-      expect(said).not.toContain("hexos-music-copied");
+      expect(said.split("\n").sort()).toEqual(["", "hexos-music-differs ./01.flac", "hexos-music-new ./02.flac"]);
       expect(readFileSync(at("completed", "music", "01.flac"), "utf-8")).toBe("the owner's");
       expect(readFileSync(at("completed", "music", "02.flac"), "utf-8")).toBe("two");
     });
@@ -131,8 +130,8 @@ describe("ripped CDs", () => {
     test("count as saved when Downloads has the same file already", () => {
       mkdirSync(at("music"));
       writeFileSync(at("music", "01.flac"), "one");
-      expect(copy()).toContain("hexos-music-copied");
-      expect(copy()).toBe("hexos-music-total 1\nhexos-music-same\nhexos-music-copied\n");
+      expect(copy()).toBe("hexos-music-new ./01.flac\n");
+      expect(copy()).toBe("hexos-music-same ./01.flac\n");
     });
 
     test("wait for the rip that is still writing them, while CDs ripped before it are copied", async () => {
@@ -142,11 +141,10 @@ describe("ripped CDs", () => {
       writeFileSync(at("music", "01.flac"), "half a tr");
       // abcde, the CD ripper, started within the last 3 seconds
       const said = copy({ ps: "echo 2" });
-      expect(said).toContain("hexos-music-ripping");
-      expect(said).not.toContain("hexos-music-copied");
+      expect(said.split("\n").sort()).toEqual(["", "hexos-music-new ./before.flac", "hexos-music-ripping ./01.flac"]);
       expect(readdirSync(at("completed", "music"))).toEqual(["before.flac"]);
       writeFileSync(at("music", "01.flac"), "half a track, and the rest");
-      expect(copy().split("\n").sort()).toEqual(["", "hexos-music-copied", "hexos-music-new", "hexos-music-same", "hexos-music-total 2"]);
+      expect(copy().split("\n").sort()).toEqual(["", "hexos-music-new ./01.flac", "hexos-music-same ./before.flac"]);
       expect(readFileSync(at("completed", "music", "01.flac"), "utf-8")).toBe("half a track, and the rest");
     }, 20000);
 
@@ -155,7 +153,7 @@ describe("ripped CDs", () => {
       writeFileSync(at("music", "01.flac"), "half");
       writeFileSync(at("ripping"), "");
       const said = copy({ cp: `/bin/cp "$1" "$2"; printf " and the rest" >> "$1"; rm ${at("ripping")}`, ps: `[ ! -e ${at("ripping")} ] || echo 60` });
-      expect(said).toBe("hexos-music-total 1\nhexos-music-ripping\n");
+      expect(said).toBe("hexos-music-ripping ./01.flac\n");
       expect(existsSync(at("completed", "music", "01.flac"))).toBe(false);
     });
 
@@ -163,7 +161,7 @@ describe("ripped CDs", () => {
       mkdirSync(at("music"));
       writeFileSync(at("music", "01.flac"), "one");
       const said = copy({ cp: `/bin/cp "$1" "$2"; touch ${at("ripping")}`, ps: `[ ! -e ${at("ripping")} ] || echo 60` });
-      expect(said).toBe("hexos-music-total 1\nhexos-music-ripping\n");
+      expect(said).toBe("hexos-music-ripping ./01.flac\n");
       expect(readdirSync(at("completed", "music"))).toEqual([]);
     });
 
@@ -172,128 +170,133 @@ describe("ripped CDs", () => {
       writeFileSync(at("music", "01.flac"), "one");
       // A file where the folder should be, which no user can write into
       writeFileSync(at("completed", "music"), "");
-      expect(copy()).not.toContain("hexos-music-copied");
+      expect(copy()).toBe("");
     });
 
     test("cut short are copied again next time", () => {
       mkdirSync(at("music"));
       writeFileSync(at("music", "01.flac"), "the whole track");
-      expect(copy({ cp: 'printf half > "$2"; exit 1' })).not.toContain("hexos-music-copied");
-      expect(copy()).toContain("hexos-music-copied");
+      expect(copy({ cp: 'printf half > "$2"; exit 1' })).toBe("");
+      expect(copy()).toBe("hexos-music-new ./01.flac\n");
       expect(readFileSync(at("completed", "music", "01.flac"), "utf-8")).toBe("the whole track");
     });
 
     test("may be none, or the folder may be missing", () => {
-      expect(copy()).toContain("hexos-music-copied");
+      expect(copy()).toBe("");
       mkdirSync(at("music"));
-      expect(copy()).toContain("hexos-music-copied");
+      expect(copy()).toBe("");
       expect(existsSync(at("completed", "music"))).toBe(false);
     });
   });
 
   describe("before HexOS stops the app", () => {
-    const since = Math.floor(Date.now() / 1000) - 60;
-    const note: MusicResult = { container: "ripper-1", state: "safe", copied: 2, since, settled: true, at: Date.now() };
-    interface Case {
-      state?: "running" | "exited" | "gone";
-      said?: string;
-      /** What the look for newer music prints. */
-      changed?: string;
-      slow?: boolean;
-      ownMount?: boolean;
-      conf?: string | null;
-      note?: MusicResult;
-      confTouchedLater?: boolean;
-      /** What Docker's archive read answers. */
+    /** A ripper whose music folder is a real one here: its commands really run, over `music` and `downloads`. */
+    let ripper: {
+      state: "running" | "exited" | "gone";
+      isRipping: boolean;
+      /** Commands in place of the real ones in the ripper, by name. */
+      tools: Record<string, string>;
+      ownMount: boolean;
+      /** What Docker answers instead of running the look, or instead of sending the folder. */
+      look?: () => Response;
       archive?: () => Response;
-      /** The container is gone by the time it is read. */
-      removed?: boolean;
-      downloads?: Record<string, string>;
-      hook?: typeof keepMusic;
-    }
-    /** Runs the hook against a ripper in `state`, whose copy prints `said`, or is still going at its deadline when `slow`. */
-    const run = async (options: Case = {}) => {
-      const dir = mkdtempSync(join(tmpdir(), "arm-keep-music-"));
-      const conf = join(dir, "abcde.conf");
-      const music = join(dir, "arm", "completed", "music");
-      if (options.conf !== null) writeFileSync(conf, options.conf ?? ABCDE_CONF);
-      if (options.confTouchedLater) fs.utimesSync(conf, new Date(), new Date(Date.now() + 5000));
-      mkdirSync(join(dir, "hexos"));
-      if (options.note) writeFileSync(join(dir, MUSIC_RESULT), JSON.stringify(options.note));
-      mkdirSync(join(dir, "arm"));
-      for (const [name, text] of Object.entries(options.downloads ?? {})) {
-        mkdirSync(join(music, name, ".."), { recursive: true });
-        writeFileSync(join(music, name), text);
-      }
-      const chown = spyOn(fs, "chownSync").mockImplementation(() => undefined);
-      const chownLater = spyOn(fsPromises, "chown").mockImplementation(async () => undefined);
-      const commands: string[][] = [];
-      const progress: number[] = [];
-      let archives = 0;
-      const docker = spyOn(globalThis, "fetch").mockImplementation((async (input: string | URL, init?: RequestInit) => {
+      /** The copy never ends by itself. */
+      isSlow: boolean;
+      /** Runs right before each copy. */
+      beforeCopy?: () => void;
+      isRemoved: boolean;
+    };
+    let dir: string;
+    /** The files each copy was asked for, or "all". */
+    let copies: Array<string[] | "all">;
+    let archives: number;
+    const music = (...parts: string[]) => join(dir, "container", "music", ...parts);
+    const downloads = (...parts: string[]) => join(dir, "arm", "completed", "music", ...parts);
+    const conf = () => join(dir, "config", "abcde.conf");
+    const put = (path: string, text: string) => {
+      mkdirSync(join(path, ".."), { recursive: true });
+      writeFileSync(path, text);
+    };
+    const filesIn = (folder: string): Record<string, string> =>
+      existsSync(folder)
+        ? Object.fromEntries(
+            readdirSync(folder, { recursive: true, withFileTypes: true })
+              .filter((entry) => entry.isFile())
+              .map((entry) => [join(entry.parentPath, entry.name).slice(folder.length + 1), readFileSync(join(entry.parentPath, entry.name), "utf-8")]),
+          )
+        : {};
+    const note = (): MusicResult | undefined => {
+      const path = join(dir, "config", MUSIC_RESULT);
+      return existsSync(path) ? JSON.parse(readFileSync(path, "utf-8")) : undefined;
+    };
+
+    beforeEach(() => {
+      dir = mkdtempSync(join(tmpdir(), "arm-keep-music-"));
+      for (const folder of ["config", "container", "arm", "bin"]) mkdirSync(join(dir, folder));
+      writeFileSync(conf(), ABCDE_CONF);
+      ripper = { state: "running", isRipping: false, tools: {}, ownMount: false, isSlow: false, isRemoved: false };
+      copies = [];
+      archives = 0;
+      spyOn(fs, "chownSync").mockImplementation(() => undefined);
+      spyOn(fsPromises, "chown").mockImplementation(async () => undefined);
+      let command: string[] = [];
+      spyOn(globalThis, "fetch").mockImplementation((async (input: string | URL, init?: RequestInit) => {
         const url = String(input);
-        if (url.includes("/containers/json")) return Response.json(options.state === "gone" ? [] : [{ Id: "ripper-1", State: options.state ?? "running" }]);
+        if (url.includes("/containers/json")) return Response.json(ripper.state === "gone" ? [] : [{ Id: "ripper-1", State: ripper.state }]);
         if (url.includes("/archive")) {
           archives++;
-          return options.archive?.() ?? new Response("no such container", { status: 404 });
+          if (ripper.archive) return ripper.archive();
+          if (!existsSync(music()) || ripper.isRemoved) return new Response("no such container", { status: 404 });
+          return new Response(new Uint8Array(Bun.spawnSync(["tar", "--format=pax", "-C", join(dir, "container"), "-cf", "-", "music"]).stdout));
         }
-        if (url.endsWith("/containers/ripper-1/json")) return options.removed ? new Response("", { status: 404 }) : Response.json({});
+        if (url.endsWith("/containers/ripper-1/json")) return ripper.isRemoved ? new Response("", { status: 404 }) : Response.json({});
         if (url.endsWith("/exec")) {
-          commands.push(JSON.parse(String(init?.body)).Cmd);
+          command = JSON.parse(String(init?.body)).Cmd;
           return Response.json({ Id: "exec-1" });
         }
-        if (commands.at(-1)?.[2] !== copyMusicCommand()[2]) return new Response(options.changed ?? "done\r\n");
-        if (options.slow) await new Promise((_, reject) => init?.signal?.addEventListener("abort", () => reject(init.signal?.reason)));
-        return new Response(options.said ?? "hexos-music-copied\r\n");
+        const isCopy = command.includes("/home/arm/media/completed/music");
+        if (isCopy) {
+          const files = command.slice(copyMusicCommand().length);
+          copies.push(files.length > 0 ? files : "all");
+          ripper.beforeCopy?.();
+          if (ripper.isSlow) await new Promise((_, reject) => init?.signal?.addEventListener("abort", () => reject(init.signal?.reason)));
+        } else if (ripper.look) return ripper.look();
+        const ps = ripper.isRipping ? 'case "$*" in *etimes*) echo 60;; *) echo 123;; esac' : "exit 1";
+        for (const [name, body] of Object.entries({ ps, ...ripper.tools })) writeFileSync(join(dir, "bin", name), `#!/bin/sh\n${body}\n`, { mode: 0o700 });
+        const real = command.map((part) => (part === "/home/arm/music" ? music() : part === "/home/arm/media/completed/music" ? downloads() : part));
+        const ran = Bun.spawnSync(real, { env: { ...process.env, PATH: `${join(dir, "bin")}:${process.env.PATH}` } });
+        return new Response(`${ran.stderr}${ran.stdout}`.replaceAll("\n", "\r\n"));
       }) as unknown as typeof fetch);
+    });
+    afterEach(() => {
+      mock.restore();
+      rmSync(dir, { recursive: true, force: true });
+    });
+
+    const progress: number[] = [];
+    /** Runs the hook and gives its words for the owner, or undefined when it succeeded. */
+    const run = (hook = keepMusic): Promise<string | undefined> => {
+      progress.length = 0;
       const ctx = {
         resourceId: "ripping-machine",
         mounts: [
-          { hostPath: "/mnt/pool/ripping-machine/config", containerPath: "/etc/arm/config", localPath: dir },
+          { hostPath: "/mnt/pool/ripping-machine/config", containerPath: "/etc/arm/config", localPath: join(dir, "config") },
           { hostPath: "/mnt/pool/Downloads/arm", containerPath: "/home/arm/media", localPath: join(dir, "arm") },
-          ...(options.ownMount ? [{ hostPath: "/mnt/pool/CDs", containerPath: "/home/arm/music", localPath: "/unused" }] : []),
+          ...(ripper.ownMount ? [{ hostPath: "/mnt/pool/CDs", containerPath: "/home/arm/music", localPath: "/unused" }] : []),
         ],
         // As HexOS gives them: the running ones only
-        appContainers: async () => ((options.state ?? "running") === "running" ? [{ id: "ripper-1", service: "ripper", state: "running", addresses: [] }] : []),
+        appContainers: async () => (ripper.state === "running" ? [{ id: "ripper-1", service: "ripper", state: "running", addresses: [] }] : []),
         registerCheckpoints: async () => undefined,
         emitCheckpoint: async () => undefined,
         setProgress: async (percent: number) => void progress.push(percent),
         log: () => undefined,
       };
-      try {
-        const error = await (options.hook ?? keepMusic)(ctx as unknown as Parameters<typeof keepMusic>[0]).then(
-          () => undefined,
-          (failure: Error) => failure.message,
-        );
-        const saved = join(dir, MUSIC_RESULT);
-        return {
-          error,
-          commands,
-          copies: commands.filter((command) => command[2] === copyMusicCommand()[2]).length + archives,
-          progress,
-          conf: existsSync(conf) ? readFileSync(conf, "utf-8") : undefined,
-          result: existsSync(saved) ? (JSON.parse(readFileSync(saved, "utf-8")) as MusicResult) : undefined,
-          downloads: existsSync(music) ? Object.fromEntries((readdirSync(music, { recursive: true, withFileTypes: true })).filter((entry) => entry.isFile()).map((entry) => [join(entry.parentPath, entry.name).slice(music.length + 1), readFileSync(join(entry.parentPath, entry.name), "utf-8")])) : {},
-        };
-      } finally {
-        docker.mockRestore();
-        chown.mockRestore();
-        chownLater.mockRestore();
-        rmSync(dir, { recursive: true, force: true });
-      }
+      return hook(ctx as unknown as Parameters<typeof keepMusic>[0]).then(
+        () => undefined,
+        (failure: Error) => failure.message,
+      );
     };
-    /** Docker's answer for a container whose music folder holds `files`, as tar writes them. */
-    const archiveOf = (files: Record<string, string>, cutTo?: number) => () => {
-      const dir = mkdtempSync(join(tmpdir(), "arm-archive-"));
-      mkdirSync(join(dir, "music"));
-      for (const [name, text] of Object.entries(files)) {
-        mkdirSync(join(dir, "music", name, ".."), { recursive: true });
-        writeFileSync(join(dir, "music", name), text);
-      }
-      const tar = Bun.spawnSync(["tar", "--format=pax", "-C", dir, "-cf", "-", "music"]).stdout;
-      rmSync(dir, { recursive: true });
-      return new Response(new Uint8Array(tar).slice(0, cutTo));
-    };
+    const full = { cp: 'echo "cp: error writing \'$2\': No space left on device" >&2; exit 1' };
 
     test("the script runs it at every stop, and the copy ends inside the minute HexOS gives", () => {
       const hook = script.hooks.find((candidate: { id: string }) => candidate.id === "keep-music");
@@ -304,176 +307,319 @@ describe("ripped CDs", () => {
     });
 
     test("they are copied out, and an app installed before this saves the next ones in Downloads", async () => {
-      const { error, commands, conf } = await run();
-      expect({ error, conf }).toEqual({ error: undefined, conf: IN_DOWNLOADS });
-      expect(commands[0]).toEqual(copyMusicCommand());
+      put(music("A", "01.flac"), "one");
+      expect(await run()).toBeUndefined();
+      expect(filesIn(downloads())).toEqual({ "A/01.flac": "one" });
+      expect(filesIn(music())).toEqual({ "A/01.flac": "one" });
+      expect(readFileSync(conf(), "utf-8")).toBe(IN_DOWNLOADS);
+      expect(note()).toMatchObject({ container: "ripper-1", state: "safe", settled: true, copied: 1 });
     });
 
     test("a copy that failed is reported", async () => {
-      expect((await run({ said: "cp: can't open '01.flac'" })).error).toContain("The copy didn't finish");
+      put(music("01.flac"), "one");
+      ripper.tools = { cp: "echo \"cp: can't open '01.flac'\" >&2; exit 1" };
+      expect(await run()).toContain("The copy didn't finish");
+      expect(note()).toMatchObject({ state: "held", reason: "unknown", files: ["01.flac"] });
     });
 
-    test("a copy that ran out of time says so, and doesn't blame the free space", async () => {
+    test("a copy that ran out of time says so, doesn't blame the free space, and names what isn't copied", async () => {
+      put(music("01.flac"), "one");
+      ripper.isSlow = true;
       const timeout = AbortSignal.timeout;
       const clock = spyOn(AbortSignal, "timeout").mockImplementation((ms) => timeout.call(AbortSignal, ms > 15000 && ms <= MUSIC_COPY_BEFORE_STOP_MS ? 1 : ms));
-      const { error, result } = await run({ slow: true }).finally(() => clock.mockRestore());
-      expect(result).toMatchObject({ state: "held", reason: "time" });
+      const error = await run().finally(() => clock.mockRestore());
       expect(error).toContain("ran out of time");
       expect(error).not.toContain("free space");
+      expect(note()).toMatchObject({ state: "held", reason: "time", files: ["01.flac"] });
     });
 
-    test.each(["hexos-music-copied.flac", "01\r\nhexos-music-copied"])("a different file in Downloads never passes as saved, whatever its name: %j", async (name) => {
-      expect((await run({ said: `hexos-music-differs ./${name}\r\n` })).error).toContain("Downloads has a different file");
+    test.each(["hexos-music-copied.flac", "01\nhexos-music-copied", "01\nhexos-music-same ./01"])("a different file in Downloads never passes as saved, whatever its name: %j", async (name) => {
+      put(music(name), "from the container");
+      put(downloads(name), "the owner's");
+      expect(await run()).toContain("Downloads has a different file");
+      expect(note()).toMatchObject({ state: "held", reason: "differs" });
+      expect(filesIn(downloads())).toEqual({ [name]: "the owner's" });
     });
 
-    test("a different file in Downloads is named, and so is a rip that is still running", async () => {
-      const { error } = await run({ said: "hexos-music-differs ./Some Artist/Best/01 - One.flac\r\nhexos-music-ripping\r\n" });
+    test("a different file in Downloads is named, the rest are copied, and so is a rip that is still running", async () => {
+      put(music("Some Artist", "Best", "01 - One.flac"), "one");
+      put(music("Some Artist", "Best", "02 - Two.flac"), "two");
+      put(downloads("Some Artist", "Best", "01 - One.flac"), "own");
+      ripper.isRipping = true;
+      for (const name of ["01 - One.flac", "02 - Two.flac"]) fs.utimesSync(music("Some Artist", "Best", name), 1, 1);
+      // The rip began after these were written
+      ripper.tools = { ps: 'case "$*" in *etimes*) echo -5;; *) echo 123;; esac' };
+      const error = await run();
       expect(error).toContain("rename that one: Some Artist/Best/01 - One.flac.");
       expect(error).toContain("A CD is still being ripped");
+      expect(note()).toMatchObject({ state: "held", reason: "differs", files: ["Some Artist/Best/01 - One.flac"], copied: 1 });
     });
 
     test("a ripper with no settings file yet still has its music copied", async () => {
-      const { error, commands, conf } = await run({ conf: null });
-      expect({ error, first: commands[0], conf }).toEqual({ error: undefined, first: copyMusicCommand(), conf: undefined });
+      rmSync(conf());
+      put(music("01.flac"), "one");
+      expect(await run()).toBeUndefined();
+      expect(filesIn(downloads())).toEqual({ "01.flac": "one" });
+      expect(existsSync(conf())).toBe(false);
     });
 
     test("a ripper that isn't running is reported, since its music may still be in the container", async () => {
-      const { error, commands, result } = await run({ state: "gone" });
-      expect(error).toContain("the ripper isn't running");
-      expect(commands).toEqual([]);
-      expect(result).toMatchObject({ container: null, state: "held", reason: "not_running" });
+      ripper.state = "gone";
+      expect(await run()).toContain("the ripper isn't running");
+      expect(copies).toEqual([]);
+      expect(note()).toMatchObject({ container: null, state: "held", reason: "not_running" });
     });
 
     test("a folder the owner mapped there themselves is left alone", async () => {
-      const { error, commands, conf, result } = await run({ ownMount: true });
-      expect({ error, commands, conf, result }).toEqual({ error: undefined, commands: [], conf: ABCDE_CONF, result: undefined });
+      put(music("01.flac"), "one");
+      ripper.ownMount = true;
+      expect(await run()).toBeUndefined();
+      expect({ copies, conf: readFileSync(conf(), "utf-8"), note: note() }).toEqual({ copies: [], conf: ABCDE_CONF, note: undefined });
+    });
+
+    test("a full Downloads is the reason, with every file that isn't there and none that is", async () => {
+      for (const name of ["01.flac", "02.flac", "03.flac"]) put(music(name), name);
+      put(downloads("02.flac"), "02.flac");
+      ripper.tools = full;
+      expect(await run()).toContain("Downloads is full");
+      expect(note()).toMatchObject({ state: "held", reason: "full", copied: 0 });
+      expect(note()?.files?.sort()).toEqual(["01.flac", "03.flac"]);
+    });
+
+    test("the note names every different file, and the message only five", async () => {
+      for (let track = 0; track < 7; track++) {
+        put(music(`0${track}.flac`), "one");
+        put(downloads(`0${track}.flac`), "two");
+      }
+      expect(await run()).toContain("and 2 more");
+      expect(note()?.files).toHaveLength(7);
+    });
+
+    test("the note says how many files were copied, over every try until the music is safe", async () => {
+      put(music("01.flac"), "one");
+      put(music("02.flac"), "two");
+      put(downloads("02.flac"), "own");
+      await run();
+      expect(note()).toMatchObject({ state: "held", copied: 1 });
+      rmSync(downloads("02.flac"));
+      await run();
+      expect(note()).toMatchObject({ state: "safe", copied: 2 });
+      put(music("03.flac"), "three");
+      await run();
+      expect(note()).toMatchObject({ state: "safe", copied: 1 });
+    });
+
+    test("a CD being ripped holds the music, though every file is in Downloads", async () => {
+      put(music("01.flac"), "one");
+      expect(await run()).toBeUndefined();
+      ripper.isRipping = true;
+      expect(await run()).toContain("A CD is still being ripped");
+      expect(note()).toMatchObject({ state: "held", reason: "ripping", files: [] });
+      ripper.isRipping = false;
+      expect(await run()).toBeUndefined();
+      expect(note()).toMatchObject({ state: "safe", settled: true });
+    });
+
+    test("a rip that begins during the copy holds the music", async () => {
+      put(music("01.flac"), "one");
+      ripper.beforeCopy = () => {
+        ripper.isRipping = true;
+        ripper.tools = { ps: 'case "$*" in *etimes*) echo -5;; *) echo 123;; esac' };
+      };
+      expect(await run()).toContain("A CD is still being ripped");
+    });
+
+    test("a file that comes or changes during the copy isn't called saved", async () => {
+      put(music("01.flac"), "one");
+      put(music("02.flac"), "two");
+      ripper.tools = { cmp: `/usr/bin/cmp "$@"; said=$?; echo more >> "${music("01.flac")}"; echo new > "${music("03.flac")}"; exit $said` };
+      expect(await run()).toBeDefined();
+      expect(note()?.files).toContain("01.flac");
+      expect(note()?.files).toContain("03.flac");
     });
 
     test.each([
-      ["ripping", "hexos-music-ripping\r\n", undefined],
-      ["full", "cp: error writing './01.flac': No space left on device\r\n", undefined],
-      ["differs", "hexos-music-differs ./A/01.flac\r\nhexos-music-ripping\r\n", ["A/01.flac"]],
-      ["unknown", "cp: can't open\r\n", undefined],
-    ] as const)("HexOS can read why music is still only in the container: %s", async (reason, said, files) => {
-      const { result } = await run({ said: `hexos-music-total 3\r\nhexos-music-new\r\n${said}` });
-      expect(result).toMatchObject({ container: "ripper-1", state: "held", reason, copied: 1 });
-      expect(result?.files).toEqual(files as unknown as string[]);
+      ["an error", () => new Response("OCI runtime exec failed")],
+      ["half a list", () => new Response("3 1.0 1.0 01.flac\0")],
+      ["no ps in the ripper", undefined],
+    ] as const)("a look at the ripper that doesn't answer holds the music, also after a good copy: %s", async (_what, look) => {
+      put(music("01.flac"), "one");
+      ripper.beforeCopy = () => {
+        if (look) ripper.look = look;
+        else ripper.tools = { ps: "exit 127" };
+      };
+      expect(await run()).toBeDefined();
+      expect(filesIn(downloads())).toEqual({ "01.flac": "one" });
+      expect(note()).toMatchObject({ state: "held", reason: "unknown" });
+      expect(note()?.files).toBeUndefined();
     });
 
-    test("the note names five different files at most", async () => {
-      const said = Array.from({ length: 7 }, (_, index) => `hexos-music-differs ./0${index}.flac\r\n`).join("");
-      expect((await run({ said })).result?.files).toHaveLength(5);
-    });
-
-    test("the note says how many files were copied, over every try", async () => {
-      const said = "hexos-music-total 3\r\nhexos-music-new\r\nhexos-music-same\r\nhexos-music-new\r\nhexos-music-copied\r\n";
-      expect((await run({ said })).result).toMatchObject({ container: "ripper-1", state: "safe", copied: 2, settled: true });
-      expect((await run({ said, note: { ...note, state: "held", reason: "full", copied: 5 } })).result?.copied).toBe(7);
-      expect((await run({ said, note: { ...note, container: "older", state: "held", copied: 5 } })).result?.copied).toBe(2);
-    });
-
-    test("a CD still in the drive at the end leaves the note unsettled, and a file it added meanwhile holds the music", async () => {
-      expect((await run({ changed: "hexos-abcde-runs\r\ndone\r\n" })).result).toMatchObject({ state: "safe", settled: false });
-      const { error, result } = await run({ changed: "hexos-music-changed\r\ndone\r\n" });
-      expect(error).toContain("A CD is still being ripped");
-      expect(result).toMatchObject({ state: "held", reason: "ripping" });
+    test("a copy that is cut short leaves no note that says safe", async () => {
+      put(music("01.flac"), "one");
+      expect(await run(copyMusic)).toBeUndefined();
+      put(music("02.flac"), "two");
+      let during: MusicResult | undefined;
+      ripper.beforeCopy = () => {
+        during = note();
+      };
+      await run(copyMusic);
+      // What a server that lost its power here would find
+      expect(during).toMatchObject({ container: "ripper-1", state: "held" });
+      expect(during?.settled).toBeUndefined();
     });
 
     test("a large library that was copied before is not compared again", async () => {
-      const { error, copies, commands, result } = await run({ note, conf: IN_DOWNLOADS });
-      expect({ error, copies, result }).toEqual({ error: undefined, copies: 0, result: note });
-      expect(commands).toEqual([musicChangedCommand(since)]);
+      for (let track = 0; track < 450; track++) put(music("A", `${track}.flac`), `${track}`);
+      expect(await run()).toBeUndefined();
+      expect(copies.map((files) => files.length)).toEqual([200, 200, 50]);
+      copies = [];
+      expect(await run()).toBeUndefined();
+      expect(copies).toEqual([]);
+      expect(note()).toMatchObject({ state: "safe", settled: true, copied: 0 });
     });
 
-    test.each([
-      ["another container", { note: { ...note, container: "older" }, conf: IN_DOWNLOADS }],
-      ["abcde.conf pointing back at the container", { note }],
-      ["a later rip into the old folder", { note, conf: IN_DOWNLOADS, changed: "hexos-music-changed\r\ndone\r\n" }],
-      ["a look that failed", { note, conf: IN_DOWNLOADS, changed: "OCI runtime exec failed" }],
-      ["an earlier copy that didn't finish", { note: { ...note, state: "held" as const }, conf: IN_DOWNLOADS }],
-    ] satisfies Array<[string, Case]>)("the note doesn't count for %s", async (_why, options) => {
-      expect((await run(options)).copies).toBe(1);
+    test.each<[string, () => void, Record<string, string> | undefined]>([
+      ["moved", () => fs.renameSync(downloads("01.flac"), join(dir, "moved.flac")), { "01.flac": "one", "02.flac": "two" }],
+      ["deleted", () => rmSync(downloads("01.flac")), { "01.flac": "one", "02.flac": "two" }],
+      ["changed in the container", () => writeFileSync(music("01.flac"), "eno"), undefined],
+      [
+        "replaced by another of the same size and time",
+        () => {
+          const { atime, mtime } = fs.statSync(downloads("01.flac"));
+          writeFileSync(join(dir, "other.flac"), "eno");
+          fs.utimesSync(join(dir, "other.flac"), atime, mtime);
+          fs.renameSync(join(dir, "other.flac"), downloads("01.flac"));
+        },
+        undefined,
+      ],
+    ])("a file that was %s since is compared again, and no other", async (_what, change, then) => {
+      put(music("01.flac"), "one");
+      put(music("02.flac"), "two");
+      await run();
+      copies = [];
+      change();
+      const error = await run();
+      expect(copies).toEqual([["./01.flac"]]);
+      if (then) expect(filesIn(downloads())).toEqual(then);
+      else expect(error).toContain("Downloads has a different file");
+    });
+
+    test("a later rip into the old folder is copied too", async () => {
+      put(music("01.flac"), "one");
+      await run();
+      put(music("B", "01.flac"), "later");
+      expect(await run()).toBeUndefined();
+      expect(filesIn(downloads())).toEqual({ "01.flac": "one", "B/01.flac": "later" });
+    });
+
+    test("what another container's note says is compared again", async () => {
+      put(music("01.flac"), "one");
+      await run();
+      writeFileSync(join(dir, "config", MUSIC_RESULT), JSON.stringify({ ...note(), container: "older" }));
+      copies = [];
+      expect(await run()).toBeUndefined();
+      expect(copies).toEqual([["./01.flac"]]);
     });
 
     describe("with a ripper that has exited", () => {
       const long = `${"A long album name ".repeat(9)}/${"é".repeat(60)}.flac`;
       const files = { "A/01.flac": "one", "A/02.flac": "x".repeat(200_000), [long]: "long", "empty.flac": "" };
+      beforeEach(() => {
+        ripper.state = "exited";
+        for (const [name, text] of Object.entries(files)) put(music(name), text);
+      });
 
       test("the files are read through Docker and saved byte for byte", async () => {
-        const { error, result, downloads } = await run({ state: "exited", archive: archiveOf(files), hook: copyMusic });
-        expect(error).toBeUndefined();
-        expect(downloads).toEqual(files);
-        expect(result).toMatchObject({ container: "ripper-1", state: "safe", copied: 4, settled: true });
+        expect(await run(copyMusic)).toBeUndefined();
+        expect(filesIn(downloads())).toEqual(files);
+        expect(note()).toMatchObject({ container: "ripper-1", state: "safe", copied: 4, settled: true });
+        expect(
+          note()
+            ?.saved.map(([name]) => name)
+            .sort(),
+        ).toEqual(Object.keys(files).sort());
       });
 
       test("a different file in Downloads stays, the rest are copied, and it is named", async () => {
-        const { error, result, downloads } = await run({ state: "exited", archive: archiveOf(files), downloads: { "A/01.flac": "own", "A/02.flac": files["A/02.flac"] } });
-        expect(error).toContain("rename that one: A/01.flac.");
-        expect(result).toMatchObject({ state: "held", reason: "differs", files: ["A/01.flac"], copied: 2 });
-        expect(downloads).toEqual({ ...files, "A/01.flac": "own" });
+        put(downloads("A/01.flac"), "own");
+        put(downloads("A/02.flac"), files["A/02.flac"]);
+        expect(await run()).toContain("rename that one: A/01.flac.");
+        expect(note()).toMatchObject({ state: "held", reason: "differs", files: ["A/01.flac"], copied: 2 });
+        expect(filesIn(downloads())).toEqual({ ...files, "A/01.flac": "own" });
       });
 
       test("a file in Downloads that only starts the same is a different one", async () => {
-        const { result } = await run({ state: "exited", archive: archiveOf(files), downloads: { "A/01.flac": "one and more" } });
-        expect(result).toMatchObject({ state: "held", reason: "differs", files: ["A/01.flac"] });
+        put(downloads("A/01.flac"), "one and more");
+        await run();
+        expect(note()).toMatchObject({ state: "held", reason: "differs", files: ["A/01.flac"] });
       });
 
-      test("a read that takes too long says that time ran out", async () => {
-        const archive = () => {
+      test("a read that takes too long says that time ran out, and names no files, since it didn't see them all", async () => {
+        ripper.archive = () => {
           throw new DOMException("The operation timed out.", "TimeoutError");
         };
-        expect((await run({ state: "exited", archive })).result).toMatchObject({ state: "held", reason: "time" });
+        await run();
+        expect(note()).toMatchObject({ state: "held", reason: "time" });
+        expect(note()?.files).toBeUndefined();
       });
 
       test("a read that is cut short leaves no half file and isn't called saved", async () => {
-        const { result, downloads } = await run({ state: "exited", archive: archiveOf({ "01.flac": "x".repeat(200_000) }, 100_000) });
-        expect(result).toMatchObject({ state: "held", reason: "unknown" });
-        expect(downloads).toEqual({});
+        const whole = new Uint8Array(Bun.spawnSync(["tar", "--format=pax", "-C", join(dir, "container"), "-cf", "-", "music/A/02.flac"]).stdout);
+        ripper.archive = () => new Response(whole.slice(0, 100_000));
+        await run();
+        expect(note()).toMatchObject({ state: "held", reason: "unknown" });
+        expect(note()?.files).toBeUndefined();
+        expect(filesIn(downloads())).toEqual({});
       });
 
-      test("a full Downloads is named as the reason", async () => {
+      test("a full Downloads is named as the reason, with every file that isn't there", async () => {
         const link = spyOn(fsPromises, "link").mockRejectedValue(Object.assign(new Error("ENOSPC"), { code: "ENOSPC" }));
-        const { result, downloads } = await run({ state: "exited", archive: archiveOf(files) }).finally(() => link.mockRestore());
-        expect(result).toMatchObject({ state: "held", reason: "full" });
-        expect(downloads).toEqual({});
+        await run().finally(() => link.mockRestore());
+        expect(note()).toMatchObject({ state: "held", reason: "full" });
+        expect(note()?.files?.sort()).toEqual(Object.keys(files).sort());
+        expect(filesIn(downloads())).toEqual({});
+      });
+
+      test("a second name for a file comes without its contents, so it isn't called saved", async () => {
+        fs.linkSync(music("A/01.flac"), music("A/03.flac"));
+        await run();
+        expect(note()).toMatchObject({ state: "held" });
+        expect(note()?.files).toHaveLength(1);
       });
 
       test("no music folder means nothing to copy", async () => {
-        expect((await run({ state: "exited" })).result).toMatchObject({ state: "safe", copied: 0 });
+        rmSync(music(), { recursive: true });
+        await run();
+        expect(note()).toMatchObject({ state: "safe", copied: 0 });
         // The same answer from Docker, for a container that is gone
-        expect((await run({ state: "exited", removed: true })).result).toMatchObject({ state: "held", reason: "unknown" });
+        ripper.isRemoved = true;
+        await run();
+        expect(note()).toMatchObject({ state: "held", reason: "unknown" });
       });
 
-      test("the note counts while abcde.conf is as it was and no CD was being ripped", async () => {
-        const conf = IN_DOWNLOADS;
-        const after = { ...note, at: Date.now() + 1000 };
-        expect((await run({ state: "exited", note: after, conf })).copies).toBe(0);
-        expect((await run({ state: "exited", note: { ...after, settled: false }, conf })).copies).toBe(1);
-        expect((await run({ state: "exited", note: after, conf, confTouchedLater: true })).copies).toBe(1);
+      test("a file name that leaves the folder is refused", async () => {
+        const header = Buffer.alloc(1024);
+        header.write("music/../../out.flac", 0);
+        header.write("00000000000", 124);
+        header.write("0", 156);
+        ripper.archive = () => new Response(header);
+        await run();
+        expect(note()).toMatchObject({ state: "held", reason: "unknown" });
       });
-    });
 
-    test("a file name that leaves the folder is refused", async () => {
-      const header = Buffer.alloc(1024);
-      header.write("music/../../out.flac", 0);
-      header.write("00000000000", 124);
-      header.write("0", 156);
-      const { result } = await run({ state: "exited", archive: () => new Response(header) });
-      expect(result).toMatchObject({ state: "held", reason: "unknown" });
-    });
-
-    test("a tar stream is read right however it is cut into chunks", async () => {
-      const bytes = new Uint8Array(await archiveOf({ "A/01.flac": "one", [`${"n".repeat(180)}.flac`]: "two" })().arrayBuffer());
-      const inSevens = async function* () {
-        for (let at = 0; at < bytes.length; at += 7) yield bytes.subarray(at, at + 7);
-      };
-      const seen: Record<string, string> = {};
-      for await (const file of tarFiles(inSevens())) {
-        let text = "";
-        for await (const chunk of file.data()) text += Buffer.from(chunk).toString();
-        seen[file.name] = text;
-      }
-      expect(seen).toEqual({ "music/A/01.flac": "one", [`music/${"n".repeat(180)}.flac`]: "two" });
+      test("a tar stream is read right however it is cut into chunks", async () => {
+        const bytes = new Uint8Array(Bun.spawnSync(["tar", "--format=pax", "-C", join(dir, "container"), "-cf", "-", "music"]).stdout);
+        const inSevens = async function* () {
+          for (let at = 0; at < bytes.length; at += 7) yield bytes.subarray(at, at + 7);
+        };
+        const seen: Record<string, string> = {};
+        for await (const file of tarFiles(inSevens())) {
+          let text = "";
+          for await (const chunk of file.data()) text += Buffer.from(chunk).toString();
+          seen[file.name.slice("music/".length)] = text;
+        }
+        expect(seen).toEqual(files);
+      });
     });
 
     test("the long copy has an hour, shows its progress and never restarts the app", async () => {
@@ -483,8 +629,9 @@ describe("ripped CDs", () => {
       expect(MUSIC_COPY_LONG_MS).toBeLessThan(hook.timeout * 1000);
       expect(MUSIC_COPY_LONG_MS).toBeGreaterThan(50 * 60 * 1000);
       // The context here has no restartApp, so a call to it would fail the run
-      const { error, progress } = await run({ hook: copyMusic, said: "hexos-music-total 4\r\nhexos-music-same\r\nhexos-music-new\r\nhexos-music-new\r\nhexos-music-new\r\nhexos-music-copied\r\n" });
-      expect(error).toBeUndefined();
+      for (const name of ["01.flac", "02.flac", "03.flac", "04.flac"]) put(music(name), name);
+      put(downloads("01.flac"), "01.flac");
+      expect(await run(copyMusic)).toBeUndefined();
       expect(progress).toEqual([25, 50, 75, 100]);
     });
   });
@@ -622,12 +769,14 @@ describe("a slow first start on hard drives", () => {
    * Runs the setup step against a ripper that answers 15 minutes after each new container is made.
    * `setupComplete` answers the ripper's own setup-complete request; the dashboard refuses every connection.
    */
-  const runConfigure = async (setupComplete: () => Response, copySaid: string | null = "hexos-music-copied") => {
+  const runConfigure = async (setupComplete: () => Response, copySaid: string | null = "hexos-music-new ./01.flac\r\n") => {
     const dir = mkdtempSync(join(tmpdir(), "arm-configure-"));
     mkdirSync(join(dir, "config"));
     mkdirSync(join(dir, "makemkv"));
     writeFileSync(join(dir, "config", "arm.yaml"), 'SKIP_TRANSCODE: false\nRIPMETHOD: "backup"\nOMDB_API_KEY: ""\n');
     writeFileSync(join(dir, "config", "abcde.conf"), ABCDE_CONF);
+    mkdirSync(join(dir, "arm", "completed", "music"), { recursive: true });
+    writeFileSync(join(dir, "arm", "completed", "music", "01.flac"), "a track");
     const chown = spyOn(fs, "chownSync").mockImplementation(() => undefined);
     setSystemTime(new Date("2026-12-10T12:00:00Z"));
     let readyAt = Date.now() + 15 * MINUTE;
@@ -650,13 +799,13 @@ describe("a slow first start on hard drives", () => {
       }
       if (url.endsWith("/exec")) {
         const { Cmd } = JSON.parse(String(init?.body));
-        copying = Bun.deepEquals(Cmd, copyMusicCommand());
-        looking = Cmd[2] === musicChangedCommand(0)[2];
+        copying = Cmd[2] === copyMusicCommand()[2];
+        looking = Cmd[2] === lookCommand()[2];
         if (copying) order.push("music copied");
         return Response.json({ Id: "exec-1" });
       }
       if (url.includes("/containers/json")) return Response.json([]);
-      if (url.endsWith("/start") && looking) return new Response("done\r\n");
+      if (url.endsWith("/start") && looking) return new Response(`7 1.0 1.0 01.flac\0${copySaid === "ripping" ? "hexos-abcde-runs\0" : ""}done\0`);
       if (url.endsWith("/start") && copying) return new Response(copySaid ?? "");
       if (url.endsWith("/notifications/channels")) return Response.json([]);
       return new Response("");
@@ -666,6 +815,7 @@ describe("a slow first start on hard drives", () => {
       mounts: [
         { hostPath: "/mnt/pool/ripping-machine/config", containerPath: "/etc/arm/config", localPath: join(dir, "config") },
         { hostPath: "/mnt/pool/ripping-machine/makemkv", containerPath: "/home/arm/.MakeMKV", localPath: join(dir, "makemkv") },
+        { hostPath: "/mnt/pool/Downloads/arm", containerPath: "/home/arm/media", localPath: join(dir, "arm") },
       ],
       registerCheckpoints: async () => undefined,
       emitCheckpoint: async (id: string) => void reached.push(id),
@@ -714,7 +864,7 @@ describe("a slow first start on hard drives", () => {
   test.each([
     ["the copy failed", "cp: error writing: No space left on device"],
     ["Downloads has a different file", "hexos-music-differs ./01.flac\r\n"],
-    ["a CD is being ripped", "hexos-music-ripping\r\n"],
+    ["a CD is being ripped", "ripping"],
     ["the ripper stopped", null],
   ])("music that isn't saved stops the setup step before the restart, and before the settings that ask for one: %s", async (_why, said) => {
     const run = await runConfigure(() => Response.json({ success: true }), said);
