@@ -83,10 +83,13 @@ function* pins(script: Script): Generator<Pin> {
     }
   };
 
-  // Named by the chart: web_port, http_port, api_port and so on
+  // Named by the chart: web_port, http_port, api_port and so on, or one range (Minecraft Bedrock's udp_port_range)
   for (const [key, entry] of Object.entries(network)) {
-    if (isObject(entry) && entry.port_number !== undefined && isPublished(entry)) {
+    if (!isObject(entry) || !isPublished(entry)) continue;
+    if (entry.port_number !== undefined) {
       yield { path: `app_values.network.${key}.port_number`, ...withProtocol(entry), value: entry.port_number };
+    } else if (entry.start !== undefined || entry.end !== undefined) {
+      yield { path: `app_values.network.${key}`, ...withProtocol(entry), start: entry.start, end: entry.end };
     }
   }
   for (const [i, entry] of entries(network.additional_ports)) {

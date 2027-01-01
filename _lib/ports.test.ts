@@ -87,6 +87,18 @@ describe("publishedPorts", () => {
     expect(range("$PORT(25565)", 25575)).toMatchObject({ start: 25565, end: 25575, movable: false });
   });
 
+  test("a chart's one range is held to the same rules, as Minecraft Bedrock writes it", () => {
+    const ports = Array.from({ length: 16 }, (_, i) => 19140 + i);
+    const bedrock = (start: unknown, end: unknown, declared = ports) => app(declared, { udp_port_range: { bind_mode: "published", start, end } });
+    const path = "app_values.network.udp_port_range";
+    const moves = bedrock("$PORT(19140)", "$PORT(19155)");
+    expect(publishedPorts(moves)).toEqual([{ path, start: 19140, end: 19155, movable: true }]);
+    expect([declaredPortsMatchPins, portsCanMove, portMacrosWellFormed].flatMap((rule) => rule(moves))).toEqual([]);
+    expect(messages(portsCanMove(bedrock(19140, 19155)))[0]).toContain(`${path} fixes 19140-19155`);
+    expect(messages(declaredPortsMatchPins(bedrock(19140, 19155, [])))[0]).toContain(`${path} publishes 19140-19155`);
+    expect(messages(portMacrosWellFormed(bedrock("$PORT(19140)", 19155)))[0]).toContain("moves as one block");
+  });
+
   test("reads a custom app's ports from app_values, as Valheim writes them", () => {
     const script = {
       custom: true,

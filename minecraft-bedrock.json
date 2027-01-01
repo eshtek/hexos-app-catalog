@@ -1,8 +1,8 @@
 {
   "version": 6,
   "script": {
-    "version": "1.0.1",
-    "changeLog": "Its card shows who's online, and folds back while nobody is on."
+    "version": "1.0.2",
+    "changeLog": "A second Bedrock server can now run beside the first."
   },
   "requirements": {
     "locations": [
@@ -17,7 +17,23 @@
       "READ_WRITE_LOCATIONS"
     ],
     "ports": [
-      19132
+      19132,
+      19140,
+      19141,
+      19142,
+      19143,
+      19144,
+      19145,
+      19146,
+      19147,
+      19148,
+      19149,
+      19150,
+      19151,
+      19152,
+      19153,
+      19154,
+      19155
     ],
     "game_port": 19132,
     "instances": "many"
@@ -59,8 +75,8 @@
       },
       "udp_port_range": {
         "bind_mode": "published",
-        "start": 19140,
-        "end": 19155,
+        "start": "$PORT(19140)",
+        "end": "$PORT(19155)",
         "advertise_mode": "specific_ip",
         "advertised_ip": "$SERVER_LAN_IP"
       }
