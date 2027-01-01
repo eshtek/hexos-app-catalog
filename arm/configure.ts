@@ -679,6 +679,8 @@ export interface MusicResult {
   reason?: MusicHeldReason;
   /** Every file of the container with no proven copy in Downloads. Left out when the container couldn't be read in full. */
   files?: string[];
+  /** What `files` looked like (see `identityOf`). HexOS ties the owner's choice to lose them to it, and offers none without it. */
+  identity?: string;
   saved: SavedFile[];
   /** Files copied out of this container since it was last safe. */
   copied: number;
@@ -691,6 +693,15 @@ export interface MusicResult {
   mark?: string;
 }
 export const MUSIC_RESULT = "hexos/ripped-cds.json";
+
+/** A file's size and change times: two for a running ripper, and the one Docker sends for an exited one. */
+const LOOKS = /^\d+( -?\d+(\.\d+)?){1,2}$/;
+/** A short hash of each file's name, size and times, in any order. Undefined when one of them couldn't be read. */
+export const identityOf = (files: string[], looks: ReadonlyMap<string, string>): string | undefined => {
+  const listed = files.toSorted().map((name) => [name, looks.get(name) ?? ""]);
+  if (listed.length === 0 || listed.some(([, look]) => !LOOKS.test(look))) return undefined;
+  return createHash("sha256").update(JSON.stringify(listed)).digest("hex").slice(0, 16);
+};
 
 /** A copy that didn't finish, with its reason for HexOS, its words for the owner, and every file that isn't safe when that is known. */
 class MusicHeld extends Error {
@@ -840,7 +851,7 @@ async function saveMusicToDownloads(ctx: HookContext, copyMs: number, onProgress
   const since = Date.now();
   const last = config && readMusicResult(config.localPath);
   let container = last?.container ?? null;
-  const check: MusicCheck = { saved: new Map((last?.saved ?? []).map((file) => [file[0], file])), copied: last?.state === "held" ? last.copied : 0 };
+  const check: MusicCheck = { looks: new Map(), saved: new Map((last?.saved ?? []).map((file) => [file[0], file])), copied: last?.state === "held" ? last.copied : 0 };
   const record = (result: Pick<MusicResult, "state"> & Partial<MusicResult>) => {
     if (!config) return;
     mkdirSync(`${config.localPath}/hexos`, { recursive: true, mode: 0o750 });
@@ -865,7 +876,7 @@ async function saveMusicToDownloads(ctx: HookContext, copyMs: number, onProgress
     record({ state: "safe", settled: true });
   } catch (error) {
     const held = error instanceof MusicHeld ? error : new MusicHeld("unknown", (error as Error).message);
-    record({ state: "held", reason: held.reason, files: held.files });
+    record({ state: "held", reason: held.reason, files: held.files, identity: identityOf(held.files ?? [], check.looks) });
     throw held;
   }
 }
@@ -875,6 +886,8 @@ type Progress = (done: number, total: number) => void;
 interface MusicCheck {
   saved: Map<string, SavedFile>;
   copied: number;
+  /** Every file of the container in the last look at it, with its size and change times. */
+  looks: Map<string, string>;
 }
 
 const readMusicResult = (configPath: string): MusicResult | undefined => {
@@ -976,6 +989,7 @@ async function copyInRipper(ctx: HookContext, check: MusicCheck, deadline: numbe
 
   // A file that changed while it was copied, or came after the first look, isn't proved
   const { files: after, isRipping } = await lookInRipper(ctx, LOOK_MS);
+  check.looks = after;
   for (const { name, looks } of compared) {
     const inContainer = before.get(name);
     if (inContainer && !UNREADABLE_NAME.test(name)) check.saved.set(name, [name, inContainer, looks]);
@@ -1015,6 +1029,7 @@ async function copyFromExited(ctx: HookContext, id: string, check: MusicCheck, d
     for await (const file of tarFiles(response.body)) {
       const name = file.name.split("/").slice(1).join("/");
       if (!name || name.split("/").includes("..")) throw new Error("Docker gave a file name HexOS can't use.");
+      check.looks.set(name, `${file.size} ${file.modified}`);
       // A second name for a file comes without its contents
       const placed = file.isLink
         ? { as: "left" as const }
@@ -1043,6 +1058,8 @@ const dockerHas = async (id: string) =>
 interface TarFile {
   name: string;
   size: number;
+  /** When it was changed, in seconds. */
+  modified: string;
   /** A second name for a file sent before. */
   isLink: boolean;
   data: () => AsyncGenerator<Uint8Array>;
@@ -1157,6 +1174,7 @@ export async function* tarFiles(stream: AsyncIterable<Uint8Array>): AsyncGenerat
       throw new Error("Docker sent the music in a form HexOS can't read.");
     } else {
       const prefix = text(header.subarray(345, 500));
+      const modified = pax.mtime ?? `${Number.parseInt(header.toString("latin1", 136, 148), 8)}`;
       const name = pax.path ?? `${prefix ? `${prefix}/` : ""}${text(header.subarray(0, 100))}`;
       pax = {};
       let left = size;
@@ -1167,7 +1185,7 @@ export async function* tarFiles(stream: AsyncIterable<Uint8Array>): AsyncGenerat
           yield chunk;
         }
       };
-      if (type === "0" || type === "1") yield { name, size, isLink: type === "1", data };
+      if (type === "0" || type === "1") yield { name, size, modified, isLink: type === "1", data };
       for await (const _ of data());
     }
     await exactly(padding);

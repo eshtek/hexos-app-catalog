@@ -34,6 +34,17 @@ import { healthGatedServices } from "./compose_health";
 const read = (name: string) => JSON.parse(readFileSync(new URL(`../${name}`, import.meta.url), "utf-8"));
 const script = read("ripping-machine.json");
 
+interface NoteCase {
+  state: "running" | "exited";
+  isRipping?: boolean;
+  /** What the ripper's `find` prints for each file, or the seconds Docker sends. */
+  files: Record<string, { size: number; modified: string; changed?: string }>;
+  /** The hook's note, with its times and its mark made the same in every run. */
+  note: MusicResult;
+}
+/** HexOS's own tests read the same file (rippedCdsNotes.json in its backend), so a change of the note belongs in both. */
+const NOTES: Record<string, NoteCase> = read("_lib/ripped_cds_notes_fixture.json");
+
 describe("Automatic Ripping Machine's settings", () => {
   const ARM_YAML = ["# Skip transcoding", "SKIP_TRANSCODE: false", 'RIPMETHOD: "backup"', "MAINFEATURE: false", 'OMDB_API_KEY: ""', ""].join("\n");
 
@@ -477,7 +488,7 @@ describe("ripped CDs", () => {
       expect(await run()).toBeDefined();
       expect(filesIn(downloads())).toEqual({ "01.flac": "one" });
       expect(note()).toMatchObject({ state: "held", reason: "unknown" });
-      expect(note()?.files).toBeUndefined();
+      expect(note()).not.toContainAnyKeys(["files", "identity"]);
     });
 
     test("a copy that is cut short leaves no note that says safe", async () => {
@@ -667,6 +678,74 @@ describe("ripped CDs", () => {
       copies = [];
       expect(await run()).toBeUndefined();
       expect(copies).toEqual([["./01.flac"]]);
+    });
+
+    test.each(Object.keys(NOTES))("the note HexOS reads is the one in the shared file: %s", async (name) => {
+      const { state, isRipping = false, files, note: expected } = NOTES[name];
+      Object.assign(ripper, { state, isRipping, tools: full });
+      mkdirSync(music());
+      if (state === "running") {
+        const listed = Object.entries(files).map(([file, { size, modified, changed }]) => `${size} ${modified} ${changed} ${file}\0`);
+        ripper.look = () => new Response(`${listed.join("")}${isRipping ? "hexos-abcde-runs\0" : ""}done\0`);
+      }
+      for (const [file, { size, modified }] of state === "exited" ? Object.entries(files) : []) {
+        put(music(file), "x".repeat(size));
+        fs.utimesSync(music(file), Number(modified), Number(modified));
+      }
+      const link = spyOn(fsPromises, "link").mockRejectedValue(Object.assign(new Error("ENOSPC"), { code: "ENOSPC" }));
+      await run(keepMusic, "mark").finally(() => link.mockRestore());
+      const written = { ...note(), since: 0, at: 0 } as MusicResult;
+      written.files?.sort();
+      expect(written).toEqual(expected);
+    });
+
+    describe.each([
+      ["running", keepMusic],
+      ["exited", copyMusic],
+    ] as const)("files with no copy, for a ripper that is %s", (state, hook) => {
+      const track = "A/01.flac";
+      const held = async () => {
+        await run(hook);
+        const { files, identity, reason } = note() ?? {};
+        expect({ files, reason }).toEqual({ files: [track], reason: "differs" });
+        expect(identity).toMatch(/^[0-9a-f]{16}$/);
+        return identity;
+      };
+      beforeEach(() => {
+        ripper.state = state;
+        put(music(track), "one");
+        fs.utimesSync(music(track), 1790000000, 1790000000);
+        put(music("A/02.flac"), "two");
+        put(downloads(track), "the owner's");
+      });
+
+      test.each<[string, () => void]>([
+        ["another size", () => (writeFileSync(music(track), "longer"), fs.utimesSync(music(track), 1790000000, 1790000000))],
+        ["the same size and another time", () => (writeFileSync(music(track), "eno"), fs.utimesSync(music(track), 1790086400, 1790086400))],
+      ])("keep their identity until one changes: %s", async (_what, change) => {
+        const first = await held();
+        expect(await held()).toBe(first!);
+        // A track with a true copy has no part in it
+        put(music("A/03.flac"), "three");
+        expect(await held()).toBe(first!);
+        change();
+        const changed = readFileSync(music(track), "utf-8");
+        expect(await held()).not.toBe(first!);
+        expect(filesIn(downloads())).toEqual({ "A/01.flac": "the owner's", "A/02.flac": "two", "A/03.flac": "three" });
+        expect(filesIn(music())).toEqual({ "A/01.flac": changed, "A/02.flac": "two", "A/03.flac": "three" });
+      });
+    });
+
+    test("a file that changes during the copy has the identity of the last look at it", async () => {
+      put(music("01.flac"), "one");
+      put(downloads("01.flac"), "own");
+      ripper.beforeCopy = () => writeFileSync(music("01.flac"), "longer");
+      await run();
+      const { identity } = note()!;
+      expect(identity).toMatch(/^[0-9a-f]{16}$/);
+      ripper.beforeCopy = undefined;
+      await run();
+      expect(note()?.identity).toBe(identity!);
     });
 
     describe("with a ripper that has exited", () => {

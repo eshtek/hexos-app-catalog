@@ -1,0 +1,266 @@
+{
+  "first": {
+    "state": "running",
+    "files": {
+      "Some Artist/Best Of/01 - One.flac": {
+        "size": 31457280,
+        "modified": "1790000000.1234567890",
+        "changed": "1790000000.2234567890"
+      },
+      "Some Artist/Best Of/02 - Two.flac": {
+        "size": 28311552,
+        "modified": "1790000300.5000000000",
+        "changed": "1790000300.6000000000"
+      }
+    },
+    "note": {
+      "container": "ripper-1",
+      "mark": "mark",
+      "since": 0,
+      "at": 0,
+      "copied": 0,
+      "saved": [],
+      "state": "held",
+      "reason": "full",
+      "files": ["Some Artist/Best Of/01 - One.flac", "Some Artist/Best Of/02 - Two.flac"],
+      "identity": "b3acdab0aaa29fd5"
+    }
+  },
+  "in another order": {
+    "state": "running",
+    "files": {
+      "Some Artist/Best Of/02 - Two.flac": {
+        "size": 28311552,
+        "modified": "1790000300.5000000000",
+        "changed": "1790000300.6000000000"
+      },
+      "Some Artist/Best Of/01 - One.flac": {
+        "size": 31457280,
+        "modified": "1790000000.1234567890",
+        "changed": "1790000000.2234567890"
+      }
+    },
+    "note": {
+      "container": "ripper-1",
+      "mark": "mark",
+      "since": 0,
+      "at": 0,
+      "copied": 0,
+      "saved": [],
+      "state": "held",
+      "reason": "full",
+      "files": ["Some Artist/Best Of/01 - One.flac", "Some Artist/Best Of/02 - Two.flac"],
+      "identity": "b3acdab0aaa29fd5"
+    }
+  },
+  "another size": {
+    "state": "running",
+    "files": {
+      "Some Artist/Best Of/01 - One.flac": {
+        "size": 31457281,
+        "modified": "1790000000.1234567890",
+        "changed": "1790000000.2234567890"
+      },
+      "Some Artist/Best Of/02 - Two.flac": {
+        "size": 28311552,
+        "modified": "1790000300.5000000000",
+        "changed": "1790000300.6000000000"
+      }
+    },
+    "note": {
+      "container": "ripper-1",
+      "mark": "mark",
+      "since": 0,
+      "at": 0,
+      "copied": 0,
+      "saved": [],
+      "state": "held",
+      "reason": "full",
+      "files": ["Some Artist/Best Of/01 - One.flac", "Some Artist/Best Of/02 - Two.flac"],
+      "identity": "eee406a41544c290"
+    }
+  },
+  "another time": {
+    "state": "running",
+    "files": {
+      "Some Artist/Best Of/01 - One.flac": {
+        "size": 31457280,
+        "modified": "1790086400.1234567890",
+        "changed": "1790086400.2234567890"
+      },
+      "Some Artist/Best Of/02 - Two.flac": {
+        "size": 28311552,
+        "modified": "1790000300.5000000000",
+        "changed": "1790000300.6000000000"
+      }
+    },
+    "note": {
+      "container": "ripper-1",
+      "mark": "mark",
+      "since": 0,
+      "at": 0,
+      "copied": 0,
+      "saved": [],
+      "state": "held",
+      "reason": "full",
+      "files": ["Some Artist/Best Of/01 - One.flac", "Some Artist/Best Of/02 - Two.flac"],
+      "identity": "d5da7b129b628a62"
+    }
+  },
+  "another change time only": {
+    "state": "running",
+    "files": {
+      "Some Artist/Best Of/01 - One.flac": {
+        "size": 31457280,
+        "modified": "1790000000.1234567890",
+        "changed": "1790086400.2234567890"
+      },
+      "Some Artist/Best Of/02 - Two.flac": {
+        "size": 28311552,
+        "modified": "1790000300.5000000000",
+        "changed": "1790000300.6000000000"
+      }
+    },
+    "note": {
+      "container": "ripper-1",
+      "mark": "mark",
+      "since": 0,
+      "at": 0,
+      "copied": 0,
+      "saved": [],
+      "state": "held",
+      "reason": "full",
+      "files": ["Some Artist/Best Of/01 - One.flac", "Some Artist/Best Of/02 - Two.flac"],
+      "identity": "2c55ba50cc1cbad1"
+    }
+  },
+  "a time that can't be read": {
+    "state": "running",
+    "files": {
+      "Some Artist/Best Of/01 - One.flac": {
+        "size": 31457280,
+        "modified": "?",
+        "changed": "1790000000.2234567890"
+      },
+      "Some Artist/Best Of/02 - Two.flac": {
+        "size": 28311552,
+        "modified": "1790000300.5000000000",
+        "changed": "1790000300.6000000000"
+      }
+    },
+    "note": {
+      "container": "ripper-1",
+      "mark": "mark",
+      "since": 0,
+      "at": 0,
+      "copied": 0,
+      "saved": [],
+      "state": "held",
+      "reason": "full",
+      "files": ["Some Artist/Best Of/01 - One.flac", "Some Artist/Best Of/02 - Two.flac"]
+    }
+  },
+  "a CD being ripped": {
+    "state": "running",
+    "files": {
+      "Some Artist/Best Of/01 - One.flac": {
+        "size": 31457280,
+        "modified": "1790000000.1234567890",
+        "changed": "1790000000.2234567890"
+      },
+      "Some Artist/Best Of/02 - Two.flac": {
+        "size": 28311552,
+        "modified": "1790000300.5000000000",
+        "changed": "1790000300.6000000000"
+      }
+    },
+    "isRipping": true,
+    "note": {
+      "container": "ripper-1",
+      "mark": "mark",
+      "since": 0,
+      "at": 0,
+      "copied": 0,
+      "saved": [],
+      "state": "held",
+      "reason": "ripping",
+      "files": ["Some Artist/Best Of/01 - One.flac", "Some Artist/Best Of/02 - Two.flac"],
+      "identity": "b3acdab0aaa29fd5"
+    }
+  },
+  "exited": {
+    "state": "exited",
+    "files": {
+      "Some Artist/Best Of/01 - One.flac": {
+        "size": 3,
+        "modified": "1790000000"
+      },
+      "Some Artist/Best Of/02 - Two.flac": {
+        "size": 5,
+        "modified": "1790000300"
+      }
+    },
+    "note": {
+      "container": "ripper-1",
+      "mark": "mark",
+      "since": 0,
+      "at": 0,
+      "copied": 0,
+      "saved": [],
+      "state": "held",
+      "reason": "full",
+      "files": ["Some Artist/Best Of/01 - One.flac", "Some Artist/Best Of/02 - Two.flac"],
+      "identity": "075bf1432c1e86d5"
+    }
+  },
+  "exited, another size": {
+    "state": "exited",
+    "files": {
+      "Some Artist/Best Of/01 - One.flac": {
+        "size": 4,
+        "modified": "1790000000"
+      },
+      "Some Artist/Best Of/02 - Two.flac": {
+        "size": 5,
+        "modified": "1790000300"
+      }
+    },
+    "note": {
+      "container": "ripper-1",
+      "mark": "mark",
+      "since": 0,
+      "at": 0,
+      "copied": 0,
+      "saved": [],
+      "state": "held",
+      "reason": "full",
+      "files": ["Some Artist/Best Of/01 - One.flac", "Some Artist/Best Of/02 - Two.flac"],
+      "identity": "5d7fd0331c377d59"
+    }
+  },
+  "exited, another time": {
+    "state": "exited",
+    "files": {
+      "Some Artist/Best Of/01 - One.flac": {
+        "size": 3,
+        "modified": "1790086400"
+      },
+      "Some Artist/Best Of/02 - Two.flac": {
+        "size": 5,
+        "modified": "1790000300"
+      }
+    },
+    "note": {
+      "container": "ripper-1",
+      "mark": "mark",
+      "since": 0,
+      "at": 0,
+      "copied": 0,
+      "saved": [],
+      "state": "held",
+      "reason": "full",
+      "files": ["Some Artist/Best Of/01 - One.flac", "Some Artist/Best Of/02 - Two.flac"],
+      "identity": "b2bab44340f10e9b"
+    }
+  }
+}
