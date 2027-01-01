@@ -1,0 +1,141 @@
+import { afterEach, describe, expect, mock, test } from "bun:test";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { ContextMount, HookContext } from "./hook_context";
+
+// Giving a file to Nextcloud's user needs root, so the ownership is checked on a real install
+mock.module("node:fs", () => ({ ...require("node:fs"), chownSync: () => {} }));
+const { ollama, START_FOLDER, writeStartScript } = await import("../nextcloud/startup");
+
+// Nextcloud's link to Ollama, against the real start-up script with a stand-in for occ that keeps
+// its settings in files. Read and run on Nextcloud 35.0.4 with its OpenAI app at 5.0.0 and 6.1.0:
+// 6.0 moved the address and model into a list of services and no longer reads the old settings.
+
+const PHP = Bun.which("php");
+const OLLAMA = "http://10.0.0.5:30068";
+const MODEL = "qwen3.5:4b-q4_K_M";
+const NO_THINKING = '{"reasoning_effort":"none"}';
+const realFetch = globalThis.fetch;
+const dirs: string[] = [];
+afterEach(() => {
+  globalThis.fetch = realFetch;
+  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
+
+function nextcloud(appVersion: string, settings: Record<string, string> = {}) {
+  const base = mkdtempSync(join(tmpdir(), "nextcloud-"));
+  dirs.push(base);
+  const mount: ContextMount = { hostPath: "/mnt/tank/Applications/nextcloud/startup", containerPath: START_FOLDER, localPath: base };
+  writeStartScript(mount);
+  const bin = `${base}/bin`;
+  const set = `${base}/set`;
+  mkdirSync(bin);
+  mkdirSync(set);
+  for (const [name, value] of Object.entries({ installed_version: appVersion, ...settings })) writeFileSync(`${set}/${name}`, value);
+  // php -r is the script's own PHP, which runs for real; the rest is occ
+  const php = `#!/bin/sh
+[ "$1" = "-r" ] && exec ${PHP ?? "false"} "$@"
+shift
+case "$1" in
+  config:app:get) if [ -f "${set}/$3" ]; then cat "${set}/$3"; else for a in "$@"; do case "$a" in --default-value=*) echo "\${a#*=}"; exit 0 ;; esac; done; exit 1; fi ;;
+  config:app:set) for a in "$@"; do case "$a" in --value=*) printf '%s' "\${a#*=}" > "${set}/$3" ;; esac; done ;;
+esac
+`;
+  writeFileSync(`${bin}/php`, php);
+  chmodSync(`${bin}/php`, 0o755);
+  const read = (name: string) => (existsSync(`${set}/${name}`) ? readFileSync(`${set}/${name}`, "utf-8") : undefined);
+  let restarts = 0;
+  const restartApp = async () => {
+    restarts++;
+    writeFileSync(`${base}/run.sh`, readFileSync(`${base}/hexos-start.sh`, "utf-8").replaceAll(START_FOLDER, base));
+    await Bun.spawn(["sh", `${base}/run.sh`, "--work"], { env: { ...process.env, PATH: `${bin}:${process.env.PATH}` }, stdout: "ignore", stderr: "ignore" }).exited;
+  };
+  return { mount, read, restartApp, restarts: () => restarts };
+}
+
+function context(app: ReturnType<typeof nextcloud>, { wanted, tags = [] }: { wanted?: string; tags?: string[] | "down" }) {
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = String(input instanceof Request ? input.url : input);
+    if (url === `${OLLAMA}/api/tags`) {
+      if (tags === "down") throw new TypeError("fetch failed");
+      return Response.json({ models: tags.map((name) => ({ name })) });
+    }
+    return Response.json({ installed: true, maintenance: false });
+  }) as typeof fetch;
+  return {
+    baseUrl: "http://10.0.0.5:30027",
+    mounts: [app.mount],
+    getInstalledAppUrl: async () => OLLAMA,
+    readLocalAiHardware: async () => ({ cards: [], ollama: { models: [], ...(wanted ? { wanted } : {}) } }),
+    registerCheckpoints: async () => {},
+    emitCheckpoint: async () => {},
+    skipCheckpoint: async () => {},
+    sleep: async () => {},
+    restartApp: app.restartApp,
+    fail: (message: string) => {
+      throw new Error(message);
+    },
+  } as unknown as HookContext;
+}
+
+const SERVICE = {
+  id: "hexos",
+  name: "Ollama",
+  url: `${OLLAMA}/v1`,
+  text_enabled: true,
+  text_models: [MODEL],
+  image_enabled: false,
+  stt_enabled: false,
+  tts_enabled: false,
+  llm_extra_params: NO_THINKING,
+};
+const OTHER = { id: "s1", name: "Mine", url: "https://other.example/v1", api_key: "encrypted", text_models: ["big"] };
+const services = (app: ReturnType<typeof nextcloud>) => JSON.parse(app.read("services") ?? "null");
+
+describe("Nextcloud's link to Ollama", () => {
+  test.skipIf(!PHP)("from version 6, Ollama becomes a service with the model HexOS set, and a model change follows", async () => {
+    const app = nextcloud("6.1.0");
+    await ollama(context(app, { wanted: MODEL }));
+    expect(services(app)).toEqual([SERVICE]);
+    await ollama(context(app, { wanted: "gemma4:e2b" }));
+    expect(services(app)).toEqual([{ ...SERVICE, text_models: ["gemma4:e2b"] }]);
+    await ollama(context(app, { wanted: "gemma4:e2b" }));
+    expect(app.restarts()).toBe(2);
+  });
+
+  test.skipIf(!PHP)("the owner's other services stay as they were, and so do their own extra options on Ollama's", async () => {
+    const mine = { ...SERVICE, text_models: ["old"], llm_extra_params: '{"temperature":0}', max_tokens: 4000 };
+    const app = nextcloud("6.1.0", { services: JSON.stringify([OTHER, mine]) });
+    await ollama(context(app, { wanted: MODEL }));
+    expect(services(app)).toEqual([OTHER, { ...mine, text_models: [MODEL] }]);
+  });
+
+  test.skipIf(!PHP)("the service an update made of the old link, with no /v1 and OpenAI's model, is put right", async () => {
+    const app = nextcloud("6.1.0", { services: JSON.stringify([{ id: "s1", name: "", url: OLLAMA, text_models: ["gpt-4.1-mini"], llm_extra_params: "" }]) });
+    await ollama(context(app, { wanted: MODEL }));
+    expect(services(app)).toEqual([{ ...SERVICE, id: "s1", name: "" }]);
+  });
+
+  test("version 5 gets the address with /v1, the model and no thinking", async () => {
+    const app = nextcloud("5.0.0");
+    await ollama(context(app, { wanted: MODEL }));
+    expect([app.read("url"), app.read("default_completion_model_id"), app.read("llm_extra_params")]).toEqual([`${OLLAMA}/v1`, MODEL, NO_THINKING]);
+    expect(app.read("services")).toBeUndefined();
+  });
+
+  test("without a model set in HexOS, the first one Ollama has is used", async () => {
+    const app = nextcloud("5.0.0");
+    await ollama(context(app, { tags: ["gemma4:e2b", "other"] }));
+    expect(app.read("default_completion_model_id")).toBe("gemma4:e2b");
+  });
+
+  test.each([
+    ["no model", [] as string[], "Ollama has no model yet"],
+    ["no answer", "down" as const, "Ollama didn't answer"],
+  ])("Ollama with %s stops the link before Nextcloud restarts", async (_name, tags, message) => {
+    const app = nextcloud("6.1.0");
+    await expect(ollama(context(app, { tags }))).rejects.toThrow(message);
+    expect(app.restarts()).toBe(0);
+  });
+});

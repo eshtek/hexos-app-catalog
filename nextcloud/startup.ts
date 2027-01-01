@@ -102,11 +102,40 @@ apply_paperless() {
   app_on integration_paperless && occ_try config:app:set integration_paperless default_url --value="$url"
 }
 
+# From version 6 Nextcloud's OpenAI app keeps a list of services, each with the models it offers.
+# This adds Ollama to the list on stdin, or brings its entry up to date, and leaves the others alone.
+# The app can't ask Ollama for pictures or speech, so those stay with another service. It allows an
+# answer 1,000 tokens, which a model that thinks first can use up and answer nothing, so thinking is off.
+NO_THINKING='{"reasoning_effort":"none"}'
+with_ollama() {
+  php -r '$all = json_decode(stream_get_contents(STDIN), true) ?: [];
+    $base = rtrim($argv[1], "/");
+    $set = ["url" => "$base/v1", "text_enabled" => true, "text_models" => [$argv[2]], "image_enabled" => false, "stt_enabled" => false, "tts_enabled" => false];
+    $at = count($all);
+    foreach ($all as $i => $one) if (($one["id"] ?? "") === "hexos" || in_array(rtrim($one["url"] ?? "", "/"), [$base, "$base/v1"], true)) { $at = $i; break; }
+    $one = $set + ($all[$at] ?? ["id" => "hexos", "name" => "Ollama"]);
+    $one["llm_extra_params"] = ($one["llm_extra_params"] ?? "") ?: $argv[3];
+    $all[$at] = $one;
+    echo json_encode($all);' "$1" "$2" "$NO_THINKING"
+}
+
 apply_ollama() {
   url=$(value_of "$1" url)
-  [ -n "$url" ] || return 1
-  app_on integration_openai && app_on assistant &&
-    occ_try config:app:set integration_openai url --value="$url"
+  model=$(value_of "$1" model)
+  [ -n "$url" ] && [ -n "$model" ] || return 1
+  app_on integration_openai && app_on assistant || return 1
+  case "$(occ_try config:app:get integration_openai installed_version)" in
+    [1-5].*)
+      occ_try config:app:set integration_openai url --value="\${url%/}/v1" &&
+        occ_try config:app:set integration_openai default_completion_model_id --lazy --value="$model" &&
+        occ_try config:app:set integration_openai llm_extra_params --lazy --value="$NO_THINKING"
+      ;;
+    *)
+      services=$(occ_try config:app:get integration_openai services --default-value='[]') || return 1
+      services=$(printf '%s' "$services" | with_ollama "$url" "$model")
+      [ -n "$services" ] && occ_try config:app:set integration_openai services --lazy --sensitive --value="$services" >/dev/null
+      ;;
+  esac
 }
 
 # One of Nextcloud's list settings, a value a line, and nothing when it isn't set.
@@ -316,6 +345,8 @@ interface Link {
   address?: (known: string) => Promise<string>;
   /** A secret the two apps share, for the start-up script to set. */
   secret?: () => Promise<string | undefined>;
+  /** The model Nextcloud should ask for. */
+  model?: (ctx: HookContext, url: string) => Promise<string>;
   /** Whether the office needs Nextcloud's own address, for its requests back. */
   storage?: boolean;
   /** Whether the app answers yet: Nextcloud's check runs once, at its start. */
@@ -357,6 +388,19 @@ export async function collaboraAddress(known: string): Promise<string> {
   return response?.ok ? https : known;
 }
 
+/** The model Ollama is set to, which may still be downloading, else the first it has. */
+async function ollamaModel(ctx: HookContext, url: string): Promise<string> {
+  const hardware = await ctx.readLocalAiHardware?.().catch(() => undefined);
+  if (hardware?.ollama?.wanted) return hardware.ollama.wanted;
+  const tags = (await fetch(`${url}/api/tags`, { signal: AbortSignal.timeout(15_000) })
+    .then((response) => (response.ok ? response.json() : undefined))
+    .catch(() => undefined)) as { models?: Array<{ name: string }> } | undefined;
+  if (!tags) ctx.fail("Ollama didn't answer. Wait a minute for it to start, then run this again.");
+  const model = tags.models?.[0]?.name;
+  if (!model) ctx.fail("Ollama has no model yet. Open Ollama in HexOS and run Choose a model, then run this again.");
+  return model;
+}
+
 async function connect(ctx: HookContext, link: Link) {
   await ctx.registerCheckpoints([
     { id: "locate", message: `Finding ${link.name}` },
@@ -379,13 +423,14 @@ async function connect(ctx: HookContext, link: Link) {
     }
     if (!ready) ctx.fail(`${link.name} hasn't finished starting. Try again once it's running.`);
   }
+  const model = link.model ? `model=${await link.model(ctx, url)}\n` : "";
   await ctx.emitCheckpoint("locate");
 
   const storage = link.storage ? `storage=${ctx.baseUrl.replace(/\/+$/, "")}\n` : "";
   await apply(ctx, mount, {
     file: link.file,
     // A new secret counts as a new wish, and only its hash stays on disk
-    wanted: `url=${url}\n${storage}${secret ? `secret=${createHash("sha256").update(secret).digest("hex")}\n` : ""}`,
+    wanted: `url=${url}\n${model}${storage}${secret ? `secret=${createHash("sha256").update(secret).digest("hex")}\n` : ""}`,
     secret,
     already: `Nextcloud already uses this ${link.name}`,
     unfinished: `Nextcloud didn't finish connecting to ${link.name}. It tries again each time it starts.`,
@@ -441,7 +486,7 @@ export const onlyoffice = (ctx: HookContext) =>
   connect(ctx, { appId: "onlyoffice-document-server", name: "ONLYOFFICE", file: "onlyoffice", address: officeAddress, storage: true, ready: officeReady, secret: () => officeSecret("onlyoffice-document-server", "onlyoffice") });
 export const drawio = (ctx: HookContext) => connect(ctx, { appId: "drawio", name: "Draw.io", file: "drawio" });
 export const paperless = (ctx: HookContext) => connect(ctx, { appId: "paperless-ngx", name: "Paperless", file: "paperless" });
-export const ollama = (ctx: HookContext) => connect(ctx, { appId: "ollama", name: "Ollama", file: "ollama" });
+export const ollama = (ctx: HookContext) => connect(ctx, { appId: "ollama", name: "Ollama", file: "ollama", model: ollamaModel });
 
 // --- its Anywhere address ------------------------------------------------------
 
