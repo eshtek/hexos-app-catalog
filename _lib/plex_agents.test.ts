@@ -29,7 +29,10 @@ function plex143(made: string[], refused: string[], prefs: string[] = []) {
     const method = init?.method ?? "GET";
     if (url.pathname === "/myplex/account") return Response.json({ MyPlex: { username: "owner" } });
     if (url.pathname === "/:/prefs" && method === "GET") {
-      return Response.json({ MediaContainer: { Setting: [{ id: "LanNetworksBandwidth", value: "" }] } });
+      return Response.json({ MediaContainer: { Setting: [
+          { id: "LanNetworksBandwidth", value: "" },
+          { id: "ManualPortMappingMode", value: false },
+        ] } });
     }
     if (url.pathname === "/:/prefs") {
       prefs.push(...url.searchParams.keys());
@@ -67,8 +70,9 @@ test("Pre-configure Plex makes all five libraries on Plex 1.43.6", async () => {
   await setUpPlex({
     resourceId: "plex",
     catalogAppId: "plex",
-    baseUrl: "http://plex.test",
+    baseUrl: "http://plex.test:32400",
     host: "192.168.1.10",
+    port: 32400,
     event: "onAfterInstall",
     mounts: [],
     getInput: () => ({ authToken: "plex-token" }),
@@ -92,4 +96,5 @@ test("Pre-configure Plex makes all five libraries on Plex 1.43.6", async () => {
   expect(parked).toEqual([]);
   expect(made).toEqual(["/movies", "/shows", "/music", "/photos", "/videos"]);
   expect(prefs).toContain("LanNetworksBandwidth");
+  expect(prefs).toContain("ManualPortMappingPort");
 });

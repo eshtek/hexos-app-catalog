@@ -23,8 +23,8 @@
   ],
   "app_values": {
     "affine": {
-      "db_password": "$RANDOM_STRING(16)",
-      "redis_password": "$RANDOM_STRING(16)",
+      "db_password": "$SECRET(db, 16)",
+      "redis_password": "$SECRET(redis, 16)",
       "additional_envs": []
     },
     "network": {
@@ -32,6 +32,13 @@
         "bind_mode": "published",
         "port_number": "$PORT(30169)"
       }
+    },
+    "postgres": {
+      "password": "$SECRET(db, 16)",
+      "data": "$HOST_PATH($LOCATION(ApplicationsPerformance)/affine/postgres_data)"
+    },
+    "redis": {
+      "password": "$SECRET(redis, 16)"
     },
     "storage": {
       "config": "$HOST_PATH($LOCATION(ApplicationsPerformance)/affine/config)",

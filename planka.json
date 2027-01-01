@@ -59,7 +59,7 @@
       "default_admin_name": "$QUESTION(default_admin_name)",
       "default_admin_username": "$QUESTION(default_admin_username)",
       "default_admin_password": "$QUESTION(default_admin_password)",
-      "db_password": "$RANDOM_STRING(16)",
+      "db_password": "$SECRET(db, 16)",
       "secret_key": "$RANDOM_STRING(32)",
       "trust_proxy": true
     },
@@ -68,6 +68,10 @@
         "bind_mode": "published",
         "port_number": "$PORT(30024)"
       }
+    },
+    "postgres": {
+      "password": "$SECRET(db, 16)",
+      "data": "$HOST_PATH($LOCATION(ApplicationsPerformance)/planka/postgres_data)"
     },
     "storage": {
       "data": "$HOST_PATH($LOCATION(ApplicationsCapacity)/planka/data)",

@@ -54,8 +54,8 @@
     {
       "id": "seed-listen",
       "title": "Keep Pi-hole on this server's address",
-      "description": "Keeps Pi-hole's DNS on this server's own address, before its first start",
-      "events": ["onBeforeInstall"],
+      "description": "Keeps Pi-hole's DNS on this server's own address, before its first start and before each update",
+      "events": ["onBeforeInstall", "onBeforeUpgrade"],
       "script": "pihole/configure.ts",
       "entrypoint": "seedListen",
       "timeout": 60
