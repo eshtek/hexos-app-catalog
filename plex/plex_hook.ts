@@ -218,6 +218,12 @@ const TRUENAS_ALLOWED_NETWORKS = ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16
 
 const OWNERS_LIST = "You chose which networks skip sign-in, so HexOS left them as they are";
 
+/** How often the list in Plex is emptied before the setup gives up on it. */
+const SIGN_IN_WRITES = 5;
+
+const allowedInTrueNas = (values: Record<string, unknown>): string[] =>
+  (values.plex as { allowed_networks?: string[] } | undefined)?.allowed_networks ?? TRUENAS_ALLOWED_NETWORKS;
+
 const isTrueNasDefault = (networks: readonly string[]): boolean =>
   networks.length === TRUENAS_ALLOWED_NETWORKS.length && TRUENAS_ALLOWED_NETWORKS.every((network) => networks.includes(network));
 
@@ -242,24 +248,29 @@ export async function requireSignIn(authToken: string, ctx: HookContext) {
     }
     if (!(await isClaimed(ctx))) return await leave("Plex isn't linked to a Plex account yet, so its setup page stays open to your home network");
 
-    const networks = ((await ctx.getAppValues()).plex as { allowed_networks?: string[] } | undefined)?.allowed_networks ?? TRUENAS_ALLOWED_NETWORKS;
+    let networks = allowedInTrueNas(await ctx.getAppValues());
     if (networks.length > 0 && !isTrueNasDefault(networks)) return await leave(OWNERS_LIST);
 
     if (networks.length > 0) {
       await ctx.updateAppValues((values) => {
-        values.plex = { ...(values.plex as Record<string, unknown> | undefined), allowed_networks: [] };
+        // These values are read again, and the owner can have saved a list since the first read
+        networks = allowedInTrueNas(values);
+        if (isTrueNasDefault(networks)) values.plex = { ...(values.plex as Record<string, unknown> | undefined), allowed_networks: [] };
       });
-      await ctx.waitForApp("/identity", { initialDelayMs: 3000 });
+      if (networks.length > 0 && !isTrueNasDefault(networks)) return await leave(OWNERS_LIST);
+      if (networks.length > 0) await ctx.waitForApp("/identity", { initialDelayMs: 3000 });
     }
 
     let inPlex: string[] | undefined;
-    for (let attempt = 0; attempt < 5; attempt++) {
+    for (let attempt = 0; attempt <= SIGN_IN_WRITES; attempt++) {
       if (attempt > 0) await ctx.sleep(3000);
       inPlex = await readAllowedNetworks(authToken, ctx).catch(() => undefined);
       // A list that can't be read may be the owner's, so only one seen to be TrueNAS's is emptied
       if (!inPlex) continue;
       if (inPlex.length === 0) return await ctx.emitCheckpoint("signIn");
       if (!isTrueNasDefault(inPlex)) return await leave(OWNERS_LIST);
+      // The last round only reads back what the write before it did
+      if (attempt === SIGN_IN_WRITES) break;
       // The value Plex reads back counts: it can apply a change and answer too late
       await fetch(`${ctx.baseUrl}/:/prefs?X-Plex-Token=${encodeURIComponent(authToken)}&allowedNetworks=`, {
         method: "PUT",

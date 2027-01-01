@@ -24,6 +24,10 @@ interface Server {
   inPlex?: string;
   /** Plex answers the change with this status and keeps what it had. */
   refuses?: number;
+  /** Plex ignores the change until this many were sent. */
+  takesWrite?: number;
+  /** The owner saves this list in TrueNAS after the setup first read the values. */
+  savedMeanwhile?: string[];
   /** Plex applies the change but its answer never arrives. */
   losesAnswer?: boolean;
   updateFails?: boolean;
@@ -31,7 +35,7 @@ interface Server {
 }
 
 /** One Plex and its TrueNAS values. `remake()` is what a stop and start does: a new container. */
-function server({ claimed = true, value = WIDE, inPlex = WIDE.join(","), refuses, losesAnswer, updateFails, oldBox, ...rest }: Server = {}) {
+function server({ claimed = true, value = WIDE, inPlex = WIDE.join(","), refuses, losesAnswer, updateFails, oldBox, takesWrite = 1, savedMeanwhile, ...rest }: Server = {}) {
   const state = {
     values: { plex: { image_selector: "image", ...("value" in rest ? {} : { allowed_networks: value }) }, network: { host_network: false } } as Record<string, any>,
     inPlex: inPlex as string | undefined,
@@ -54,7 +58,7 @@ function server({ claimed = true, value = WIDE, inPlex = WIDE.join(","), refuses
     if (init?.method === "PUT") {
       state.puts++;
       if (refuses) return new Response(null, { status: refuses });
-      state.inPlex = url.searchParams.get("allowedNetworks") ?? state.inPlex;
+      if (state.puts >= takesWrite) state.inPlex = url.searchParams.get("allowedNetworks") ?? state.inPlex;
       if (losesAnswer) throw new Error("timed out");
       return new Response(null, { status: 200 });
     }
@@ -72,6 +76,10 @@ function server({ claimed = true, value = WIDE, inPlex = WIDE.join(","), refuses
       ? undefined
       : async (change: (values: Record<string, unknown>) => void) => {
           if (updateFails) throw new Error("app.update failed");
+          if (savedMeanwhile) {
+            state.values.plex.allowed_networks = savedMeanwhile;
+            state.remake();
+          }
           const next = structuredClone(state.values);
           change(next);
           if (Bun.deepEquals(next, state.values)) return false;
@@ -127,6 +135,26 @@ test("a list the owner set in TrueNAS stays", async () => {
   }
 });
 
+test("a list the owner saves in TrueNAS while the setup runs stays, in TrueNAS and in Plex", async () => {
+  for (const list of [["192.168.1.0/24"], [...WIDE, "100.64.0.0/10"]]) {
+    const { ctx, state } = server({ savedMeanwhile: list });
+    await requireSignIn("token", ctx);
+    expect(state.values.plex.allowed_networks).toEqual(list);
+    expect(state.inPlex).toBe(list.join(","));
+    expect(state.updates + state.puts).toBe(0);
+    expect(state.steps).toEqual([]);
+    expect(state.skipped).toEqual([expect.stringContaining("You chose")]);
+  }
+});
+
+test("a list the owner empties in TrueNAS while the setup runs is finished in Plex", async () => {
+  const { ctx, state } = server({ savedMeanwhile: [] });
+  await requireSignIn("token", ctx);
+  expect(state.updates).toBe(0);
+  expect(state.inPlex).toBe("");
+  expect(state.steps).toEqual(["signIn"]);
+});
+
 test("a list the owner set in Plex stays, and a restart no longer replaces it", async () => {
   const { ctx, state } = server({ inPlex: "192.168.1.50/32" });
   await requireSignIn("token", ctx);
@@ -164,6 +192,20 @@ test("the value Plex reads back counts, not whether it answered in time", async 
   const { ctx, state } = server({ losesAnswer: true });
   await requireSignIn("token", ctx);
   expect(state.steps).toEqual(["signIn"]);
+});
+
+test("the last write is read back, and no other write follows it", async () => {
+  const taken = server({ takesWrite: 5 });
+  await requireSignIn("token", taken.ctx);
+  expect(taken.state.puts).toBe(5);
+  expect(taken.state.steps).toEqual(["signIn"]);
+  expect(taken.state.skipped).toEqual([]);
+
+  const ignored = server({ takesWrite: 6 });
+  await requireSignIn("token", ignored.ctx);
+  expect(ignored.state.puts).toBe(5);
+  expect(ignored.state.steps).toEqual([]);
+  expect(ignored.state.skipped).toEqual([expect.stringContaining("still skips sign-in")]);
 });
 
 test("a change that didn't take says so and never stops the setup", async () => {
