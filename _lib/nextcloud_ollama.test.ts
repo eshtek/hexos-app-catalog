@@ -33,9 +33,10 @@ function nextcloud(appVersion: string, settings: Record<string, string> = {}) {
   mkdirSync(bin);
   mkdirSync(set);
   for (const [name, value] of Object.entries({ installed_version: appVersion, ...settings })) writeFileSync(`${set}/${name}`, value);
-  // php -r is the script's own PHP, which runs for real; the rest is occ
+  // php -r is the script's own PHP, which runs for real; the rest is occ. Nextcloud's image has no
+  // php.ini, so its PHP prints warnings with the output, and a machine's own php.ini may hide them.
   const php = `#!/bin/sh
-[ "$1" = "-r" ] && exec ${PHP ?? "false"} "$@"
+[ "$1" = "-r" ] && exec ${PHP ?? "false"} -d display_errors=1 "$@"
 shift
 case "$1" in
   config:app:get) if [ -f "${set}/$3" ]; then cat "${set}/$3"; else for a in "$@"; do case "$a" in --default-value=*) echo "\${a#*=}"; exit 0 ;; esac; done; exit 1; fi ;;
