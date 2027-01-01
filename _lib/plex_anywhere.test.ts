@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 
 import plex from "../plex.json";
-import { setSwitch, switchPlan, withAnywhereUrls } from "../plex/anywhere";
+import { anywhere, setSwitch, switchPlan, withAnywhereUrls } from "../plex/anywhere";
 
 // Plex's TV and phone apps showed the server as unavailable away from home, while its Anywhere
 // address opened in a browser: the server never told plex.tv about that address (2026-11-18)
@@ -47,6 +47,74 @@ test("a name that isn't a hostname is left out", () => {
   const values = fresh();
   withAnywhereUrls(values, ["plex.example.com,http://evil.example", "ok.example.com"]);
   expect(envs(values)[0].value).toBe("http://192.168.1.20:32400,https://ok.example.com:443");
+});
+
+// A Plex whose settings held no home address gave out its Anywhere address alone, so the Plex app on
+// a TV at home counted as remote and asked for a paid plan (2026-12-30)
+const HOME = "http://192.168.1.20:32400";
+const NAME = "plex.k7q2m9.example.com";
+const both = [
+  { name: "ADVERTISE_IP", value: `${HOME},https://${NAME}:443` },
+  { name: "HEXOS_ANYWHERE_URLS", value: `https://${NAME}:443` },
+];
+
+for (const [holds, list] of [
+  ["no list", undefined],
+  ["a list without ADVERTISE_IP", []],
+  ["an empty ADVERTISE_IP", [{ name: "ADVERTISE_IP", value: "" }]],
+  ["only the Anywhere address", [{ name: "ADVERTISE_IP", value: `https://${NAME}:443` }, both[1]]],
+  ["only the Anywhere address from before a rename", [{ name: "ADVERTISE_IP", value: "https://old.example.com:443" }, { name: "HEXOS_ANYWHERE_URLS", value: "https://old.example.com:443" }]],
+] as const) {
+  test(`with ${holds}, Plex gives out its home address too, and a second run changes nothing`, () => {
+    const values: Record<string, unknown> = { plex: list ? { additional_envs: structuredClone(list) } : {} };
+    withAnywhereUrls(values, [NAME], HOME);
+    expect(envs(values)).toEqual(both);
+    withAnywhereUrls(values, [NAME], HOME);
+    expect(envs(values)).toEqual(both);
+  });
+}
+
+test("the home address HexOS added stays when Anywhere is turned off", () => {
+  const values = { plex: {} };
+  withAnywhereUrls(values, [NAME], HOME);
+  withAnywhereUrls(values, [], HOME);
+  expect(envs(values)).toEqual([lan]);
+});
+
+test("an owner's own address stays, and no home address is added beside it", () => {
+  const values = { plex: { additional_envs: [{ name: "ADVERTISE_IP", value: "https://plex.owner.example:32400" }] } };
+  withAnywhereUrls(values, [NAME], HOME);
+  expect(envs(values)[0].value).toBe(`https://plex.owner.example:32400,https://${NAME}:443`);
+});
+
+test("a Plex without an Anywhere address gets no home address", () => {
+  const values = { plex: { additional_envs: [] } };
+  withAnywhereUrls(values, [], HOME);
+  expect(envs(values)).toEqual([]);
+});
+
+test("a server that doesn't know its own address adds only the Anywhere address", () => {
+  const values = { plex: { additional_envs: [] } };
+  withAnywhereUrls(values, [NAME], "");
+  expect(envs(values)[0].value).toBe(`https://${NAME}:443`);
+});
+
+test("the job hands Plex the server's own address and port", async () => {
+  const values = { plex: { additional_envs: [] } };
+  const nothing = async () => {};
+  await anywhere({
+    baseUrl: HOME,
+    mounts: [],
+    registerCheckpoints: nothing,
+    emitCheckpoint: nothing,
+    skipCheckpoint: nothing,
+    readRemoteAddresses: async () => ({ names: [NAME] }),
+    updateAppValues: async (change: (current: Record<string, unknown>) => void) => {
+      change(values);
+      return true;
+    },
+  } as never);
+  expect(envs(values)).toEqual(both);
 });
 
 test("with an address, Remote Access and Relay go off, and what they were is kept once", () => {
