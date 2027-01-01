@@ -291,6 +291,10 @@ describe("networkInsideAppValues", () => {
     }
   });
 
+  test("a nested udp_port_range with one end alone is refused too", () => {
+    for (const range of [{ start: 19140 }, { end: "$PORT(19155)" }]) expect(levels(nested(range))).toEqual(["error"]);
+  });
+
   test("a udp_port_range in app_values.network is where it goes", () => {
     expect(networkInsideAppValues({ app_values: { network: { udp_port_range: { start: 19140, end: 19155 } } } })).toEqual([]);
   });

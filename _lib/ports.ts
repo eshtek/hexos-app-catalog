@@ -303,7 +303,7 @@ const holdsPins = (value: unknown) =>
   ("additional_ports" in value ||
     "additional_port_ranges" in value ||
     "host_network" in value ||
-    (isObject(value.udp_port_range) && "start" in value.udp_port_range && "end" in value.udp_port_range) ||
+    (isObject(value.udp_port_range) && ("start" in value.udp_port_range || "end" in value.udp_port_range)) ||
     Object.values(value).some((entry) => isObject(entry) && "port_number" in entry));
 
 /** Rule (b): network sits in app_values, the only part of a script that reaches the chart. */
