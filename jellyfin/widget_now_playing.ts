@@ -5,6 +5,7 @@ import { createReadStream, createWriteStream, mkdtempSync, rmSync } from "node:f
 import http from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { buffer, json } from "node:stream/consumers";
 import { pipeline } from "node:stream/promises";
 
 import type { WidgetContext, WidgetListEntry, WidgetQueryResult } from "../_lib/widget_context";
@@ -13,6 +14,8 @@ import type { WidgetContext, WidgetListEntry, WidgetQueryResult } from "../_lib/
 // The same card Plex draws, from Jellyfin's sessions.
 
 const DB_RELATIVE = "/data/jellyfin.db";
+/** Where Jellyfin keeps its server id, the one its public info page gives. */
+const SERVER_ID_RELATIVE = "/data/device.txt";
 /** The name the setup hook gives the API key it creates. */
 const KEY_NAME = "HexOS";
 /** The device the setup hook signs in as; its session is the first that stands in for the key. */
@@ -22,6 +25,8 @@ const IS_ADMINISTRATOR = 0;
 /** Jellyfin's PermissionKind.IsDisabled: Jellyfin refuses a disabled user's sign-in. */
 const IS_DISABLED = 2;
 const SETUP_REASON = "Sign in to Jellyfin as an administrator to see what's playing here";
+/** Jellyfin's own port. With Host Network on in TrueNAS it answers here, and TrueNAS doesn't tell HexOS so. */
+const HOST_NETWORK_PORT = 8096;
 /** Jellyfin counts time in ticks of 100 ns. */
 const TICKS_PER_MS = 10_000;
 const DOCKER_SOCKET = "/var/run/docker.sock";
@@ -29,6 +34,10 @@ const DOCKER_SOCKET = "/var/run/docker.sock";
 const DOCKER_TIMEOUT_MS = 8000;
 /** The card refreshes every 5 s and a copy is the whole database, so copies are at least this far apart. */
 const DOCKER_RETRY_MS = 60_000;
+/** How long the port HexOS gives has to answer: long enough for a slow server, with room left to ask Docker and read 8096. */
+const FIRST_READ_MS = 7000;
+/** The session reads end by this far into a refresh, after a slow copy too, leaving a second of the widget's 10 s. */
+const READS_END_BY_MS = 9000;
 
 // A token read through Docker, kept while it works. It's replaced at the next copy after a 401.
 let dockerToken: string | null = null;
@@ -80,12 +89,12 @@ function dockerGet(path: string, signal: AbortSignal): Promise<http.IncomingMess
   });
 }
 
+const archivePath = (appId: string, path: string) =>
+  `/containers/ix-${appId}-${appId}-1/archive?path=${encodeURIComponent(path)}`;
+
 /** Copies a file with anything in it out of the app's container to `to`, through a file: a database can be large. */
 async function copyFromContainer(appId: string, path: string, to: string, signal: AbortSignal): Promise<boolean> {
-  const response = await dockerGet(
-    `/containers/ix-${appId}-${appId}-1/archive?path=${encodeURIComponent(path)}`,
-    signal,
-  );
+  const response = await dockerGet(archivePath(appId, path), signal);
   if (response.statusCode !== 200) {
     response.resume();
     return false;
@@ -127,6 +136,10 @@ async function tokenThroughDocker(appId: string, path: string): Promise<string |
   return dockerToken;
 }
 
+const configMount = (ctx: WidgetContext) =>
+  ctx.mounts.find((m) => m.containerPath === "/config") ??
+  ctx.mounts.find((m) => m.hostPath.endsWith("/jellyfin/config"));
+
 /**
  * A token from Jellyfin's own database, so the owner never has to hand HexOS one. The database sits
  * on the app's own dataset, which the HexOS container can't see on a box whose app config predates
@@ -134,9 +147,7 @@ async function tokenThroughDocker(appId: string, path: string): Promise<string |
  * commands.
  */
 async function harvestToken(ctx: WidgetContext): Promise<string | null> {
-  const config =
-    ctx.mounts.find((m) => m.containerPath === "/config") ??
-    ctx.mounts.find((m) => m.hostPath.endsWith("/jellyfin/config"));
+  const config = configMount(ctx);
   if (config) {
     let db: Database | undefined;
     try {
@@ -314,14 +325,72 @@ export async function fetchArtwork(
   }
 }
 
+/** Whether Docker says the app's own container is running on the host's network. False when Docker doesn't say. */
+async function onHostNetwork(appId: string, signal: AbortSignal): Promise<boolean> {
+  try {
+    const container = (await json(await dockerGet(`/containers/ix-${appId}-${appId}-1/json`, signal))) as {
+      State?: { Status?: string };
+      HostConfig?: { NetworkMode?: string };
+    };
+    // Not State.Running, which is also true while a container that can't start is being restarted
+    return container.State?.Status === "running" && container.HostConfig?.NetworkMode === "host";
+  } catch {
+    return false;
+  }
+}
+
+/** The server id in the app's own data, read from the dataset or else through Docker, as the database is. */
+async function ownServerId(ctx: WidgetContext, signal: AbortSignal): Promise<string | null> {
+  const config = configMount(ctx);
+  if (config) {
+    try {
+      return await Bun.file(config.localPath + SERVER_ID_RELATIVE).text();
+    } catch {
+      // The dataset isn't visible from here
+    }
+  }
+  const path = (config?.containerPath ?? "/config") + SERVER_ID_RELATIVE;
+  const tar = await buffer(await dockerGet(archivePath(ctx.appId, path), signal));
+  const file = tarFile(tar);
+  // trim takes off the byte order mark Jellyfin writes first, as text() does above
+  return file && tar.toString("utf8", file.start, file.start + file.size).trim();
+}
+
+/**
+ * Whether the server at `base` is this app's own, asked without the key. Docker also calls the
+ * container running for a moment between restarts, while a different Jellyfin holds the port.
+ */
+async function isOwnServer(ctx: WidgetContext, base: string, signal: AbortSignal): Promise<boolean> {
+  try {
+    const own = await ownServerId(ctx, signal);
+    if (!own) return false;
+    const response = await fetch(`${base}/System/Info/Public`, { signal });
+    return ((await response.json()) as { Id?: string }).Id === own;
+  } catch {
+    return false;
+  }
+}
+
 export async function run(ctx: WidgetContext): Promise<WidgetQueryResult> {
+  const started = Date.now();
   const token = await harvestToken(ctx);
   if (!token) return { needsSetup: true, reason: SETUP_REASON };
 
-  const base = `http://${ctx.host}:${ctx.port ?? 30013}`;
+  let base = `http://${ctx.host}:${ctx.port ?? 30013}`;
   const headers = { Accept: "application/json", Authorization: `MediaBrowser Token="${token}"` };
 
-  const response = await fetch(`${base}/Sessions?activeWithinSeconds=960`, { headers });
+  const readSessions = (signal: AbortSignal) => fetch(`${base}/Sessions?activeWithinSeconds=960`, { headers, signal });
+  const timeLeft = () => Math.max(0, started + READS_END_BY_MS - Date.now());
+
+  let response: Response;
+  try {
+    response = await readSessions(AbortSignal.timeout(Math.min(FIRST_READ_MS, timeLeft())));
+  } catch (error) {
+    const rest = AbortSignal.timeout(timeLeft());
+    base = `http://${ctx.host}:${HOST_NETWORK_PORT}`;
+    if (!(await onHostNetwork(ctx.appId, rest)) || !(await isOwnServer(ctx, base, rest))) throw error;
+    response = await readSessions(rest);
+  }
   // A session token dies when its device signs out; the next run picks another.
   if (response.status === 401) {
     dockerToken = null;

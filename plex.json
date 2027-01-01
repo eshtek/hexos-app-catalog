@@ -150,7 +150,7 @@
       "id": "configure-plex",
       "title": "Pre-configure Plex",
       "description": "Setting up Plex server",
-      "summary": "Links Plex to your Plex account and adds a library for each media folder. Also limits streams from outside your network to 20 Mbps.",
+      "summary": "Sets up scans, publishing, network and libraries. Sets the name and a 20 Mbps remote stream limit unless HexOS sees the server is already claimed.",
       "events": [
         "onAfterInstall",
         "userAction"
@@ -161,7 +161,7 @@
       ],
       "optional": true,
       "userOptional": {
-        "description": "Sign in to your Plex account to automatically claim your server, set preferences, and create media libraries. By enabling this, you agree that HexOS will accept the Plex Terms of Service on your behalf.",
+        "description": "Sign in with the Plex account that owns this server, or the one that will own a new server. Setup turns on library scans, publishes the server to your Plex account and adds missing libraries. It fills in an empty LAN networks list and may turn on manual Remote Access port mapping if it is off. If HexOS recognizes the server as already claimed, it keeps the name and remote stream limit. Otherwise it sets the name and a 20 Mbps limit, which can also happen on a claimed server if that check fails. By enabling this, you agree that HexOS will accept the Plex Terms of Service on your behalf.",
         "default": true,
         "link": {
           "url": "https://www.plex.tv/about/privacy-legal/plex-terms-of-service/",
@@ -173,7 +173,7 @@
           "type": "oauth",
           "id": "plex_login",
           "name": "Sign in to Plex",
-          "description": "Link this server to your Plex account for remote access and automatic library setup.",
+          "description": "Sign in with the Plex account that owns this server, or the one that will own a new server. Setup turns on library scans, publishes the server to your Plex account and adds missing libraries. It fills in an empty LAN networks list and may turn on manual Remote Access port mapping if it is off. If HexOS recognizes the server as already claimed, it keeps the name and remote stream limit. Otherwise it sets the name and a 20 Mbps limit, which can also happen on a claimed server if that check fails. You can skip it.",
           "provider": "plex",
           "flow": {
             "type": "pin",
@@ -197,7 +197,7 @@
             "key": "server_name",
             "required": false,
             "default": "HexOS Plex",
-            "description": "The name your Plex server will appear as to you and your friends.",
+            "description": "HexOS sets this name unless it recognizes the server as already claimed. If that check fails, a claimed server can get this name too.",
             "placeholder": "HexOS Plex"
           }
         }

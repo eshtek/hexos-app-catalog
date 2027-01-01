@@ -108,7 +108,7 @@ Install scripts are JSON configurations that automate app deployment on HexOS â€
 | [Sure](sure.json) | Financial planning software |
 | [Stardew Valley](stardew-valley.json) | Dedicated farm friends join with an invite code, any time |
 | [Swiparr](swiparr.json) | Collaborative content watching decision software |
-| [Syncthing](syncthing.json) | Continuous file synchronization |
+| [Syncthing](syncthing.json) | Continuous file synchronization ([notes](syncthing/README.md)) |
 | [Vikunja](vikunja.json) | Task manager with lists |
 | [Tautulli](tautulli.json) | Watch history and stats for Plex |
 | [UniFi Protect Backup](unifi-protect-backup.json) | Backs up UniFi Protect camera events |
@@ -221,6 +221,8 @@ A script states its ports twice. `requirements.ports` is the list HexOS reads, a
   }
 }
 ```
+
+An owner can turn on Host Network for an app in TrueNAS. The app may then answer on its own port, while HexOS still hands scripts the first one in `requirements.ports`. When nothing answers there, Jellyfin's now-playing card asks Docker about the app's own container. It reads from 8096 only when that container is running on the host's network and the server there gives the same server id as the app's own data. Jellyfin's setup steps and links, and Emby's card, don't do this yet.
 
 ### Ports that can move
 
@@ -358,7 +360,7 @@ A link that passes a setting of the box on into its app says so in `rerunsOn`, a
 When an editor opens files from another app, check both connections. The browser needs the editor's Anywhere address. The editor also needs an address where it can read and save a file. Nextcloud sets the latter with the connector's `StorageUrl`; compatible OpenCloud charts expose `collaboration.wopi_src`. Keep a same-server callback local when the app supports it, preserve owner-set addresses, and keep the editor's destination checks in place. Verify the integration by editing a file from the browser, checking the saved content in the storage app, and reopening it.
 
 
-`"remote-address"` is for an app that checks the address it is opened at. When an owner turns on, renames or turns off the app's Anywhere address, the box runs the hook again, and the hook reads the app's names with `ctx.readRemoteAddresses?.()`. The list is empty once the app has no address, so the hook takes its setting back out. Nextcloud's `anywhere-address` adds the names to its trusted domains this way. A link reads the other app's names with `ctx.readRemoteAddresses?.("collabora")`, and runs again when that app's address changes.
+`"remote-address"` is for an app that checks the address it is opened at. When an owner turns on, renames or turns off the app's Anywhere address, the box runs the hook again, and the hook reads the app's names with `ctx.readRemoteAddresses?.()`. The list is empty once the app has no address, so the hook takes its setting back out. Nextcloud's `anywhere-address` adds the names to its trusted domains this way. Plex's adds them to the addresses it gives its apps, and adds the server's home address when Plex gave out no other, so a TV at home doesn't count as remote. A link reads the other app's names with `ctx.readRemoteAddresses?.("collabora")`, and runs again when that app's address changes.
 
 A server from before `"remote-address"` doesn't know the word and drops the whole hook that says it. So the trigger goes in a hook of its own, with `"userAction"` as its only event, and no other hook may list it in `requiresHooks`. `bun run validate` refuses anything else. Added to `configure-nextcloud`, it would have taken Nextcloud's setup step away from those servers.
 
