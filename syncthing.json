@@ -24,7 +24,7 @@
     "permissions": [
       "READ_WRITE_LOCATIONS"
     ],
-    "ports": [20910, 20978, 20970]
+    "ports": [20910, 20978, 20970, 21027]
   },
   "ensure_directories_exists": [
     {
@@ -97,6 +97,10 @@
       "udp_port": {
         "bind_mode": "published",
         "port_number": "$PORT(20970)"
+      },
+      "discovery_port": {
+        "bind_mode": "published",
+        "port_number": "$PORT(21027)"
       },
       "host_network": false
     },
