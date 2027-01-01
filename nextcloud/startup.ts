@@ -1,5 +1,5 @@
 // Type imports only: each script is compiled standalone, so runtime imports of sibling files wouldn't resolve.
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { chmodSync, chownSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 
 import type { ContextMount, HookContext } from "../_lib/hook_context";
@@ -109,6 +109,27 @@ apply_ollama() {
     occ_try config:app:set integration_openai url --value="$url"
 }
 
+# Authentik's secret waits beside the wanted file only until it's applied, same as an office's.
+# --clientsecret-env keeps it out of this script's own argument list. allow_local_remote_servers
+# and overwriteprotocol go first: without them, Nextcloud can refuse to even reach Authentik's
+# discovery URL when it's on a local address, and generates the wrong redirect URI behind HexOS's
+# own Anywhere proxy.
+apply_authentik() {
+  clientid=$(value_of "$1" clientid)
+  discoveryuri=$(value_of "$1" discoveryuri)
+  secret_file="\${1%.wanted}.secret"
+  [ -n "$clientid" ] && [ -n "$discoveryuri" ] && [ -s "$secret_file" ] || return 1
+  app_on user_oidc &&
+    occ_try config:system:set allow_local_remote_servers --value=true --type=boolean &&
+    occ_try config:system:set overwriteprotocol --value=https || return 1
+  export NC_OIDC_CLIENT_SECRET="$(cat "$secret_file")"
+  occ_try user_oidc:provider authentik --clientid="$clientid" --clientsecret-env=NC_OIDC_CLIENT_SECRET --discoveryuri="$discoveryuri"
+  status=$?
+  unset NC_OIDC_CLIENT_SECRET
+  [ "$status" -eq 0 ] && rm -f "$secret_file"
+  return "$status"
+}
+
 # One of Nextcloud's list settings, a value a line, and nothing when it isn't set.
 list_of() { occ_try config:system:get "$1" 2>/dev/null; }
 
@@ -198,6 +219,7 @@ apply_anywhere() (
       drawio) apply_drawio "$file" ;;
       paperless) apply_paperless "$file" ;;
       ollama) apply_ollama "$file" ;;
+      authentik) apply_authentik "$file" ;;
       anywhere) apply_anywhere "$file" ;;
       *) false ;;
     esac
@@ -355,6 +377,231 @@ export async function collaboraAddress(known: string): Promise<string> {
   const response = await fetch(`${https}/hosting/discovery`, { signal: AbortSignal.timeout(15_000), ...insecure }).catch(() => undefined);
   await response?.body?.cancel();
   return response?.ok ? https : known;
+}
+
+// --- Authentik single sign-on -------------------------------------------------
+
+/** The name/slug this link's own OAuth2 provider and application are kept under in Authentik. */
+const AUTHENTIK_SLUG = "hexos-nextcloud";
+
+/** One shared signing certificate, reused by every app this catalog connects to Authentik. */
+const RSA_CERT_NAME = "hexos-oidc-signing";
+
+// /** One shared signing certificate, reused by every app this catalog connects to Authentik. */
+// const PQC_CERT_NAME = "hexos-pqc-signing";
+
+/**
+ * Nextcloud's own current HexOS Anywhere address(es), as full URLs - the redirect URI Authentik
+ * accepts back has to match whatever address a visitor actually used to sign in, not just the LAN
+ * one this hook ran with. Returns an empty list on a HexOS version with no readRemoteAddresses, or
+ * while Anywhere is off, same as a fresh Nextcloud behaves today.
+ */
+async function anywhereAddresses(ctx: HookContext): Promise<string[]> {
+  try {
+    const read = await ctx.readRemoteAddresses?.();
+    return (read?.names ?? []).map((name) => `https://${name}`);
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Authentik's own Anywhere address, if it has one - what Nextcloud's OIDC client should actually
+ * use as its issuer, since that's reachable for anyone signing in, not just a visitor on the same
+ * LAN this hook itself ran on. Confirmed against a live instance: Authentik serves its discovery
+ * document and every endpoint in it (authorize, token, userinfo, jwks) consistently under whichever
+ * host the request came in on, Anywhere address included, so this doesn't need its own fallback
+ * logic beyond "use the LAN address if Authentik has no Anywhere address of its own yet".
+ */
+async function authentikPublicBase(ctx: HookContext, base: string): Promise<string> {
+  try {
+    const read = await ctx.readRemoteAddresses?.("authentik");
+    const name = read?.names?.[0];
+    return name ? `https://${name}` : base;
+  } catch {
+    return base;
+  }
+}
+
+/**
+ * Authentik's non-expiring bootstrap token, read the same way its own dashboard widget does
+ * (authentik/widget_status.ts): a hook can only see another app's mounts, never its secrets, so
+ * this reaches for the file Authentik's own post-install hook already wrote there.
+ */
+async function authentikToken(ctx: HookContext): Promise<string | undefined> {
+  const mounts = await ctx.getInstalledAppMounts("authentik");
+  const certs = mounts.find((m) => m.containerPath === "/certs") ?? mounts.find((m) => m.hostPath.endsWith("/authentik/certs"));
+  if (!certs?.localPath) return undefined;
+  try {
+    const token = readFileSync(`${certs.localPath}/hexos_widget_token`, "utf-8").trim();
+    return token.length > 0 ? token : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+async function authentikApi<T>(base: string, token: string, path: string, init?: RequestInit): Promise<T | undefined> {
+  const response = await fetch(`${base}${path}`, {
+    ...init,
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}`, ...init?.headers },
+    signal: AbortSignal.timeout(10_000),
+  }).catch(() => undefined);
+  if (!response?.ok) {
+    await response?.body?.cancel();
+    return undefined;
+  }
+  return (await response.json()) as T;
+}
+
+/** Every fresh Authentik ships these flows under stable slugs; only their per-install pk varies. */
+async function authentikFlowPk(base: string, token: string, slug: string): Promise<string | number | undefined> {
+  const body = await authentikApi<{ results?: Array<{ pk: string | number }> }>(base, token, `/api/v3/flows/instances/?slug=${encodeURIComponent(slug)}`);
+  return body?.results?.[0]?.pk;
+}
+
+/**
+ * A provider created through this API, unlike one made through Authentik's own admin UI, signs its
+ * ID tokens with HS256 (the client secret) unless a signing_key is set explicitly - confirmed
+ * against a live instance to make a real OIDC client reject the token outright ("unexpected JWT alg
+ * header parameter", expecting RS256). Reuses (or creates once) a dedicated RSA certificate for
+ * this, rather than depending on Authentik's own default self-signed certificate existing, being
+ * RSA, or keeping its default name.
+ */
+async function rsaSigningKey(base: string, token: string): Promise<string | undefined> {
+  const existing = await authentikApi<{ results?: Array<{ pk: string }> }>(base, token, `/api/v3/crypto/certificatekeypairs/?name=${encodeURIComponent(RSA_CERT_NAME)}`);
+  const found = existing?.results?.[0]?.pk;
+  if (found) return found;
+  const created = await authentikApi<{ pk?: string }>(base, token, "/api/v3/crypto/certificatekeypairs/generate/", {
+    method: "POST",
+    body: JSON.stringify({ common_name: RSA_CERT_NAME, validity_days: 3650, alg: "rsa" }),
+  });
+  return created?.pk;
+}
+
+const SCOPE_MAPPING_MANAGED_IDS = ["goauthentik.io/providers/oauth2/scope-openid", "goauthentik.io/providers/oauth2/scope-email", "goauthentik.io/providers/oauth2/scope-profile"];
+
+/**
+ * A provider created through this API, unlike one made through Authentik's own admin UI, has no
+ * property_mappings attached - confirmed against a live instance to make Authentik's userinfo
+ * endpoint reject the openid/email/profile scopes with "insufficient_scope" even though the
+ * authorization request asked for (and was granted) them. These three ship on every fresh
+ * Authentik install under stable managed ids; only their per-install pk varies.
+ */
+async function scopeMappingPks(base: string, token: string): Promise<string[]> {
+  const results = await Promise.all(
+    SCOPE_MAPPING_MANAGED_IDS.map((managed) => authentikApi<{ results?: Array<{ pk: string }> }>(base, token, `/api/v3/propertymappings/provider/scope/?managed=${encodeURIComponent(managed)}`)),
+  );
+  return results.flatMap((body) => body?.results?.map((m) => m.pk) ?? []);
+}
+
+// Disabled: Authentik 2026.11 can sign OIDC tokens with an ML-DSA certificate (post-quantum-safe),
+// but Nextcloud's own ID-token verifier (web-token/jwt-framework) has no ML-DSA support yet, so a
+// provider signed this way would leave Nextcloud unable to validate its own sign-in. Uncomment once
+// that's confirmed supported.
+//
+// async function pqcSigningKey(base: string, token: string): Promise<string | undefined> {
+//   const existing = await authentikApi<{ results?: Array<{ pk: string }> }>(base, token, `/api/v3/crypto/certificatekeypairs/?name=${encodeURIComponent(PQC_CERT_NAME)}`);
+//   const found = existing?.results?.[0]?.pk;
+//   if (found) return found;
+//   const created = await authentikApi<{ pk?: string }>(base, token, "/api/v3/crypto/certificatekeypairs/generate/", {
+//     method: "POST",
+//     body: JSON.stringify({ common_name: PQC_CERT_NAME, validity_days: 3650, alg: "mldsa44" }),
+//   });
+//   return created?.pk;
+// }
+
+/**
+ * Creates (or updates, if this link already set one up) an OAuth2 provider and application in
+ * Authentik for Nextcloud's own user_oidc app to use, generating the client id and secret itself
+ * rather than trusting Authentik to echo a usable one back - its create response may mask the
+ * secret, and this way there's nothing to re-read. Nextcloud's own side is finished the same way
+ * every other link here finishes: write what's wanted, restart, and wait for occ to apply it.
+ */
+export async function authentik(ctx: HookContext) {
+  await ctx.registerCheckpoints([
+    { id: "locate", message: "Finding Authentik" },
+    { id: "provider", message: "Setting up sign-in in Authentik" },
+    { id: "restart", message: "Restarting Nextcloud to connect it" },
+    { id: "confirm", message: "Checking Nextcloud connected to Authentik" },
+  ]);
+
+  const mount = startMount(ctx.mounts);
+  if (!mount) ctx.fail("This Nextcloud can't connect to Authentik yet. Update its setup from the app's page, then try again.");
+  const authentikUrl = await ctx.getInstalledAppUrl("authentik");
+  if (!authentikUrl) ctx.fail("Authentik isn't installed, or HexOS can't find its port");
+  const token = await authentikToken(ctx);
+  if (!token) ctx.fail("HexOS couldn't read Authentik's bootstrap token. Reinstall or re-run Authentik's own setup, then try again.");
+  const base = authentikUrl!.replace(/\/+$/, "");
+  await ctx.emitCheckpoint("locate");
+
+  const [authorizationFlow, invalidationFlow, signingKey, propertyMappings] = await Promise.all([
+    authentikFlowPk(base, token!, "default-provider-authorization-implicit-consent"),
+    authentikFlowPk(base, token!, "default-provider-invalidation-flow"),
+    rsaSigningKey(base, token!),
+    scopeMappingPks(base, token!),
+  ]);
+  if (!authorizationFlow || !invalidationFlow) ctx.fail("Authentik is missing its default sign-in flows. Check its own setup, then try again.");
+  if (!signingKey) ctx.fail("Authentik didn't accept a signing certificate for this provider. Try again, or check its own setup.");
+  if (propertyMappings.length < SCOPE_MAPPING_MANAGED_IDS.length) ctx.fail("Authentik is missing its default OpenID scope mappings. Check its own setup, then try again.");
+
+  // Registered for both: the LAN address this hook ran with, and this app's Anywhere address(es)
+  // if any are already on - so sign-in works no matter which one a visitor actually used. Confirmed
+  // against a live instance: with pretty URLs on (the default once mod_rewrite's RewriteBase is
+  // set), Nextcloud's own redirect omits /index.php/ entirely, so both forms are registered for
+  // every address rather than guessing which one this install generates.
+  const addresses = [ctx.baseUrl.replace(/\/+$/, ""), ...(await anywhereAddresses(ctx))];
+  const redirectUris = addresses.flatMap((address) => [
+    { matching_mode: "strict" as const, url: `${address}/index.php/apps/user_oidc/code` },
+    { matching_mode: "strict" as const, url: `${address}/apps/user_oidc/code` },
+  ]);
+  const clientId = `nextcloud-${createHash("sha256").update(ctx.baseUrl).digest("hex").slice(0, 12)}`;
+  const clientSecret = randomBytes(32).toString("hex");
+
+  const existingProviders = await authentikApi<{ results?: Array<{ pk: string | number }> }>(
+    base,
+    token!,
+    `/api/v3/providers/oauth2/?name=${encodeURIComponent(AUTHENTIK_SLUG)}`,
+  );
+  const providerPk = existingProviders?.results?.[0]?.pk;
+  const provider = await authentikApi<{ pk: string | number }>(base, token!, providerPk ? `/api/v3/providers/oauth2/${providerPk}/` : "/api/v3/providers/oauth2/", {
+    method: providerPk ? "PATCH" : "POST",
+    body: JSON.stringify({
+      name: AUTHENTIK_SLUG,
+      client_type: "confidential",
+      // Confirmed against a live instance: a provider created through this API (unlike through
+      // Authentik's own UI) defaults to an empty grant_types, which then rejects every real sign-in
+      // with "Invalid grant_type for provider".
+      grant_types: ["authorization_code", "refresh_token"],
+      client_id: clientId,
+      client_secret: clientSecret,
+      redirect_uris: redirectUris,
+      authorization_flow: authorizationFlow,
+      invalidation_flow: invalidationFlow,
+      signing_key: signingKey,
+      property_mappings: propertyMappings,
+    }),
+  });
+  if (!provider) ctx.fail("Authentik didn't accept the sign-in provider. Try again, or check its own setup.");
+
+  const applicationExists = await authentikApi(base, token!, `/api/v3/core/applications/${AUTHENTIK_SLUG}/`);
+  const application = await authentikApi(base, token!, applicationExists ? `/api/v3/core/applications/${AUTHENTIK_SLUG}/` : "/api/v3/core/applications/", {
+    method: applicationExists ? "PATCH" : "POST",
+    body: JSON.stringify({ name: "Nextcloud", slug: AUTHENTIK_SLUG, provider: provider.pk }),
+  });
+  if (!application) ctx.fail("Authentik didn't accept the application. Try again, or check its own setup.");
+  await ctx.emitCheckpoint("provider");
+
+  // Authentik's own Anywhere address, not the LAN one this hook ran with, so sign-in actually works
+  // for whoever's using Nextcloud from outside the LAN too.
+  const publicBase = await authentikPublicBase(ctx, base);
+  const discoveryUri = `${publicBase}/application/o/${AUTHENTIK_SLUG}/.well-known/openid-configuration`;
+  await apply(ctx, mount, {
+    file: "authentik",
+    wanted: `clientid=${clientId}\ndiscoveryuri=${discoveryUri}\n`,
+    secret: clientSecret,
+    already: "Nextcloud already uses this sign-in",
+    unfinished: "Nextcloud didn't finish connecting to Authentik. It tries again each time it starts.",
+  });
 }
 
 async function connect(ctx: HookContext, link: Link) {

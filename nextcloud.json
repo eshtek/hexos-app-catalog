@@ -1,8 +1,8 @@
 {
   "version": 6,
   "script": {
-    "version": "2.1.2",
-    "changeLog": "Nextcloud's setup and connections work when it has a certificate set in TrueNAS."
+    "version": "2.1.3",
+    "changeLog": "Adds a Connect to Authentik action for one-click sign-in."
   },
   "requirements": {
     "locations": [
@@ -360,6 +360,36 @@
       "rerun": "converge",
       "script": "nextcloud/startup.ts",
       "entrypoint": "ollama",
+      "timeout": 600,
+      "retries": 0
+    },
+    {
+      "id": "connect-authentik",
+      "title": "Connect to Authentik",
+      "description": "Lets you sign in to Nextcloud with your Authentik account.",
+      "kind": "connect",
+      "conditions": [
+        {
+          "role": "visibility",
+          "type": "appInstalled",
+          "app": "authentik"
+        },
+        {
+          "role": "availability",
+          "type": "appRunning",
+          "app": "authentik"
+        },
+        {
+          "role": "availability",
+          "type": "appRunning",
+          "app": "nextcloud"
+        }
+      ],
+      "events": ["userAction"],
+      "rerun": "converge",
+      "rerunsOn": ["remote-address"],
+      "script": "nextcloud/startup.ts",
+      "entrypoint": "authentik",
       "timeout": 600,
       "retries": 0
     },
