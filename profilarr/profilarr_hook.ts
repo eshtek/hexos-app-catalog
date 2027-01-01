@@ -83,6 +83,8 @@ const HOLDERS: Record<ManagerId, Array<{ path: string; one: string; many: string
 
 interface Session {
   base: string;
+  /** The address Profilarr takes its forms from. */
+  origin: string;
   cookie?: string;
 }
 
@@ -137,9 +139,23 @@ function hydrate(values: unknown[], at: number): unknown {
   return Object.fromEntries(Object.entries(value).map(([key, member]) => [key, hydrate(values, member as number)]));
 }
 
+/**
+ * With ORIGIN set in TrueNAS, Profilarr takes every request as coming to that address, the home one
+ * included, and refuses a form that names another. A list, which releases after 2.3.1 read, leaves
+ * the home address working.
+ */
+async function newSession(ctx: HookContext): Promise<Session> {
+  const base = ctx.baseUrl;
+  const values = await ctx.getAppValues?.().catch(() => undefined);
+  const envs = (values?.profilarr as { additional_envs?: unknown } | undefined)?.additional_envs;
+  const set = Array.isArray(envs) ? envs.find((env) => env?.name === "ORIGIN")?.value : undefined;
+  const origin = typeof set === "string" && !set.includes(",") && URL.canParse(set) ? new URL(set).origin : base;
+  return { base, origin };
+}
+
 function call(session: Session, path: string, init: { form?: Record<string, string>; json?: unknown } = {}) {
   // The Origin is Profilarr's own, as its pages send it: SvelteKit refuses a form posted from elsewhere
-  const headers: Record<string, string> = { Accept: "application/json", Origin: session.base };
+  const headers: Record<string, string> = { Accept: "application/json", Origin: session.origin };
   if (session.cookie) headers.Cookie = session.cookie;
   let body: string | undefined;
   if (init.form) {
@@ -204,7 +220,7 @@ type Door = "setup" | "open" | "signIn";
 
 /** What Profilarr asks of a caller with no session: an account made first, nothing, or a sign-in. */
 async function door(base: string): Promise<Door | undefined> {
-  const response = await call({ base }, "/api/v1/status").catch(() => undefined);
+  const response = await call({ base, origin: base }, "/api/v1/status").catch(() => undefined);
   if (!response) return undefined;
   await response.body?.cancel();
   if (response.status === 200) return "open";
@@ -255,7 +271,7 @@ async function askSignIn(ctx: HookContext, description: string): Promise<{ sessi
   );
   const given = { username: String(answers?.username ?? "").trim(), password: String(answers?.password ?? "") };
   if (!given.username || !given.password) return undefined;
-  const session: Session = { base: ctx.baseUrl };
+  const session = await newSession(ctx);
   const signedIn = await act(session, "/auth/login", given);
   if (signedIn.type !== "redirect" || !session.cookie) {
     ctx.fail("Profilarr didn't accept that username and password. Run this again to enter them once more.");
@@ -287,7 +303,7 @@ async function signIn(ctx: HookContext): Promise<SignIn | undefined> {
       mkdirSync(`${config.localPath}/hexos`, { recursive: true, mode: 0o700 });
       writeFileSync(savedPath(config), JSON.stringify(account), { mode: 0o600 });
     }
-    const session: Session = { base: ctx.baseUrl };
+    const session = await newSession(ctx);
     // Named fields only: the owner's email in the sign-in is not Profilarr's
     const made = await act(session, "/auth/setup", {
       username: account.username,
@@ -305,7 +321,7 @@ async function signIn(ctx: HookContext): Promise<SignIn | undefined> {
     const own = await ctx.tryExistingSignIn?.(
       ctx.resourceId,
       async (account) => {
-        const session: Session = { base: ctx.baseUrl };
+        const session = await newSession(ctx);
         const signedIn = await act(session, "/auth/login", { username: account.username, password: account.password });
         return signedIn.type === "redirect" && session.cookie ? { session, with: account } : undefined;
       },
@@ -325,16 +341,16 @@ async function signIn(ctx: HookContext): Promise<SignIn | undefined> {
       const ours = saved?.username === own.with.username && saved.password === own.with.password;
       return { session: own.session, made: false, ours, with: own.with };
     }
-    return way === "open" ? { session: { base: ctx.baseUrl }, made: false, ours: false } : undefined;
+    return way === "open" ? { session: await newSession(ctx), made: false, ours: false } : undefined;
   }
   // Profilarr counts refused sign-ins against the caller, so only the two HexOS knows are tried
   for (const known of [ctx.signIn, saved]) {
     if (!known) continue;
-    const session: Session = { base: ctx.baseUrl };
+    const session = await newSession(ctx);
     const signedIn = await act(session, "/auth/login", { username: known.username, password: known.password });
     if (signedIn.type === "redirect" && session.cookie) return { session, made: false, ours: true, with: known };
   }
-  return way === "open" ? { session: { base: ctx.baseUrl }, made: false, ours: false } : undefined;
+  return way === "open" ? { session: await newSession(ctx), made: false, ours: false } : undefined;
 }
 
 /**
@@ -359,7 +375,7 @@ async function takeChosenPassword(ctx: HookContext, signedIn: SignIn | undefined
   }
   const config = configMount(ctx.mounts, "profilarr");
   if (config) rmSync(savedPath(config), { force: true });
-  const session: Session = { base: ctx.baseUrl };
+  const session = await newSession(ctx);
   const account = { username: current.with.username, password: wanted.password };
   const again = await act(session, "/auth/login", account);
   if (again.type !== "redirect" || !session.cookie) ctx.fail("Profilarr changed its password, but doesn't take the one you chose. Run this again.");
