@@ -31,7 +31,7 @@
     "mealie": {
       "allow_signup": true,
       "base_url": "http://$SERVER_LAN_IP:$PORT(30111)/",
-      "db_password": "$RANDOM_STRING(16)",
+      "db_password": "$SECRET(db, 16)",
       "default_group": "Home"
     },
     "network": {
@@ -40,6 +40,10 @@
         "bind_mode": "published",
         "port_number": "$PORT(30111)"
       }
+    },
+    "postgres": {
+      "password": "$SECRET(db, 16)",
+      "data": "$HOST_PATH($LOCATION(ApplicationsPerformance)/mealie/postgres_data)"
     },
     "resources": {
       "limits": {

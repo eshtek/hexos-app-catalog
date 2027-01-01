@@ -28,7 +28,7 @@
   ],
   "app_values": {
     "ratelog": {
-      "db_password": "$RANDOM_STRING(7)",
+      "db_password": "$SECRET(db, 7)",
       "tmdb_api_key": "$QUESTION(tmdb_api_key)",
       "additional_envs": []
     },
@@ -37,6 +37,10 @@
         "bind_mode": "published",
         "port_number": "$PORT(30466)"
       }
+    },
+    "postgres": {
+      "password": "$SECRET(db, 7)",
+      "data": "$HOST_PATH($LOCATION(ApplicationsPerformance)/ratelog/postgres_data)"
     },
     "storage": {
       "postgres_data": "$HOST_PATH($LOCATION(ApplicationsPerformance)/ratelog/postgres_data)"

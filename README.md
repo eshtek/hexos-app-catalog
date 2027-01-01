@@ -46,6 +46,7 @@ Install scripts are JSON configurations that automate app deployment on HexOS â€
 | [Immich](immich.json) | Self-hosted photo & video management |
 | [Jellyfin](jellyfin.json) | Free media server |
 | [Jellystat](jellystat.json) | Statistics App for Jellyfin |
+| [Karakeep](karakeep.json) | Bookmarks, notes and images, tagged by your own AI |
 | [Kavita](kavita.json) | Reader for ebooks, comics and manga |
 | [Kodi](kodi.json) | Media player on the TV plugged into the server |
 | [LanguageTool](languagetool.json) | Spelling and grammar checks |
@@ -100,6 +101,7 @@ Install scripts are JSON configurations that automate app deployment on HexOS â€
 | [Sonarr](sonarr.json) | TV series collection manager |
 | [Sons of the Forest](sons-of-the-forest.json) | Survival horror game server |
 | [SparkyFitness](sparkyfitness.json) | Food, exercise and weight tracker |
+| [Speech to Text](speech-to-text.json) | Lets Home Assistant understand what you say, on the server's processor |
 | [Sportarr](sportarr.json) | Sports collection manager |
 | [Sure](sure.json) | Financial planning software |
 | [Stardew Valley](stardew-valley.json) | Dedicated farm friends join with an invite code, any time |
@@ -121,6 +123,7 @@ Install scripts are JSON configurations that automate app deployment on HexOS â€
 | [Warracker](warracker.json) | warranty tracker |
 | [Wiki.js](wiki-js.json) | Open source Wiki software |
 | [Windrose](windrose.json) | Pirate survival game server, joined with an invite code |
+| [Wyoming Piper](wyoming-piper.json) | Gives Home Assistant a voice, on the server's processor |
 
 For schema documentation, macros reference, and contribution guidelines, see [docs.hexos.com](https://docs.hexos.com).
 
@@ -196,6 +199,10 @@ On a server with a card the app can use, the hook has no row of its own. The Gra
   "gpu_hook": "hardware-transcoding"
 }
 ```
+
+## Database settings
+
+On 2026-12-29 TrueNAS moved the database settings of its apps out of the app's own section, for example `immich.db_password` to `postgres.password` and `storage.postgres_data` to `postgres.data`. Redis, MariaDB and Meilisearch have sections of their own too. The scripts of the affected apps carry both names, because a server that hasn't refreshed its TrueNAS catalog still needs the old ones, and TrueNAS ignores a name its version doesn't know. Give both names the same password with `$SECRET(name, length)`. A reinstall that keeps its data then finds the password saved under either name.
 
 ## Ports
 
