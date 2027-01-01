@@ -8,6 +8,7 @@ import { join } from "node:path";
 import {
   AFTER_RIP_PY,
   applySettings,
+  checkDrivesCommand,
   configure,
   copyMusic,
   copyMusicCommand,
@@ -1077,26 +1078,32 @@ describe("a slow first start on hard drives", () => {
     expect(now()).toBeLessThan(RIPPER_START_WAIT_MS + MINUTE);
   });
 
+  /** `drives` is what each check of drives and rips gives, and the last one stands for every later check. A `dir` of the test's own is kept for its next run. */
+  type ArmServer = { startMs?: number; drives?: Array<string | Error>; armYaml?: string; newDrive?: string; dir?: string };
   /**
-   * Runs the setup step against a ripper that answers 15 minutes after each new container is made.
+   * Runs the setup step against a ripper that answers `startMs` (15 minutes) after each new container is made.
    * `setupComplete` answers the ripper's own setup-complete request; the dashboard refuses every connection.
    */
-  const runConfigure = async (setupComplete: () => Response, copySaid?: string | null) => {
-    const dir = mkdtempSync(join(tmpdir(), "arm-configure-"));
-    mkdirSync(join(dir, "config"));
-    mkdirSync(join(dir, "makemkv"));
-    writeFileSync(join(dir, "config", "arm.yaml"), 'SKIP_TRANSCODE: false\nRIPMETHOD: "backup"\nOMDB_API_KEY: ""\n');
+  const runConfigure = async (setupComplete: () => Response, copySaid?: string | null, server: ArmServer = {}) => {
+    const dir = server.dir ?? mkdtempSync(join(tmpdir(), "arm-configure-"));
+    mkdirSync(join(dir, "config"), { recursive: true });
+    mkdirSync(join(dir, "makemkv"), { recursive: true });
+    if (!existsSync(join(dir, "config", "arm.yaml"))) writeFileSync(join(dir, "config", "arm.yaml"), server.armYaml ?? 'SKIP_TRANSCODE: false\nRIPMETHOD: "backup"\nOMDB_API_KEY: ""\n');
     writeFileSync(join(dir, "config", "abcde.conf"), ABCDE_CONF);
     mkdirSync(join(dir, "arm", "completed", "music"), { recursive: true });
     writeFileSync(join(dir, "arm", "completed", "music", "01.flac"), "a track");
     const chown = spyOn(fs, "chownSync").mockImplementation(() => undefined);
     setSystemTime(new Date("2026-12-10T12:00:00Z"));
-    let readyAt = Date.now() + 15 * MINUTE;
+    const began = Date.now();
+    const startMs = server.startMs ?? 15 * MINUTE;
+    let readyAt = began + startMs;
     let restarts = 0;
+    let checks = 0;
     const reached: string[] = [];
     const setupRequests: string[] = [];
     const order: string[] = [];
     let copying = false;
+    let command: string[] = [];
     let looking = false;
     const respond = spyOn(globalThis, "fetch").mockImplementation((async (input: string | URL, init?: RequestInit) => {
       const url = String(input);
@@ -1110,9 +1117,9 @@ describe("a slow first start on hard drives", () => {
         return setupComplete();
       }
       if (url.endsWith("/exec")) {
-        const { Cmd } = JSON.parse(String(init?.body));
-        copying = Cmd[2] === copyMusicCommand()[2];
-        looking = Cmd[2] === lookCommand()[2];
+        command = JSON.parse(String(init?.body)).Cmd;
+        copying = command[2] === copyMusicCommand()[2];
+        looking = command[2] === lookCommand()[2];
         if (copying) order.push("music copied");
         return Response.json({ Id: "exec-1" });
       }
@@ -1123,6 +1130,13 @@ describe("a slow first start on hard drives", () => {
         const time = (ns: bigint) => `${ns / 1_000_000_000n}.${String(ns % 1_000_000_000n).padStart(9, "0")}0`;
         return new Response(copySaid ?? `hexos-music-new ${file.size} ${file.ino} ${time(file.mtimeNs)} ${time(file.ctimeNs)} ./01.flac\r\n`);
       }
+      if (url.endsWith("/start") && Bun.deepEquals(command, checkDrivesCommand())) {
+        const said = server.drives?.[Math.min(checks++, server.drives.length - 1)] ?? "hexos-drives-checked\r\n";
+        if (said instanceof Error) throw said;
+        return new Response(said);
+      }
+      // MakeMKV's scan finds the new drive only in a container that has its device file
+      if (url.endsWith("/start") && command[2].startsWith("cat ") && server.newDrive && restarts > 0) return new Response(`No  SDF v0a6: ${server.newDrive}\n`);
       if (url.endsWith("/notifications/channels")) return Response.json([]);
       return new Response("");
     }) as unknown as typeof fetch);
@@ -1147,7 +1161,7 @@ describe("a slow first start on hard drives", () => {
       restartApp: async () => {
         restarts++;
         order.push("restarted");
-        readyAt = Date.now() + 15 * MINUTE;
+        readyAt = Date.now() + startMs;
       },
     };
     try {
@@ -1156,12 +1170,13 @@ describe("a slow first start on hard drives", () => {
         (failure: Error) => failure.message,
       );
       const saved = (name: string) => readFileSync(join(dir, "config", name), "utf-8");
-      return { error, restarts, reached, setupRequests, order, armYaml: saved("arm.yaml"), abcdeConf: saved("abcde.conf") };
+      const makemkv = join(dir, "makemkv", "settings.conf");
+      return { error, tookMs: Date.now() - began, restarts, reached, setupRequests, order, armYaml: saved("arm.yaml"), abcdeConf: saved("abcde.conf"), makemkv: existsSync(makemkv) ? readFileSync(makemkv, "utf-8") : "" };
     } finally {
       respond.mockRestore();
       chown.mockRestore();
       setSystemTime();
-      rmSync(dir, { recursive: true, force: true });
+      if (!server.dir) rmSync(dir, { recursive: true, force: true });
     }
   };
 
@@ -1190,6 +1205,143 @@ describe("a slow first start on hard drives", () => {
     expect(run.armYaml).toContain("SKIP_TRANSCODE: false");
   });
 
+  // An owner plugged in a USB drive after the app had started, and running this step again changed nothing (2026-12-30)
+  describe("a disc drive plugged in after the app started", () => {
+    const IDLE = "hexos-drives-checked\r\n";
+    const UNSEEN = `hexos-drive-unseen\r\n${IDLE}`;
+    const RIPPING = `hexos-disc-ripping\r\n${IDLE}`;
+    const UNSEEN_RIPPING = `hexos-drive-unseen\r\n${RIPPING}`;
+    const run = (server: ArmServer) =>
+      runConfigure(() => Response.json({ success: true }), undefined, { armYaml: 'SKIP_TRANSCODE: true\nRIPMETHOD: "mkv"\n', ...server });
+
+    test("gets the app one restart, after the CDs are copied out", async () => {
+      const { error, order, reached } = await run({ drives: [UNSEEN] });
+      expect(error).toBeUndefined();
+      expect(order).toEqual(["music copied", "restarted"]);
+      expect(reached).toEqual(["start", "settings", "drives", "handoff"]);
+    });
+
+    test("shares its restart with settings that need one", async () => {
+      expect(await run({ drives: [UNSEEN], armYaml: "SKIP_TRANSCODE: false\n" })).toMatchObject({ error: undefined, restarts: 1 });
+    });
+
+    test("is there for MakeMKV's scan, so it gets the workaround it needs", async () => {
+      expect(await run({ drives: [UNSEEN, UNSEEN, IDLE], newDrive: "NEW_DRIVE" })).toMatchObject({ error: undefined, restarts: 2, makemkv: 'sdf_Stop = "NEW_DRIVE"\n' });
+    });
+
+    test("waits for a rip in another drive: the rest of the step is done, and the owner is told", async () => {
+      const { error, restarts, reached } = await run({ drives: [UNSEEN_RIPPING] });
+      expect(restarts).toBe(0);
+      expect(reached).toEqual(["start", "settings", "drives", "handoff"]);
+      expect(error).toContain("Run this again when the rip is done.");
+    });
+
+    test.each([
+      ["every drive has its device file", IDLE],
+      ["a disc is being ripped and no drive is new", RIPPING],
+    ])("no restart when %s", async (_why, drives) => {
+      expect(await run({ drives: [drives] })).toMatchObject({ error: undefined, restarts: 0, reached: ["start", "settings", "drives", "handoff"] });
+    });
+
+    test.each([
+      ["failed, with nothing else to do", [new Error("Docker didn't answer")], undefined],
+      ["gave no answer, with nothing else to do", [""], undefined],
+      ["stopped halfway", ["hexos-drive-unseen\r\n"], undefined],
+      ["failed, with a setting that needs a restart", [new Error("Docker didn't answer")], "SKIP_TRANSCODE: false\n"],
+      ["failed right before the restart", [UNSEEN, new Error("Docker didn't answer")], undefined],
+    ])("no restart and no success when the check %s", async (_why, drives, armYaml) => {
+      const { error, restarts } = await run({ drives, ...(armYaml ? { armYaml } : {}) });
+      expect(restarts).toBe(0);
+      expect(error).toContain("HexOS couldn't check");
+      expect(error).toContain("Run this again.");
+    });
+
+    test("waits for a rip that starts right before the restart", async () => {
+      const { error, restarts } = await run({ drives: [UNSEEN, RIPPING] });
+      expect(restarts).toBe(0);
+      expect(error).toContain("Run this again when the rip is done.");
+    });
+
+    describe("a restart that waited for a rip is made by the next run, once", () => {
+      let dir: string;
+      beforeEach(() => {
+        dir = mkdtempSync(join(tmpdir(), "arm-configure-"));
+      });
+      afterEach(() => rmSync(dir, { recursive: true, force: true }));
+      const laterRuns = async () => {
+        expect(await run({ dir })).toMatchObject({ error: undefined, restarts: 1 });
+        expect(await run({ dir })).toMatchObject({ error: undefined, restarts: 0 });
+      };
+
+      test("for arm.yaml", async () => {
+        const { error, restarts, reached } = await run({ dir, drives: [RIPPING], armYaml: "SKIP_TRANSCODE: false\n" });
+        expect(restarts).toBe(0);
+        expect(reached).toEqual(["start", "settings", "drives", "handoff"]);
+        expect(error).toContain("Run this again when the rip is done.");
+        await laterRuns();
+      });
+
+      test.each([
+        ["the check before the scan failed", new Error("Docker didn't answer")],
+        ["it was plugged in after the check before the scan", IDLE],
+      ])("a drive first seen after MakeMKV's scan keeps the step unfinished until the next run: %s", async (_why, before) => {
+        const { error, restarts } = await run({ dir, drives: [before, UNSEEN], armYaml: "SKIP_TRANSCODE: false\n" });
+        expect(restarts).toBe(1);
+        expect(error).toContain("HexOS couldn't check");
+        expect(await run({ dir })).toMatchObject({ error: undefined, restarts: 0 });
+      });
+
+      test("for MakeMKV's settings, when the rip began after the first restart", async () => {
+        const { error, restarts, makemkv } = await run({ dir, drives: [UNSEEN, UNSEEN, RIPPING], newDrive: "NEW_DRIVE" });
+        expect(restarts).toBe(1);
+        expect(makemkv).toBe('sdf_Stop = "NEW_DRIVE"\n');
+        expect(error).toContain("Run this again when the rip is done.");
+        await laterRuns();
+      });
+    });
+
+    describe("in the ripper", () => {
+      let dir: string;
+      beforeEach(() => {
+        dir = mkdtempSync(join(tmpdir(), "arm-drives-"));
+        for (const name of ["sys", "dev", "bin"]) mkdirSync(join(dir, name));
+        // Looks in a fixed list, so what else this machine runs doesn't matter
+        writeFileSync(join(dir, "bin", "pgrep"), '#!/bin/sh\nprintf "%s\\n" "$PROCESSES" | grep -E -- "$2"\n', { mode: 0o700 });
+      });
+      afterEach(() => rmSync(dir, { recursive: true, force: true }));
+      const check = (running = "") => {
+        const command = checkDrivesCommand(join(dir, "sys"), join(dir, "dev"));
+        // The check's own shell is in the list too, with the whole command as its arguments
+        const env = { ...process.env, PATH: `${join(dir, "bin")}:${process.env.PATH}`, PROCESSES: `${command.join(" ")}\n${running}` };
+        return Bun.spawnSync(command, { env }).stdout.toString();
+      };
+
+      test("is told from a drive with its device file, a hard drive, and no drive at all", () => {
+        expect(check()).toBe("hexos-drives-checked\n");
+        for (const name of ["sda", "sr0", "sr1"]) mkdirSync(join(dir, "sys", name));
+        writeFileSync(join(dir, "dev", "sr0"), "");
+        expect(check()).toBe("hexos-drive-unseen\nhexos-drives-checked\n");
+        writeFileSync(join(dir, "dev", "sr1"), "");
+        expect(check()).toBe("hexos-drives-checked\n");
+      });
+
+      test("isn't called checked when the list of processes can't be read", () => {
+        writeFileSync(join(dir, "bin", "pgrep"), "#!/bin/sh\nexit 3\n", { mode: 0o700 });
+        expect(check()).toBe("");
+      });
+
+      test.each([
+        ["a disc's rip", "python3 /opt/arm/arm/ripper/main.py -d sr0", true],
+        ["an ISO's import", "makemkvcon --robot --messages=-stdout mkv --minlength=600 iso:/a.iso all /out", true],
+        ["an import with mkv as its first argument", "makemkvcon mkv iso:/a.iso all /out", true],
+        ["a backup as its first argument", "/usr/bin/makemkvcon backup --decrypt disc:0 /out", true],
+        ["MakeMKV's version check", "makemkvcon -r info dev:/dev/null", false],
+      ])("a rip is told by its process: %s", (_what, line, ripping) => {
+        expect(check(line)).toBe(`${ripping ? "hexos-disc-ripping\n" : ""}hexos-drives-checked\n`);
+      });
+    });
+  });
+
   // The dashboard starts only after the ripper answers, so it may still refuse connections here
   test("setup is marked done on the ripper itself, while the dashboard is still starting", async () => {
     const run = await runConfigure(() => Response.json({ success: true }));
@@ -1213,10 +1365,15 @@ describe("a slow first start on hard drives", () => {
     expect(run.reached).not.toContain("handoff");
   });
 
-  test("the setup step's timeout covers the install's wait and the restart's", () => {
+  test("the setup step's timeout covers a slow start and both restarts of a new drive that needs MakeMKV's workaround", async () => {
     const hook = script.hooks.find((candidate: { id: string }) => candidate.id === "configure-arm");
-    // Two waits for a new ripper, MakeMKV's drive scan and the copy of ripped CDs (up to about 5 minutes each)
-    expect(hook.timeout * 1000).toBeGreaterThanOrEqual(2 * RIPPER_START_WAIT_MS + 10 * MINUTE);
+    const unseen = "hexos-drive-unseen\r\nhexos-drives-checked\r\n";
+    const run = await runConfigure(() => Response.json({ success: true }), undefined, { startMs: 19 * MINUTE, drives: [unseen, unseen, "hexos-drives-checked\r\n"], newDrive: "NEW_DRIVE" });
+    expect(run).toMatchObject({ error: undefined, restarts: 2 });
+    expect(run.tookMs).toBeGreaterThanOrEqual(57 * MINUTE);
+    expect(hook.timeout * 1000).toBeGreaterThan(run.tookMs);
+    // Three waits for a new ripper, 5 minutes each for the copy of ripped CDs and MakeMKV's scan, and an estimated 5 for the restarts
+    expect(hook.timeout * 1000).toBeGreaterThanOrEqual(3 * RIPPER_START_WAIT_MS + 15 * MINUTE);
   });
 
   test("the dashboard starts only once the ripper answers", async () => {

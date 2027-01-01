@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { type BigIntStats, chownSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { type BigIntStats, chownSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { chown, type FileHandle, link, lstat, mkdir, open, rm } from "node:fs/promises";
 import { dirname } from "node:path";
 
@@ -737,6 +737,28 @@ export const withSdfStop = (settings: string, drives: readonly string[]): string
   return line ? settings.replace(line[0], next) : `${settings.replace(/\n*$/, settings.trim() ? "\n" : "")}${next}\n`;
 };
 
+/** What the check below prints for a drive the server has and the ripper has no device file for. */
+const DRIVE_UNSEEN = "hexos-drive-unseen";
+/** What it prints while a disc is being ripped, or an ISO or folder imported. */
+const DISC_RIPPING = "hexos-disc-ripping";
+/** What it prints last. Without it the check didn't finish, and nothing it left out counts. */
+const DRIVES_CHECKED = "hexos-drives-checked";
+/**
+ * Docker fills a privileged container's /dev when the container starts, so a drive plugged in later is only in /sys.
+ * ARM's main.py runs for as long as a disc's rip does. MakeMKV with mkv or backup is an import, while ARM also runs its info command to read a version.
+ */
+export const checkDrivesCommand = (blocks = "/sys/block", devices = "/dev"): string[] => [
+  "sh",
+  "-c",
+  `for drive in "$1"/sr*; do if [ -e "$drive" ] && [ ! -e "$2/\${drive##*/}" ]; then echo ${DRIVE_UNSEEN}; fi; done
+pgrep -f "[a]rm/ripper/main.py|[m]akemkvcon (.* )?(mkv|backup) " >/dev/null
+case $? in 0) echo ${DISC_RIPPING};; 1) ;; *) exit 1;; esac
+echo ${DRIVES_CHECKED}`,
+  "sh",
+  blocks,
+  devices,
+];
+
 const mountAt = (mounts: ContextMount[], containerPath: string, host: RegExp) =>
   mounts.find((mount) => mount.containerPath === containerPath) ?? mounts.find((mount) => host.test(mount.hostPath));
 
@@ -797,28 +819,51 @@ export async function configure(ctx: HookContext) {
 
   const current = readFileSync(path, "utf-8");
   const next = applySettings(current, wantedSettings(omdbKey));
-  let restart = next !== current;
-  if (restart) writeFileSync(path, next);
+  // The ripper reads arm.yaml and MakeMKV's settings at its start. This file is there from before one of them
+  // changes until the app has restarted, so a restart that had to wait for a rip is made by a later run.
+  const restartDue = `${folder}/restart-due`;
+  if (next !== current) {
+    writeFileSync(restartDue, "");
+    writeFileSync(path, next);
+  }
   await ctx.emitCheckpoint("settings");
+
+  let unfinished: string | undefined;
+  let scanned = false;
+  /**
+   * The only way this step restarts the app, which would end a rip. A restart makes a new container, so the ripper pays its slow first start again.
+   * A rip or import that starts after the check here can still be interrupted.
+   */
+  const restart = async () => {
+    const seen = await checkDrives(ctx);
+    // MakeMKV's scan ran without this drive. The next run scans it.
+    const unscanned = scanned && seen?.includes(DRIVE_UNSEEN);
+    unfinished = !seen ? NOT_CHECKED : seen.includes(DISC_RIPPING) ? RIP_RUNNING : undefined;
+    if (unfinished) return;
+    await ctx.restartApp?.();
+    rmSync(restartDue, { force: true });
+    ripper = (await untilRipperAnswers(ctx, answering)) ?? ctx.fail(NOT_STARTED);
+    if (unscanned) unfinished = NOT_CHECKED;
+  };
+
+  // Before MakeMKV's scan, which can only name a drive the ripper has a device file for
+  const seen = await checkDrives(ctx);
+  if (!seen) unfinished = NOT_CHECKED;
+  else if (seen.includes(DRIVE_UNSEEN)) await restart();
 
   // MakeMKV names each drive it has no LibreDrive data for while it lists the drives
   const drives = drivesWithoutSdf(await makemkvDebugLog(ctx).catch(() => ""));
+  scanned = true;
   const settingsPath = `${makemkv.localPath}/settings.conf`;
   const settings = existsSync(settingsPath) ? readFileSync(settingsPath, "utf-8") : "";
   const stopped = withSdfStop(settings, drives);
   if (stopped !== settings) {
+    writeFileSync(restartDue, "");
     writeForArm(settingsPath, stopped, 0o640);
-    restart = true;
     await ctx.emitCheckpoint("drives", `${drives.length} ${drives.length === 1 ? "drive needs" : "drives need"} a MakeMKV workaround, now set`);
   } else await ctx.emitCheckpoint("drives");
 
-  if (restart) {
-    // The ripper reads arm.yaml and MakeMKV's settings at its start. A restart redeploys the app, so
-    // the ripper is a new container and pays its slow first start again.
-    await ctx.restartApp?.();
-    ripper = await untilRipperAnswers(ctx, answering);
-    if (!ripper) ctx.fail(NOT_STARTED);
-  }
+  if (existsSync(restartDue)) await restart();
 
   // The dashboard holds every visitor at its setup wizard until the ripper records that setup is done.
   // The dashboard only passes that request on to the ripper, and it starts after the ripper answers, so
@@ -837,6 +882,17 @@ export async function configure(ctx: HookContext) {
     if (!made?.ok) ctx.fail("Automatic Ripping Machine didn't take the step that hands rips to Radarr and Sonarr. Run this again.");
   }
   await ctx.emitCheckpoint("handoff");
+  // Not a finished step: the app's page would show Done, and a drive or a setting isn't ready
+  if (unfinished) ctx.fail(unfinished);
+}
+const RIP_RUNNING =
+  "Automatic Ripping Machine can't use a new disc drive or new settings until the app restarts. HexOS didn't restart it, because a disc is being ripped or imported. Run this again when the rip is done.";
+const NOT_CHECKED = "HexOS couldn't check Automatic Ripping Machine's disc drives and rips, so its setup isn't finished. Run this again.";
+
+/** What the check of drives and rips printed, or undefined when it failed or didn't finish. */
+async function checkDrives(ctx: HookContext): Promise<string | undefined> {
+  const said = await runInRipper(ctx, checkDrivesCommand(), 15000).catch(() => undefined);
+  return said?.includes(DRIVES_CHECKED) ? said : undefined;
 }
 
 /** Points CD rips at Downloads, then copies out what is in the container. Throws, in words for the owner, unless all of it is in Downloads and no CD is being ripped. */
