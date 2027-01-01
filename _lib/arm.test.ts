@@ -525,13 +525,41 @@ describe.skipIf(!python)("the after-rip script", () => {
         "def interrupt(command, **kwargs):",
         "    Path(command[-1]).write_bytes(b'partial')",
         "    os._exit(17)",
-        "handoff.subprocess.run = interrupt",
+        "handoff.subprocess.Popen = interrupt",
         "handoff.smaller_movie({'path': sys.argv[2], 'bytes': 100, 'streams': []}, 'Movie', 2020, 'dvd')",
       ].join("\n"), file, join(path, "main.mkv")], { env: { ...process.env, ...env } });
       expect(run.exitCode).toBe(17);
       expect(readFileSync(join(path, "main.mkv"), "utf8")).toBe("x".repeat(100));
       expect(readdirSync(join(root, "completed", "movies"))).toEqual(["Disc"]);
     });
+
+    // A Mac has no O_TMPFILE, so nothing is encoded there
+    test.skipIf(process.platform !== "linux")("an encode that stops growing is ended, and the original movie is handed over", async () => {
+      const path = rip("completed/movies/Disc", { "main.mkv": 100 });
+      const video = { codec_type: "video", codec_name: "mpeg2video", width: 720, height: 480, pix_fmt: "yuv420p" };
+      describeFile(join(path, "main.mkv"), { seconds: 120, streams: [video] });
+      writeFileSync(join(root, "links", "movie-quality-1577836800000-smaller"), "");
+      const pid = join(root, "pid");
+      // Grows for longer than the limit, then hangs
+      writeFileSync(join(root, "bin", "ffmpeg"), [
+        `#!${python}`, "import os, sys, time",
+        `open(${JSON.stringify(pid)}, "w").write(str(os.getpid()))`,
+        "out = open(sys.argv[-1], 'ab', buffering=0)",
+        "for _ in range(40):", "    out.write(b'y')", "    time.sleep(0.1)",
+        "time.sleep(600)",
+      ].join("\n"), { mode: 0o755 });
+      Object.assign(env, { HEXOS_ARM_STALL_SECONDS: "3", HEXOS_ARM_POLL_SECONDS: "0.1" });
+      job = { status: "success", path, title: "Example", start_time: "2020-02-01", video_type: "movie", disctype: "dvd" };
+      const started = Date.now();
+      expect(await run()).toBe(0);
+      expect(Date.now() - started).toBeGreaterThan(6500);
+      expect(existsSync(pid)).toBe(true);
+      expect(log()).toContain("Kept original quality: the encode stopped making progress");
+      expect(() => process.kill(Number(readFileSync(pid, "utf8")), 0)).toThrow();
+      const movies = join(root, "completed", "movies");
+      const release = readdirSync(movies).find(name => name.includes(".REMUX."))!;
+      expect(readFileSync(join(movies, release, release + ".mkv"), "utf8")).toBe("x".repeat(100));
+    }, 15_000);
 
     test.each(["smaller", "grew", "lost-audio", "short-picture", "no-picture-length"] as const)("the handoff verifies a %s encode before using it", async (outcome) => {
       const path = rip("completed/movies/Disc", { "main.mkv": 100 });

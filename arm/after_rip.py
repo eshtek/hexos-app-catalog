@@ -31,6 +31,8 @@ LOG = os.environ.get("HEXOS_ARM_LOG", "/home/arm/logs/hexos-after-rip.log")
 JOB_SECONDS = int(os.environ.get("HEXOS_ARM_JOB_SECONDS", str(2 * 3600)))
 IMPORT_SECONDS = int(os.environ.get("HEXOS_ARM_IMPORT_SECONDS", str(6 * 3600)))
 POLL_SECONDS = float(os.environ.get("HEXOS_ARM_POLL_SECONDS", "10"))
+# An encode writes all the time, even on a slow processor
+STALL_SECONDS = float(os.environ.get("HEXOS_ARM_STALL_SECONDS", str(30 * 60)))
 # Plex and Jellyfin both list what is in this folder under the movie, and Radarr ignores it
 EXTRAS_FOLDER = "Featurettes"
 EPISODE_SECONDS = 600
@@ -461,6 +463,31 @@ def video_seconds(item):
         return None
 
 
+def encode(command, fd):
+    """ffmpeg's exit code, or None once the file it writes has stopped growing: a stuck encode holds up every later movie."""
+    process = subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, pass_fds=(fd,))
+    try:
+        size, grew = -1, time.monotonic()
+        while True:
+            try:
+                return process.wait(timeout=min(POLL_SECONDS, STALL_SECONDS))
+            except subprocess.TimeoutExpired:
+                pass
+            now = os.fstat(fd).st_size
+            if now != size:
+                size, grew = now, time.monotonic()
+            elif time.monotonic() - grew >= STALL_SECONDS:
+                return None
+    finally:
+        if process.poll() is None:
+            process.kill()
+            try:
+                process.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                # Stuck in a read the server never answers: it ends with that read
+                pass
+
+
 def smaller_movie(item, title, year, disctype):
     """Keep the original in ARM's job folder until the smaller release is complete."""
     original = item["path"]
@@ -491,18 +518,21 @@ def smaller_movie(item, title, year, disctype):
             if budget <= 0:
                 log("Kept original quality: insufficient working space")
                 return None
-            result = subprocess.run([
+            code = encode([
                 "nice", "-n", "10", "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-xerror",
                 "-threads", "2", "-i", original, "-map", "0", "-map_metadata", "0", "-map_chapters", "0",
                 "-c", "copy", "-c:v:0", "libx264", "-filter_threads", "1", "-vf", "yadif=deint=interlaced",
                 "-threads:v:0", "2", "-preset", "fast", "-crf", "23", "-fs", str(budget),
                 *dispositions, "-default_mode", "passthrough", "-f", "matroska", "-y", output,
-            ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, pass_fds=(fd,))
+            ], fd)
         finally:
             os.close(lock)
         if before != identity():
             raise Held("the original movie changed during encoding")
-        if result.returncode or not 0 < os.fstat(fd).st_size < budget:
+        if code is None:
+            log("Kept original quality: the encode stopped making progress")
+            return None
+        if code or not 0 < os.fstat(fd).st_size < budget:
             log("Kept original quality: encoding failed or the original was already smaller")
             return None
         encoded = probe(output, pass_fds=(fd,))
