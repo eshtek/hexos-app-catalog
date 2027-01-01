@@ -45,13 +45,16 @@ esac
   writeFileSync(`${bin}/php`, php);
   chmodSync(`${bin}/php`, 0o755);
   const read = (name: string) => (existsSync(`${set}/${name}`) ? readFileSync(`${set}/${name}`, "utf-8") : undefined);
+  /** Sets one of the app's settings, or takes it away. */
+  const write = (name: string, value?: string) => (value === undefined ? rmSync(`${set}/${name}`) : writeFileSync(`${set}/${name}`, value));
+  const applied = () => existsSync(`${base}/hexos/ollama.applied`);
   let restarts = 0;
   const restartApp = async () => {
     restarts++;
     writeFileSync(`${base}/run.sh`, readFileSync(`${base}/hexos-start.sh`, "utf-8").replaceAll(START_FOLDER, base));
     await Bun.spawn(["sh", `${base}/run.sh`, "--work"], { env: { ...process.env, PATH: `${bin}:${process.env.PATH}` }, stdout: "ignore", stderr: "ignore" }).exited;
   };
-  return { mount, read, restartApp, restarts: () => restarts };
+  return { mount, read, write, applied, restartApp, restarts: () => restarts };
 }
 
 function context(app: ReturnType<typeof nextcloud>, { wanted, tags = [] }: { wanted?: string; tags?: string[] | "down" }) {
@@ -112,16 +115,66 @@ describe("Nextcloud's link to Ollama", () => {
   });
 
   test.skipIf(!PHP)("the service an update made of the old link, with no /v1 and OpenAI's model, is put right", async () => {
-    const app = nextcloud("6.1.0", { services: JSON.stringify([{ id: "s1", name: "", url: OLLAMA, text_models: ["gpt-4.1-mini"], llm_extra_params: "" }]) });
+    const app = nextcloud("6.1.0", { services: JSON.stringify([{ id: "s1", name: "", url: OLLAMA, text_enabled: true, image_enabled: true, stt_enabled: true, tts_enabled: true, text_models: ["gpt-4.1-mini"], llm_extra_params: "" }]) });
     await ollama(context(app, { wanted: MODEL }));
     expect(services(app)).toEqual([{ ...SERVICE, id: "s1", name: "" }]);
   });
 
-  test.skipIf(!PHP)("a service the owner made for the same Ollama keeps its models and switches, with this model first", async () => {
-    const mine = { id: "s2", name: "My Ollama", url: `${OLLAMA}/v1`, text_enabled: true, image_enabled: true, stt_enabled: true, text_models: ["big", MODEL], llm_extra_params: '{"temperature":0}' };
+  test.skipIf(!PHP).each([
+    ["with /v1", `${OLLAMA}/v1`],
+    ["without /v1", OLLAMA],
+  ])("a service the owner made for the same Ollama %s keeps its models and switches, with this model first", async (_name, url) => {
+    const mine = { id: "s2", name: "My Ollama", url, text_enabled: true, image_enabled: true, stt_enabled: true, text_models: ["big", MODEL], llm_extra_params: '{"temperature":0}' };
     const app = nextcloud("6.1.0", { services: JSON.stringify([OTHER, mine]) });
     await ollama(context(app, { wanted: MODEL }));
-    expect(services(app)).toEqual([OTHER, { ...mine, text_models: [MODEL, "big"] }]);
+    expect(services(app)).toEqual([OTHER, { ...mine, url: `${OLLAMA}/v1`, text_models: [MODEL, "big"] }]);
+  });
+
+  test.skipIf(!PHP).each([
+    ["the owner's, with /v1", { id: "s2", url: `${OLLAMA}/v1`, text_models: ["big"] }],
+    ["the owner's, without /v1", { id: "s2", url: OLLAMA, text_models: ["big"] }],
+    ["the one HexOS added", SERVICE],
+    ["the one an update made of the old link", { id: "s1", url: OLLAMA, text_models: ["gpt-4.1-mini"] }],
+  ])("text turned off stays off, and the owner is told, until they turn it on: %s", async (_name, entry) => {
+    const before = JSON.stringify([{ ...entry, text_enabled: false }]);
+    const app = nextcloud("6.1.0", { services: before });
+    await expect(ollama(context(app, { wanted: MODEL }))).rejects.toThrow("Text is turned off for this Ollama in Nextcloud, so HexOS changed nothing.");
+    expect(app.read("services")).toBe(before);
+    app.write("services", JSON.stringify([{ ...entry, text_enabled: true }]));
+    await ollama(context(app, { wanted: MODEL }));
+    expect(services(app)[0]).toMatchObject({ url: `${OLLAMA}/v1`, text_enabled: true });
+    expect(services(app)[0].text_models[0]).toBe(MODEL);
+  });
+
+  test.skipIf(!PHP).each([
+    ["stops on", "big"],
+    ["only warns about", [["big"]]],
+  ])("a service PHP %s keeps the list as it was, and the link doesn't count as done", async (_name, text_models) => {
+    const before = JSON.stringify([OTHER, { id: "s2", url: `${OLLAMA}/v1`, text_models }]);
+    const app = nextcloud("6.1.0", { services: before });
+    await expect(ollama(context(app, { wanted: MODEL }))).rejects.toThrow("Nextcloud didn't finish connecting to Ollama");
+    expect(app.read("services")).toBe(before);
+    expect(app.applied()).toBe(false);
+  });
+
+  test.skipIf(!PHP).each([
+    ["the read failed", undefined],
+    ["the answer is empty", ""],
+    ["the answer is no version", "Notice: something in config.php"],
+  ])("the app's version: %s. Nothing is saved, and the next try works", async (_name, version) => {
+    const app = nextcloud("5.0.0", { url: OLLAMA });
+    app.write("installed_version", version);
+    await expect(ollama(context(app, { wanted: MODEL }))).rejects.toThrow("Nextcloud didn't finish connecting to Ollama");
+    expect([app.read("url"), app.read("default_completion_model_id"), app.read("services"), app.applied()]).toEqual([OLLAMA, undefined, undefined, false]);
+    app.write("installed_version", "5.0.0");
+    await ollama(context(app, { wanted: MODEL }));
+    expect([app.read("url"), app.read("default_completion_model_id"), app.applied()]).toEqual([`${OLLAMA}/v1`, MODEL, true]);
+  });
+
+  test.skipIf(!PHP).each([["1.0.0", "url"], ["5.0.0", "url"], ["6.1.0", "services"], ["10.0.0", "services"]])("version %s is set in its %s", async (version, name) => {
+    const app = nextcloud(version);
+    await ollama(context(app, { wanted: MODEL }));
+    expect(["url", "services"].filter((setting) => app.read(setting) !== undefined)).toEqual([name]);
   });
 
   test.skipIf(!PHP)("a list that can't be read is left byte for byte, and the link doesn't count as done", async () => {

@@ -1,6 +1,6 @@
 // Type imports only: each script is compiled standalone, so runtime imports of sibling files wouldn't resolve.
 import { createHash } from "node:crypto";
-import { chmodSync, chownSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { chmodSync, chownSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 
 import type { ContextMount, HookContext } from "../_lib/hook_context";
 
@@ -105,21 +105,26 @@ apply_paperless() {
 # From version 6 Nextcloud's OpenAI app keeps a list of services, each with the models it offers.
 # This adds Ollama to the list on stdin, or brings its entry up to date, and leaves the others alone.
 # An entry the owner made for the same Ollama keeps its switches and models, with this model first,
-# the one Nextcloud uses. An answer that isn't a list prints nothing, so nothing is saved over it.
+# the one Nextcloud uses. What an update made of HexOS's old link still has OpenAI's model and no /v1.
 # The app can't ask Ollama for pictures or speech, so those stay with another service. It allows an
 # answer 1,000 tokens, which a model that thinks first can use up and answer nothing, so thinking is off.
+# It ends with 3 when the owner turned text off for this Ollama, which only they turn on again.
 NO_THINKING='{"reasoning_effort":"none"}'
 with_ollama() {
   php -r '$text = trim(stream_get_contents(STDIN));
     $all = $text === "" ? [] : json_decode($text, true);
     if (!is_array($all) || !array_is_list($all)) exit(1);
     $base = rtrim($argv[1], "/");
-    $set = ["url" => "$base/v1", "text_enabled" => true, "text_models" => [$argv[2]], "image_enabled" => false, "stt_enabled" => false, "tts_enabled" => false];
+    $model = $argv[2];
     $at = count($all);
     foreach ($all as $i => $one) if (($one["id"] ?? "") === "hexos" || in_array(rtrim($one["url"] ?? "", "/"), [$base, "$base/v1"], true)) { $at = $i; break; }
-    $one = $all[$at] ?? ["id" => "hexos", "name" => "Ollama"];
-    if (($one["id"] ?? "") === "hexos" || !str_ends_with(rtrim($one["url"] ?? "", "/"), "/v1")) $one = $set + $one;
-    else $one["text_models"] = array_values(array_unique([$argv[2], ...($one["text_models"] ?? [])]));
+    $no_media = ["image_enabled" => false, "stt_enabled" => false, "tts_enabled" => false];
+    $one = $all[$at] ?? ["id" => "hexos", "name" => "Ollama", "text_enabled" => true] + $no_media;
+    if (($one["text_enabled"] ?? true) === false) exit(3);
+    $old_link = rtrim($one["url"] ?? "", "/") === $base && ($one["text_models"] ?? []) === ["gpt-4.1-mini"];
+    if ($old_link) $one = $no_media + $one;
+    $one["text_models"] = $old_link || ($one["id"] ?? "") === "hexos" ? [$model] : array_values(array_unique([$model, ...($one["text_models"] ?? [])]));
+    $one["url"] = "$base/v1";
     $one["llm_extra_params"] = ($one["llm_extra_params"] ?? "") ?: $argv[3];
     $all[$at] = $one;
     echo json_encode($all);' "$1" "$2" "$NO_THINKING"
@@ -130,17 +135,24 @@ apply_ollama() {
   model=$(value_of "$1" model)
   [ -n "$url" ] && [ -n "$model" ] || return 1
   app_on integration_openai && app_on assistant || return 1
-  case "$(occ_try config:app:get integration_openai installed_version)" in
+  version=$(occ_try config:app:get integration_openai installed_version) || return 1
+  case "$version" in
     [1-5].*)
       occ_try config:app:set integration_openai url --value="\${url%/}/v1" &&
         occ_try config:app:set integration_openai default_completion_model_id --lazy --value="$model" &&
         occ_try config:app:set integration_openai llm_extra_params --lazy --value="$NO_THINKING"
       ;;
-    *)
+    [6-9].* | [1-9][0-9].*)
       services=$(occ_try config:app:get integration_openai services --default-value='[]') || return 1
       services=$(printf '%s' "$services" | with_ollama "$url" "$model")
-      [ -n "$services" ] && occ_try config:app:set integration_openai services --lazy --sensitive --value="$services" >/dev/null
+      status=$?
+      [ $status -eq 3 ] && touch "\${1%.wanted}.text-off"
+      [ $status -eq 0 ] || return 1
+      # PHP prints its own warnings where the list goes
+      case "$services" in '['*']') ;; *) return 1 ;; esac
+      occ_try config:app:set integration_openai services --lazy --sensitive --value="$services" >/dev/null
       ;;
+    *) return 1 ;;
   esac
 }
 
@@ -470,11 +482,18 @@ async function apply(ctx: HookContext, mount: ContextMount, { file, wanted, secr
     await ctx.skipCheckpoint("restart", already);
   } else {
     if (typeof ctx.restartApp !== "function") ctx.fail("This server's HexOS needs an update before it can change Nextcloud's settings. Try again after it updates.");
+    const textOff = `${state}/${file}.text-off`;
+    rmSync(textOff, { force: true });
     await ctx.restartApp();
     await ctx.emitCheckpoint("restart");
     let done = false;
     for (let attempt = 0; attempt < 90 && !done; attempt++) {
       await ctx.sleep(5_000);
+      if (existsSync(textOff)) {
+        const message = "Text is turned off for this Ollama in Nextcloud, so HexOS changed nothing. Turn it on in Nextcloud's AI settings, then connect to Ollama again.";
+        if (ctx.skip) ctx.skip(message);
+        ctx.fail(message);
+      }
       done = applied() && (await nextcloudUp(ctx));
     }
     if (!done) {
