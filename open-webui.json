@@ -43,7 +43,13 @@
       "image_selector": "image",
       "ollama_base_url": "http://$SERVER_LAN_IP:30068",
       "redis_password": "$SECRET(redis, 32)",
-      "webui_secret_key": "$RANDOM_STRING(32)"
+      "webui_secret_key": "$RANDOM_STRING(32)",
+      "additional_envs": [
+        {
+          "name": "DEFAULT_MODEL_PARAMS",
+          "value": "{\"function_calling\":\"legacy\"}"
+        }
+      ]
     },
     "network": {
       "web_port": {
