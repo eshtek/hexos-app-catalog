@@ -117,6 +117,20 @@ describe("Nextcloud's link to Ollama", () => {
     expect(services(app)).toEqual([{ ...SERVICE, id: "s1", name: "" }]);
   });
 
+  test.skipIf(!PHP)("a service the owner made for the same Ollama keeps its models and switches, with this model first", async () => {
+    const mine = { id: "s2", name: "My Ollama", url: `${OLLAMA}/v1`, text_enabled: true, image_enabled: true, stt_enabled: true, text_models: ["big", MODEL], llm_extra_params: '{"temperature":0}' };
+    const app = nextcloud("6.1.0", { services: JSON.stringify([OTHER, mine]) });
+    await ollama(context(app, { wanted: MODEL }));
+    expect(services(app)).toEqual([OTHER, { ...mine, text_models: [MODEL, "big"] }]);
+  });
+
+  test.skipIf(!PHP)("a list that can't be read is left byte for byte, and the link doesn't count as done", async () => {
+    const before = `PHP Notice: something in config.php\n${JSON.stringify([OTHER])}`;
+    const app = nextcloud("6.1.0", { services: before });
+    await expect(ollama(context(app, { wanted: MODEL }))).rejects.toThrow("Nextcloud didn't finish connecting to Ollama");
+    expect(app.read("services")).toBe(before);
+  });
+
   test("version 5 gets the address with /v1, the model and no thinking", async () => {
     const app = nextcloud("5.0.0");
     await ollama(context(app, { wanted: MODEL }));

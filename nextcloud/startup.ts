@@ -104,16 +104,22 @@ apply_paperless() {
 
 # From version 6 Nextcloud's OpenAI app keeps a list of services, each with the models it offers.
 # This adds Ollama to the list on stdin, or brings its entry up to date, and leaves the others alone.
+# An entry the owner made for the same Ollama keeps its switches and models, with this model first,
+# the one Nextcloud uses. An answer that isn't a list prints nothing, so nothing is saved over it.
 # The app can't ask Ollama for pictures or speech, so those stay with another service. It allows an
 # answer 1,000 tokens, which a model that thinks first can use up and answer nothing, so thinking is off.
 NO_THINKING='{"reasoning_effort":"none"}'
 with_ollama() {
-  php -r '$all = json_decode(stream_get_contents(STDIN), true) ?: [];
+  php -r '$text = trim(stream_get_contents(STDIN));
+    $all = $text === "" ? [] : json_decode($text, true);
+    if (!is_array($all) || !array_is_list($all)) exit(1);
     $base = rtrim($argv[1], "/");
     $set = ["url" => "$base/v1", "text_enabled" => true, "text_models" => [$argv[2]], "image_enabled" => false, "stt_enabled" => false, "tts_enabled" => false];
     $at = count($all);
     foreach ($all as $i => $one) if (($one["id"] ?? "") === "hexos" || in_array(rtrim($one["url"] ?? "", "/"), [$base, "$base/v1"], true)) { $at = $i; break; }
-    $one = $set + ($all[$at] ?? ["id" => "hexos", "name" => "Ollama"]);
+    $one = $all[$at] ?? ["id" => "hexos", "name" => "Ollama"];
+    if (($one["id"] ?? "") === "hexos" || !str_ends_with(rtrim($one["url"] ?? "", "/"), "/v1")) $one = $set + $one;
+    else $one["text_models"] = array_values(array_unique([$argv[2], ...($one["text_models"] ?? [])]));
     $one["llm_extra_params"] = ($one["llm_extra_params"] ?? "") ?: $argv[3];
     $all[$at] = $one;
     echo json_encode($all);' "$1" "$2" "$NO_THINKING"
