@@ -220,6 +220,8 @@ A script states its ports twice. `requirements.ports` is the list HexOS reads, a
 }
 ```
 
+An owner can turn on Host Network for an app in TrueNAS. The app may then answer on its own port, while HexOS still hands scripts the first one in `requirements.ports`. When nothing answers there, Jellyfin's now-playing card asks Docker about the app's own container. It reads from 8096 only when that container is running on the host's network and the server there gives the same server id as the app's own data. Jellyfin's setup steps and links, and Emby's card, don't do this yet.
+
 ### Ports that can move
 
 A port is the first one HexOS tries. `"$PORT(30146)"` starts at 30146, and when that's taken HexOS moves the app to the nearest free port: upward, then back down from 30146 if it runs out. The owner never picks a port and never hears about a move, because Launch and Copy address follow it.
