@@ -743,46 +743,69 @@ describe("ripped CDs", () => {
     ] as const)("a track with no copy that gets other music with the same size and times, in a ripper that is %s", (state, hook) => {
       const track = "A/01.flac";
       const TIME = 1790000000;
+      // Long enough that a track can be replaced between two parts of it
+      const SIZE = 200_000;
+      const PART = 1000;
+      const [before, after] = ["a".repeat(SIZE), "b".repeat(SIZE)];
       const replace = () => {
-        put(music(track), "eno");
+        put(music(track), after);
         fs.utimesSync(music(track), TIME, TIME);
       };
       const isHeld = async () => {
         await run(hook);
         expect(note()).toMatchObject({ state: "held", reason: "differs", files: [track], saved: [] });
         expect(filesIn(downloads())).toEqual({ [track]: "own" });
-        return note()?.identity;
+        // Two that are missing would be the same too
+        expect(note()?.identity).toMatch(/^[0-9a-f]{16}$/);
+        return note()!.identity!;
       };
       beforeEach(() => {
         ripper.state = state;
-        put(music(track), "one");
+        put(music(track), before);
         fs.utimesSync(music(track), TIME, TIME);
         put(downloads(track), "own");
         // A change time can't be set on a real file
-        if (state === "running") ripper.look = () => new Response(`3 ${TIME}.0000000000 ${TIME}.0000000000 ${track}\0done\0`);
+        if (state === "running") ripper.look = () => new Response(`${SIZE} ${TIME}.0000000000 ${TIME}.0000000000 ${track}\0done\0`);
       });
 
       test("between two checks: it stays held and named, and its identity is the same", async () => {
         const first = await isHeld();
         replace();
-        expect(await isHeld()).toBe(first!);
-        expect(filesIn(music())).toEqual({ [track]: "eno" });
+        expect(await isHeld()).toBe(first);
+        expect(filesIn(music())).toEqual({ [track]: after });
       });
 
-      test("while it is read: it stays held and named, and its identity is the same", async () => {
+      test("between two parts of it while it is read: it stays held and named, and its identity is the same", async () => {
         const first = await isHeld();
-        ripper.beforeCopy = replace;
-        const whole = new Uint8Array(Bun.spawnSync(["tar", "--format=ustar", "-C", join(dir, "container"), "-cf", "-", "music"]).stdout);
-        ripper.archive = () =>
-          new Response(
-            (async function* () {
-              yield whole.slice(0, 600);
-              replace();
-              yield whole.slice(600);
-            })() as never,
-          );
-        expect(await isHeld()).toBe(first!);
-        expect(filesIn(music())).toEqual({ [track]: "eno" });
+        const mixed = before.slice(0, PART) + after.slice(PART);
+        let read: string | undefined;
+        if (state === "running") {
+          // A cmp that reads one part, sees the track replaced, and reads on from where it was
+          const [other, seen] = [join(dir, "other"), join(dir, "seen")];
+          writeFileSync(other, after);
+          ripper.tools = {
+            cmp: `{ dd bs=${PART} count=1 2>/dev/null; cat '${other}' > "$2"; touch -d @${TIME} "$2"; cat; } < "$2" > '${seen}'; exec /usr/bin/cmp -s '${seen}' "$3"`,
+          };
+          expect(await isHeld()).toBe(first);
+          read = readFileSync(seen, "utf-8");
+        } else {
+          const tar = () => Buffer.from(Bun.spawnSync(["tar", "--format=ustar", "-C", join(dir, "container"), "-cf", "-", "music"]).stdout);
+          ripper.archive = () =>
+            new Response(
+              (async function* () {
+                const old = tar();
+                const start = old.indexOf(before);
+                yield old.subarray(0, start + PART);
+                replace();
+                const rest = tar().subarray(start + PART);
+                read = `${old.subarray(start, start + PART)}${rest.subarray(0, SIZE - PART)}`;
+                yield rest;
+              })() as never,
+            );
+          expect(await isHeld()).toBe(first);
+        }
+        expect(read === mixed).toBe(true);
+        expect(filesIn(music())).toEqual({ [track]: after });
       });
     });
 
