@@ -258,7 +258,8 @@ export async function requireSignIn(authToken: string, ctx: HookContext) {
         if (isTrueNasDefault(networks)) values.plex = { ...(values.plex as Record<string, unknown> | undefined), allowed_networks: [] };
       });
       if (networks.length > 0 && !isTrueNasDefault(networks)) return await leave(OWNERS_LIST);
-      if (networks.length > 0) await ctx.waitForApp("/identity", { initialDelayMs: 3000 });
+      // Also when the owner emptied it just now: saving that restarts Plex too
+      await ctx.waitForApp("/identity", { initialDelayMs: 3000 });
     }
 
     let inPlex: string[] | undefined;

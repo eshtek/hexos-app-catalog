@@ -28,6 +28,8 @@ interface Server {
   takesWrite?: number;
   /** The owner saves this list in TrueNAS after the setup first read the values. */
   savedMeanwhile?: string[];
+  /** How long Plex doesn't answer after its container is made again. */
+  restartMs?: number;
   /** Plex applies the change but its answer never arrives. */
   losesAnswer?: boolean;
   updateFails?: boolean;
@@ -35,7 +37,7 @@ interface Server {
 }
 
 /** One Plex and its TrueNAS values. `remake()` is what a stop and start does: a new container. */
-function server({ claimed = true, value = WIDE, inPlex = WIDE.join(","), refuses, losesAnswer, updateFails, oldBox, takesWrite = 1, savedMeanwhile, ...rest }: Server = {}) {
+function server({ claimed = true, value = WIDE, inPlex = WIDE.join(","), refuses, losesAnswer, updateFails, oldBox, takesWrite = 1, savedMeanwhile, restartMs = 0, ...rest }: Server = {}) {
   const state = {
     values: { plex: { image_selector: "image", ...("value" in rest ? {} : { allowed_networks: value }) }, network: { host_network: false } } as Record<string, any>,
     inPlex: inPlex as string | undefined,
@@ -43,13 +45,17 @@ function server({ claimed = true, value = WIDE, inPlex = WIDE.join(","), refuses
     puts: 0,
     steps: [] as string[],
     skipped: [] as string[],
+    now: 0,
+    answersAt: 0,
     remake() {
+      state.answersAt = state.now + restartMs;
       const env = (state.values.plex.allowed_networks ?? WIDE).join(",");
       if (env) state.inPlex = env;
     },
   };
   globalThis.fetch = (async (input: string | URL, init?: RequestInit) => {
     const url = new URL(String(input));
+    if (state.now < state.answersAt) throw new Error("connection refused");
     if (url.pathname === "/identity") {
       if (claimed === "unreadable") throw new Error("connection refused");
       return Response.json({ MediaContainer: { claimed } });
@@ -67,8 +73,8 @@ function server({ claimed = true, value = WIDE, inPlex = WIDE.join(","), refuses
   const ctx = {
     baseUrl: "http://plex.test",
     log: () => {},
-    sleep: async () => {},
-    waitForApp: async () => {},
+    sleep: async (ms: number) => void (state.now += ms),
+    waitForApp: async () => void (state.now = Math.max(state.now, state.answersAt)),
     emitCheckpoint: async (id: string) => void state.steps.push(id),
     skipCheckpoint: async (_id: string, message: string) => void state.skipped.push(message),
     getAppValues: async () => structuredClone(state.values),
@@ -153,6 +159,20 @@ test("a list the owner empties in TrueNAS while the setup runs is finished in Pl
   expect(state.updates).toBe(0);
   expect(state.inPlex).toBe("");
   expect(state.steps).toEqual(["signIn"]);
+});
+
+test("a slow restart is waited for, whether the setup or the owner emptied the list in TrueNAS", async () => {
+  for (const restartMs of [15_000, 18_000]) {
+    for (const savedMeanwhile of [undefined, []]) {
+      const { ctx, state } = server({ restartMs, savedMeanwhile });
+      await requireSignIn("token", ctx);
+      expect(state.values.plex.allowed_networks).toEqual([]);
+      expect(state.inPlex).toBe("");
+      expect(state.puts).toBe(1);
+      expect(state.steps).toEqual(["signIn"]);
+      expect(state.skipped).toEqual([]);
+    }
+  }
 });
 
 test("a list the owner set in Plex stays, and a restart no longer replaces it", async () => {
