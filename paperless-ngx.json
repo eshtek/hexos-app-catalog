@@ -1,8 +1,8 @@
 {
     "version": 6,
     "script": {
-        "version": "1.0.3",
-        "changeLog": "Sign-in works at the app's Anywhere address"
+        "version": "1.0.4",
+        "changeLog": "Paperless-ngx can suggest titles, tags and dates with the model on your own graphics card. Run Connect to Ollama to turn it on."
     },
     "requirements": {
         "locations": [
@@ -64,13 +64,20 @@
     ],
     "app_values": {
         "paperless" : {
-          "db_password": "$RANDOM_STRING(16)",
-          "redis_password": "$RANDOM_STRING(16)",
+          "db_password": "$SECRET(db, 16)",
+          "redis_password": "$SECRET(redis, 16)",
           "secret_key": "$RANDOM_STRING(64)",
           "admin_user": "$QUESTION(admin_user)",
           "admin_password": "$QUESTION(admin_password)"
         },
           
+        "postgres": {
+            "password": "$SECRET(db, 16)",
+            "data": "$HOST_PATH($LOCATION(ApplicationsPerformance)/paperless/postgres_data)"
+        },
+        "redis": {
+            "password": "$SECRET(redis, 16)"
+        },
         "storage": {
             "data": "$HOST_PATH($LOCATION(ApplicationsPerformance)/paperless/data)",
             "media": "$HOST_PATH($LOCATION(Documents)/paperless/media)",
@@ -98,6 +105,37 @@
             "rerunsOn": ["remote-address"],
             "surfaces": ["card"],
             "script": "anywhere/proxy_setting.ts",
+            "entrypoint": "paperless",
+            "timeout": 600,
+            "retries": 0
+        },
+        {
+            "id": "connect-ollama",
+            "title": "Connect to Ollama",
+            "description": "Lets Paperless-ngx suggest titles, tags and dates with the model on your graphics card. Paperless-ngx restarts once.",
+            "kind": "connect",
+            "conditions": [
+                {
+                    "role": "visibility",
+                    "type": "appInstalled",
+                    "app": "ollama"
+                },
+                {
+                    "role": "availability",
+                    "type": "appRunning",
+                    "app": "ollama"
+                },
+                {
+                    "role": "availability",
+                    "type": "appRunning",
+                    "app": "paperless-ngx"
+                }
+            ],
+            "rerun": "converge",
+            "rerunsOn": [
+                "local-ai-model"
+            ],
+            "script": "local-ai/connect_envs.ts",
             "entrypoint": "paperless",
             "timeout": 600,
             "retries": 0

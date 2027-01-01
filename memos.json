@@ -22,7 +22,7 @@
   ],
   "app_values": {
     "memos": {
-      "db_password": "$RANDOM_STRING(16)",
+      "db_password": "$SECRET(db, 16)",
       "additional_envs": []
     },
     "network": {
@@ -30,6 +30,10 @@
         "bind_mode": "published",
         "port_number": "$PORT(30311)"
       }
+    },
+    "postgres": {
+      "password": "$SECRET(db, 16)",
+      "data": "$HOST_PATH($LOCATION(ApplicationsPerformance)/memos/postgres_data)"
     },
     "storage": {
       "data": "$HOST_PATH($LOCATION(ApplicationsCapacity)/memos/data)",

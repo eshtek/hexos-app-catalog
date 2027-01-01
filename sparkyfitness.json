@@ -54,7 +54,7 @@
   ],
   "app_values": {
     "sparkyfitness": {
-      "db_password": "$RANDOM_STRING(32)",
+      "db_password": "$SECRET(db, 32)",
       "api_encryption_key": "$RANDOM_STRING(43)=",
       "better_auth_secret": "$RANDOM_STRING(32)",
       "frontend_url": "http://$SERVER_LAN_IP:$PORT(30448)",
@@ -70,6 +70,10 @@
         "bind_mode": "published",
         "port_number": "$PORT(30448)"
       }
+    },
+    "postgres": {
+      "password": "$SECRET(db, 32)",
+      "data": "$HOST_PATH($LOCATION(ApplicationsPerformance)/sparkyfitness/postgres_data)"
     },
     "storage": {
       "postgres_data": "$HOST_PATH($LOCATION(ApplicationsPerformance)/sparkyfitness/postgres_data)",

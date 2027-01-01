@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
+import { pbkdf2Sync, randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { qbittorrent531Conf, qbittorrentHash } from "./qbittorrent_conf_fixture";
 import type { HookContext } from "./hook_context";
 import { deluge, nzbget, qbittorrent, sabnzbd } from "../servarr/connect_download_client";
 
@@ -82,6 +84,15 @@ interface Options {
   noDownloadsMount?: boolean;
   /** A box from before ctx.restartApp. */
   noRestart?: boolean;
+  /** A qBittorrent that lets the home network in and saves to this folder, its own of Downloads (1.5.0 on). */
+  qbittorrentSavesTo?: string;
+  /**
+   * A qBittorrent whose own sign-in is this one, not the run's, and whose home network takes the
+   * box in with any sign-in, Radarr's test too. Its settings file holds the password's hash unless `hash` is false.
+   */
+  qbittorrentOwn?: { username: string; password: string; hash?: boolean };
+  /** The owner's answer to a sign-in question. */
+  answers?: Record<string, string>;
 }
 
 class Skipped extends Error {}
@@ -115,7 +126,8 @@ function fakes(clientId: ClientId, options: Options = {}) {
   if (options.downloads) {
     for (const id of clients) {
       dir("Downloads", id);
-      for (const folder of [CLIENT_FOLDERS[id], id === "deluge" ? "/downloads/deluge/incomplete" : undefined]) {
+      const made = id === "qbittorrent" ? options.qbittorrentSavesTo?.replace(/\/+$/, "") : CLIENT_FOLDERS[id];
+      for (const folder of [made?.startsWith("/downloads/") ? made : undefined, id === "deluge" ? "/downloads/deluge/incomplete" : undefined]) {
         if (folder) dir("Downloads", folder.slice("/downloads/".length));
       }
     }
@@ -158,6 +170,7 @@ function fakes(clientId: ClientId, options: Options = {}) {
   const failures = (values: Record<string, unknown>, implementation: string): string | undefined => {
     const id = (Object.keys(IMPLEMENTATIONS) as ClientId[]).find((each) => IMPLEMENTATIONS[each] === implementation);
     if (!id || values.host !== BOX || Number(values.port) !== PORTS[id]) return `Unable to connect to ${implementation}`;
+    if (id === "qbittorrent" && options.qbittorrentOwn) return undefined;
     const wanted = secrets[id];
     if (Object.entries(wanted).some(([field, value]) => values[field] !== value)) return "Authentication failed";
     return undefined;
@@ -253,6 +266,18 @@ function fakes(clientId: ClientId, options: Options = {}) {
 
   const client = (id: ClientId, url: URL, init: RequestInit | undefined, body: unknown) => {
     if (id === "qbittorrent") {
+      const own = options.qbittorrentOwn;
+      if (own) {
+        if (url.pathname === "/api/v2/app/version") return new Response("v5.3.0");
+        if (url.pathname === "/api/v2/app/preferences") {
+          return Response.json({ save_path: options.qbittorrentSavesTo ?? "/config/Downloads/complete/", temp_path_enabled: true, web_ui_username: own.username });
+        }
+        if (url.pathname === "/api/v2/auth/login") return new Response(null, { status: 204 });
+      }
+      if (options.qbittorrentSavesTo) {
+        if (url.pathname === "/api/v2/app/version") return new Response("v5.3.0");
+        if (url.pathname === "/api/v2/app/preferences") return Response.json({ save_path: options.qbittorrentSavesTo, temp_path_enabled: true });
+      }
       // Not the home network, so it asks for a sign-in
       if (url.pathname === "/api/v2/app/version") return new Response("Forbidden", { status: 403 });
       if (url.pathname === "/api/v2/auth/login") {
@@ -295,6 +320,15 @@ function fakes(clientId: ClientId, options: Options = {}) {
     writeFileSync(join(config, "sabnzbd.ini"), `api_key = ${SAB_KEY}\n`);
     writeFileSync(join(config, "nzbget.conf"), `ControlUsername=${nzbgetSignIn.username}\nControlPassword=${nzbgetSignIn.password}\n`);
     writeFileSync(join(config, "core.conf"), `{"file": 1, "format": 1}{"enabled_plugins": ["Label"]}`);
+    const own = options.qbittorrentOwn;
+    if (id === "qbittorrent" && own && own.hash !== false) {
+      const salt = randomBytes(16);
+      const hash = pbkdf2Sync(own.password, salt, 100_000, 64, "sha512");
+      writeFileSync(
+        join(dir(id, "config", "qBittorrent"), "qBittorrent.conf"),
+        `[Preferences]\nWebUI\\AuthSubnetWhitelistEnabled=true\nWebUI\\Password_PBKDF2="@ByteArray(${salt.toString("base64")}:${hash.toString("base64")})"\nWebUI\\Username=${own.username}\n`,
+      );
+    }
   }
   const radarrConfig = dir("radarr", "config");
   writeFileSync(join(radarrConfig, "config.xml"), `<Config><ApiKey>${RADARR.key}</ApiKey></Config>`);
@@ -311,7 +345,7 @@ function fakes(clientId: ClientId, options: Options = {}) {
     getInstalledAppUrl: async (app: string) => (clients.includes(app as ClientId) ? `http://${BOX}:${PORTS[app as ClientId]}` : null),
     getInstalledAppMounts: async (app: string) => [
       { containerPath: "/config", hostPath: `/mnt/pool/apps/${app}/config`, localPath: join(root, app, "config") },
-      ...(options.downloads && app !== "qbittorrent"
+      ...(options.downloads && (app !== "qbittorrent" || options.qbittorrentSavesTo)
         ? [{ containerPath: `/downloads/${app}`, hostPath: `/mnt/pool/Downloads/${app}`, localPath: join(downloads, app) }]
         : []),
     ],
@@ -339,12 +373,12 @@ function fakes(clientId: ClientId, options: Options = {}) {
       : {
           askForInputs: async (_inputs: unknown, prompt?: { description?: string }) => {
             questions.push(prompt?.description ?? "");
-            if (options.owner === undefined || options.owner === "skip") {
+            if (!options.answers && (options.owner === undefined || options.owner === "skip")) {
               const error = new Error("unanswered");
               error.name = "HookInputsUnanswered";
               throw error;
             }
-            return { switch: options.owner };
+            return options.answers ?? { switch: options.owner };
           },
         }),
     sleep: async () => {},
@@ -599,6 +633,31 @@ test("qBittorrent, whose folder Radarr mounts itself, is never asked about or re
   expect(entries()).toHaveLength(1);
 });
 
+// From 1.5.0 a new qBittorrent saves to /downloads/qbittorrent, which Radarr sees only through its
+// mount of all of Downloads, so its link looks the way the other clients' do.
+test("qBittorrent saving to its folder of Downloads: a folder Radarr can't see gets one restart, then the client is added", async () => {
+  const { ctx, entries, restarts, listings } = fakes("qbittorrent", { downloads: "after restart", qbittorrentSavesTo: "/downloads/qbittorrent/complete/" });
+  await qbittorrent(ctx);
+  expect(restarts).toEqual([1]);
+  expect(listings).toEqual(["/downloads/qbittorrent/", "/downloads/qbittorrent/"]);
+  expect(entries()).toHaveLength(1);
+});
+
+test("qBittorrent saving to its folder of Downloads: a folder Radarr sees gets no restart", async () => {
+  const { ctx, entries, restarts } = fakes("qbittorrent", { downloads: "visible", qbittorrentSavesTo: "/downloads/qbittorrent/complete/" });
+  await qbittorrent(ctx);
+  expect(restarts).toEqual([]);
+  expect(entries()).toHaveLength(1);
+});
+
+test("qBittorrent still saving to /config/Downloads is never asked about or restarted for", async () => {
+  const { ctx, entries, restarts, listings } = fakes("qbittorrent", { downloads: "hidden", qbittorrentSavesTo: "/config/Downloads/complete/" });
+  await qbittorrent(ctx);
+  expect(listings).toEqual([]);
+  expect(restarts).toEqual([]);
+  expect(entries()).toHaveLength(1);
+});
+
 test("an answer with no folder list says nothing, so Radarr isn't restarted and the client is added", async () => {
   const { ctx, entries, restarts, listings } = fakes("nzbget", { downloads: "shapeless" });
   await nzbget(ctx);
@@ -715,4 +774,135 @@ test("qBittorrent: an account an earlier hook of the run found refused isn't tri
   const logins = qbittorrentLogins();
   await expect(qbittorrent(ctx)).rejects.toThrow(Skipped);
   expect(logins).toEqual([]);
+});
+
+// From its home network qBittorrent takes the box in with any sign-in, and so does Radarr's test, so
+// a link that kept whatever passed stored Radarr's own sign-in and broke once that bypass was off.
+const QBT_OWN = { username: "qbt-owner", password: "qbt-password" };
+const RADARRS_OWN = { username: "radarr-owner", password: "radarr-password" };
+
+test("qBittorrent on the home network: the run's sign-in that isn't qBittorrent's is never stored, and the owner gives qBittorrent's", async () => {
+  const { ctx, entries, questions } = fakes("qbittorrent", { qbittorrentOwn: QBT_OWN, answers: QBT_OWN });
+  Object.assign(ctx, { signIn: RADARRS_OWN });
+  await qbittorrent(ctx);
+  expect(entries()).toHaveLength(1);
+  expect(entries()[0].values).toMatchObject(QBT_OWN);
+  expect(questions).toHaveLength(1);
+});
+
+test("qBittorrent on the home network: a run's sign-in that is qBittorrent's is stored without a question", async () => {
+  const { ctx, entries, questions } = fakes("qbittorrent", { qbittorrentOwn: QBT_OWN });
+  Object.assign(ctx, { signIn: QBT_OWN });
+  await qbittorrent(ctx);
+  expect(entries()[0].values).toMatchObject(QBT_OWN);
+  expect(questions).toHaveLength(0);
+});
+
+test("qBittorrent on the home network: the sign-in in qBittorrent's own HexOS file is stored when it's qBittorrent's", async () => {
+  const { ctx, entries, questions } = fakes("qbittorrent", { qbittorrentOwn: QBT_OWN });
+  Object.assign(ctx, { signIn: RADARRS_OWN });
+  writeFileSync(join(dir("qbittorrent", "config", "hexos"), "webui.json"), JSON.stringify(QBT_OWN));
+  await qbittorrent(ctx);
+  expect(entries()[0].values).toMatchObject(QBT_OWN);
+  expect(questions).toHaveLength(0);
+});
+
+test("qBittorrent on the home network: a wrong password from the owner fails the link and nothing is stored", async () => {
+  const { ctx, entries } = fakes("qbittorrent", { qbittorrentOwn: QBT_OWN, answers: { username: QBT_OWN.username, password: "a typo" } });
+  Object.assign(ctx, { signIn: RADARRS_OWN });
+  await expect(qbittorrent(ctx)).rejects.toThrow("didn't accept");
+  expect(entries()).toEqual([]);
+});
+
+test("qBittorrent on the home network: an existing link the owner doesn't give a sign-in for keeps working as it is, asked once", async () => {
+  const before = made("qbittorrent", {}, RADARRS_OWN);
+  const { ctx, entries, questions } = fakes("qbittorrent", { qbittorrentOwn: QBT_OWN, entries: [before], owner: "skip" });
+  Object.assign(ctx, { signIn: RADARRS_OWN });
+  await qbittorrent(ctx);
+  expect(entries()).toHaveLength(1);
+  expect(entries()[0].values).toEqual(before.values);
+  expect(questions).toHaveLength(1);
+});
+
+test("qBittorrent on the home network: an existing link the owner gives qBittorrent's sign-in for is corrected", async () => {
+  const { ctx, entries } = fakes("qbittorrent", { qbittorrentOwn: QBT_OWN, entries: [made("qbittorrent", {}, RADARRS_OWN)], answers: QBT_OWN });
+  Object.assign(ctx, { signIn: RADARRS_OWN });
+  await qbittorrent(ctx);
+  expect(entries()).toHaveLength(1);
+  expect(entries()[0].values).toMatchObject(QBT_OWN);
+});
+
+test("qBittorrent on the home network: a kept qBittorrent's account is checked against its own, not taken because the home network gets in", async () => {
+  const { ctx, entries } = fakes("qbittorrent", { qbittorrentOwn: QBT_OWN });
+  const seen = keptClient(ctx, "qbittorrent", { given: { username: QBT_OWN.username, password: "a typo" } });
+  await expect(qbittorrent(ctx)).rejects.toThrow(Skipped);
+  expect(seen.refused).toEqual(["qbittorrent"]);
+  expect(entries()).toEqual([]);
+});
+
+test("qBittorrent on the home network with no password hash in its settings file signs in as before", async () => {
+  const { ctx, entries, questions } = fakes("qbittorrent", { qbittorrentOwn: { ...QBT_OWN, hash: false } });
+  await qbittorrent(ctx);
+  expect(entries()[0].values).toMatchObject(SIGN_IN);
+  expect(questions).toHaveLength(0);
+});
+
+test("qBittorrent on the home network: a new link the owner gives no sign-in for fails, rather than add one only the home network lets in", async () => {
+  const { ctx, entries, questions } = fakes("qbittorrent", { qbittorrentOwn: QBT_OWN, owner: "skip" });
+  Object.assign(ctx, { signIn: RADARRS_OWN });
+  await expect(qbittorrent(ctx)).rejects.toThrow("HexOS needs qBittorrent's sign-in to add it to Radarr");
+  expect(entries()).toEqual([]);
+  expect(questions).toHaveLength(1);
+});
+
+test("qBittorrent on the home network: a kept qBittorrent the owner gave no account for asks for qBittorrent's, and never tries the run's", async () => {
+  const { ctx, entries, questions } = fakes("qbittorrent", { qbittorrentOwn: QBT_OWN, answers: QBT_OWN });
+  keptClient(ctx, "qbittorrent", {});
+  await qbittorrent(ctx);
+  expect(entries()[0].values).toMatchObject(QBT_OWN);
+  expect(questions).toHaveLength(1);
+});
+
+// qBittorrent 5.3.1 rewrites seed-webui's settings at first start, moving the hash to a [WebUI] section
+const qbittorrentConf = () => join(dir("qbittorrent", "config", "qBittorrent"), "qBittorrent.conf");
+
+test("qBittorrent 5.3.1 on the home network: the hash in its [WebUI] section is read, so the run's sign-in isn't stored and the owner is asked", async () => {
+  const { ctx, entries, questions } = fakes("qbittorrent", { qbittorrentOwn: QBT_OWN, answers: QBT_OWN });
+  writeFileSync(qbittorrentConf(), qbittorrent531Conf(QBT_OWN));
+  Object.assign(ctx, { signIn: RADARRS_OWN });
+  await qbittorrent(ctx);
+  expect(entries()).toHaveLength(1);
+  expect(entries()[0].values).toMatchObject(QBT_OWN);
+  expect(questions).toHaveLength(1);
+});
+
+test("qBittorrent 5.3.1 on the home network: a run's sign-in that is qBittorrent's is stored without a question", async () => {
+  const { ctx, entries, questions } = fakes("qbittorrent", { qbittorrentOwn: QBT_OWN });
+  writeFileSync(qbittorrentConf(), qbittorrent531Conf(QBT_OWN));
+  Object.assign(ctx, { signIn: QBT_OWN });
+  await qbittorrent(ctx);
+  expect(entries()[0].values).toMatchObject(QBT_OWN);
+  expect(questions).toHaveLength(0);
+});
+
+test("qBittorrent 5.3.1: an old [Preferences] hash left beside its [WebUI] section is ignored, as qBittorrent ignores it", async () => {
+  const old = { username: QBT_OWN.username, password: "old-password" };
+  const { ctx, entries } = fakes("qbittorrent", { qbittorrentOwn: QBT_OWN, owner: "skip" });
+  const stale = `[Preferences]\nWebUI\\Password_PBKDF2=${qbittorrentHash(old.password)}\nWebUI\\Username=${old.username}\n`;
+  writeFileSync(qbittorrentConf(), qbittorrent531Conf(QBT_OWN).replace("[Preferences]\n", stale));
+  Object.assign(ctx, { signIn: old });
+  await expect(qbittorrent(ctx)).rejects.toThrow("HexOS needs qBittorrent's sign-in");
+  expect(entries()).toEqual([]);
+});
+
+test("qBittorrent: a bare Password_PBKDF2 outside a [WebUI] section isn't read as the WebUI's hash", async () => {
+  const { ctx, entries, questions } = fakes("qbittorrent", { qbittorrentOwn: QBT_OWN });
+  writeFileSync(
+    qbittorrentConf(),
+    `[Network]\nPassword_PBKDF2=${qbittorrentHash("another-password")}\n\n[Preferences]\nWebUI\\Password_PBKDF2=${qbittorrentHash(QBT_OWN.password)}\nWebUI\\Username=${QBT_OWN.username}\n`,
+  );
+  Object.assign(ctx, { signIn: QBT_OWN });
+  await qbittorrent(ctx);
+  expect(entries()[0].values).toMatchObject(QBT_OWN);
+  expect(questions).toHaveLength(0);
 });
