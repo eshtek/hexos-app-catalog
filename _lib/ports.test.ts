@@ -281,6 +281,25 @@ describe("networkInsideAppValues", () => {
     expect(networkInsideAppValues({ app_values: { a: { network: { host_network: true } } } })).toHaveLength(1);
   });
 
+  const nested = (range: Record<string, unknown>) => networkInsideAppValues({ app_values: { bedrock: { network: { udp_port_range: range } } } });
+
+  test("a nested udp_port_range is a pin too, fixed or movable", () => {
+    for (const range of [{ start: 19140, end: 19155 }, { bind_mode: "published", start: "$PORT(19140)", end: "$PORT(19155)" }]) {
+      const findings = nested(range);
+      expect(levels(findings)).toEqual(["error"]);
+      expect(messages(findings)[0]).toContain("app_values.bedrock.network is not app_values.network");
+    }
+  });
+
+  test("a udp_port_range in app_values.network is where it goes", () => {
+    expect(networkInsideAppValues({ app_values: { network: { udp_port_range: { start: 19140, end: 19155 } } } })).toEqual([]);
+  });
+
+  test("a start and end that aren't a chart's port range are left alone", () => {
+    expect(networkInsideAppValues({ app_values: { vpn: { network: { dhcp: { start: "10.0.0.2", end: "10.0.0.9" } } } } })).toEqual([]);
+    expect(nested({ mode: "auto" })).toEqual([]);
+  });
+
   test("a chart's own setting that happens to be called network is left alone", () => {
     expect(networkInsideAppValues({ app_values: { vpn: { network: "10.0.0.0/8" } } })).toEqual([]);
     expect(networkInsideAppValues({ app_values: { vpn: { network: { name: "wg0" } } } })).toEqual([]);
@@ -515,6 +534,15 @@ describe("portsCanMove", () => {
 
   test("an internal script is exempt", () => {
     expect(portsCanMove(scriptWith({ web_port: { port_number: 30100 } }, { internal: true }))).toEqual([]);
+  });
+
+  test("a udp_port_range gets the same exemptions: movable, unpublished, tied to a protocol, internal", () => {
+    const range = (start: unknown, end: unknown, more = {}) => ({ udp_port_range: { start, end, ...more } });
+    expect(portsCanMove(scriptWith(range(19140, 19155)))).toHaveLength(1);
+    expect(portsCanMove(scriptWith(range("$PORT(19140)", "$PORT(19155)")))).toEqual([]);
+    expect(portsCanMove(scriptWith(range(19140, 19155, { bind_mode: "exposed" })))).toEqual([]);
+    expect(portsCanMove(scriptWith(range(67, 68)))).toEqual([]);
+    expect(portsCanMove(scriptWith(range(19140, 19155), { internal: true }))).toEqual([]);
   });
 });
 
