@@ -736,6 +736,56 @@ describe("ripped CDs", () => {
       });
     });
 
+    // The note alone can't tell these tracks apart, so HexOS reads what they contain before it takes the owner's choice
+    describe.each([
+      ["running", keepMusic],
+      ["exited", copyMusic],
+    ] as const)("a track with no copy that gets other music with the same size and times, in a ripper that is %s", (state, hook) => {
+      const track = "A/01.flac";
+      const TIME = 1790000000;
+      const replace = () => {
+        put(music(track), "eno");
+        fs.utimesSync(music(track), TIME, TIME);
+      };
+      const isHeld = async () => {
+        await run(hook);
+        expect(note()).toMatchObject({ state: "held", reason: "differs", files: [track], saved: [] });
+        expect(filesIn(downloads())).toEqual({ [track]: "own" });
+        return note()?.identity;
+      };
+      beforeEach(() => {
+        ripper.state = state;
+        put(music(track), "one");
+        fs.utimesSync(music(track), TIME, TIME);
+        put(downloads(track), "own");
+        // A change time can't be set on a real file
+        if (state === "running") ripper.look = () => new Response(`3 ${TIME}.0000000000 ${TIME}.0000000000 ${track}\0done\0`);
+      });
+
+      test("between two checks: it stays held and named, and its identity is the same", async () => {
+        const first = await isHeld();
+        replace();
+        expect(await isHeld()).toBe(first!);
+        expect(filesIn(music())).toEqual({ [track]: "eno" });
+      });
+
+      test("while it is read: it stays held and named, and its identity is the same", async () => {
+        const first = await isHeld();
+        ripper.beforeCopy = replace;
+        const whole = new Uint8Array(Bun.spawnSync(["tar", "--format=ustar", "-C", join(dir, "container"), "-cf", "-", "music"]).stdout);
+        ripper.archive = () =>
+          new Response(
+            (async function* () {
+              yield whole.slice(0, 600);
+              replace();
+              yield whole.slice(600);
+            })() as never,
+          );
+        expect(await isHeld()).toBe(first!);
+        expect(filesIn(music())).toEqual({ [track]: "eno" });
+      });
+    });
+
     test("a file that changes during the copy has the identity of the last look at it", async () => {
       put(music("01.flac"), "one");
       put(downloads("01.flac"), "own");

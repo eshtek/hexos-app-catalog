@@ -679,7 +679,10 @@ export interface MusicResult {
   reason?: MusicHeldReason;
   /** Every file of the container with no proven copy in Downloads. Left out when the container couldn't be read in full. */
   files?: string[];
-  /** What `files` looked like (see `identityOf`). HexOS ties the owner's choice to lose them to it, and offers none without it. */
+  /**
+   * What `files` looked like (see `identityOf`). HexOS offers no choice to lose them without it. It says nothing of what
+   * they contain: HexOS reads that itself, when it asks the owner and again when they confirm.
+   */
   identity?: string;
   saved: SavedFile[];
   /** Files copied out of this container since it was last safe. */
@@ -696,7 +699,7 @@ export const MUSIC_RESULT = "hexos/ripped-cds.json";
 
 /** A file's size and change times: two for a running ripper, and the one Docker sends for an exited one. */
 const LOOKS = /^\d+( -?\d+(\.\d+)?){1,2}$/;
-/** A short hash of each file's name, size and times, in any order. Undefined when one of them couldn't be read. */
+/** A short hash of each file's name, size and times, in any order. Undefined when one of them couldn't be read. Other contents with the same size and times give the same hash. */
 export const identityOf = (files: string[], looks: ReadonlyMap<string, string>): string | undefined => {
   const listed = files.toSorted().map((name) => [name, looks.get(name) ?? ""]);
   if (listed.length === 0 || listed.some(([, look]) => !LOOKS.test(look))) return undefined;
