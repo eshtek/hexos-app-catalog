@@ -117,8 +117,9 @@ test("each app's step is a hook of its own that follows the address, and its scr
     [fireflyScript as Script, "firefly", FIREFLY],
   ] as const) {
     expect(script.version).toBe(6);
-    expect(script.hooks).toHaveLength(1);
-    expect(script.hooks![0]).toMatchObject({
+    const following = script.hooks!.filter((hook) => (hook.rerunsOn as string[] | undefined)?.includes("remote-address"));
+    expect(following).toHaveLength(1);
+    expect(following[0]).toMatchObject({
       id: "anywhere-address",
       rerun: "converge",
       rerunsOn: ["remote-address"],

@@ -1,8 +1,8 @@
 {
   "version": 6,
   "script": {
-    "version": "1.0.0",
-    "changeLog": "OpenClaw runs as an assistant on your own model, kept off your home network."
+    "version": "1.0.1",
+    "changeLog": "The command OpenClaw shows for letting in a new browser now works."
   },
   "requirements": {
     "locations": [
@@ -54,6 +54,12 @@
       "gateway_token": "$QUESTION(gateway_token)",
       "allowed_origins": [
         "http://$SERVER_LAN_IP:$PORT(30262)"
+      ],
+      "additional_envs": [
+        {
+          "name": "OPENCLAW_GATEWAY_PORT",
+          "value": "$PORT(30262)"
+        }
       ]
     },
     "network": {

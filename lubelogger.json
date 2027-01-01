@@ -23,13 +23,17 @@
   ],
   "app_values": {
     "lubelogger": {
-      "db_password": "$RANDOM_STRING(16)"
+      "db_password": "$SECRET(db, 16)"
     },
     "network": {
       "web_port": {
         "bind_mode": "published",
         "port_number": "$PORT(30350)"
       }
+    },
+    "postgres": {
+      "password": "$SECRET(db, 16)",
+      "data": "$HOST_PATH($LOCATION(ApplicationsPerformance)/lubelogger/postgres)"
     },
     "storage": {
       "data": "$HOST_PATH($LOCATION(ApplicationsCapacity)/lubelogger/data)",

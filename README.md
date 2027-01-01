@@ -19,10 +19,12 @@ Install scripts are JSON configurations that automate app deployment on HexOS â€
 | [BentoPDF](bentopdf.json) | PDF editing toolkit |
 | [Bindarr](bindarr.json) | Trading card collection manager ([notes](bindarr/README.md)) |
 | [Blinko](blinko.json) | Self-hosted bookmarking and note-taking |
+| [BorgWarehouse](borgwarehouse.json) | Central server for BorgBackup repositories |
 | [Chaptarr](chaptarr.json) | Book and audiobook collection manager |
 | [Code Server](code-server.json) | VS Code in the browser |
 | [Collabora](collabora.json) | Documents you edit together in Nextcloud or OpenCloud |
 | [Conan Exiles Enhanced](conan-exiles.json) | Survival game server, the Unreal Engine 5 edition |
+| [ConvertX](convertx.json) | File converter for documents, images, audio and video |
 | [Counter-Strike 2](counter-strike-2.json) | Tactical shooter game server |
 | [Crafty 4](crafty-4.json) | Minecraft server manager |
 | [Deluge](deluge.json) | BitTorrent client, lightweight |
@@ -45,6 +47,7 @@ Install scripts are JSON configurations that automate app deployment on HexOS â€
 | [Immich](immich.json) | Self-hosted photo & video management |
 | [Jellyfin](jellyfin.json) | Free media server |
 | [Jellystat](jellystat.json) | Statistics App for Jellyfin |
+| [Karakeep](karakeep.json) | Bookmarks, notes and images, tagged by your own AI |
 | [Kavita](kavita.json) | Reader for ebooks, comics and manga |
 | [Kodi](kodi.json) | Media player on the TV plugged into the server |
 | [LanguageTool](languagetool.json) | Spelling and grammar checks |
@@ -62,6 +65,7 @@ Install scripts are JSON configurations that automate app deployment on HexOS â€
 | [Nevu](nevu.json) | Front-end interface for Plex, in Media library as a Plex companion |
 | [Nextcloud](nextcloud.json) | File sync and collaboration |
 | [Nginx Proxy Manager](nginx-proxy-manager.json) | Gives your apps their own web addresses, with HTTPS |
+| [ntfy](ntfy.json) | Push notifications for your phone and desktop ([notes](ntfy/README.md)) |
 | [NZBGet](nzbget.json) | Usenet downloader, lightweight |
 | [ONLYOFFICE](onlyoffice-document-server.json) | Office documents in the browser |
 | [OpenCloud](opencloud.json) | File sync and sharing, a folder per person |
@@ -98,6 +102,7 @@ Install scripts are JSON configurations that automate app deployment on HexOS â€
 | [Sonarr](sonarr.json) | TV series collection manager |
 | [Sons of the Forest](sons-of-the-forest.json) | Survival horror game server |
 | [SparkyFitness](sparkyfitness.json) | Food, exercise and weight tracker |
+| [Speech to Text](speech-to-text.json) | Lets Home Assistant understand what you say, on the server's processor |
 | [Sportarr](sportarr.json) | Sports collection manager |
 | [Sure](sure.json) | Financial planning software |
 | [Stardew Valley](stardew-valley.json) | Dedicated farm friends join with an invite code, any time |
@@ -110,6 +115,7 @@ Install scripts are JSON configurations that automate app deployment on HexOS â€
 | [Terraria](terraria.json) | 2D sandbox adventure game server |
 | [Terraria TShock](terraria-tshock.json) | Terraria server with admin tools and plugins |
 | [The Lounge](the-lounge.json) | Always-connected web IRC client ([notes](the-lounge/README.md)) |
+| [Tiny Media Manager](tiny-media-manager.json) | Metadata manager and scraper for your movie and TV library ([notes](tiny-media-manager/README.md)) |
 | [tModLoader](tmodloader.json) | Modded Terraria server with a dashboard for Workshop mods |
 | [Uptime Kuma](uptime-kuma.json) | Self-hosted uptime monitoring |
 | [Valheim](valheim.json) | Viking survival game server, joined with a crossplay join code |
@@ -118,6 +124,7 @@ Install scripts are JSON configurations that automate app deployment on HexOS â€
 | [Warracker](warracker.json) | warranty tracker |
 | [Wiki.js](wiki-js.json) | Open source Wiki software |
 | [Windrose](windrose.json) | Pirate survival game server, joined with an invite code |
+| [Wyoming Piper](wyoming-piper.json) | Gives Home Assistant a voice, on the server's processor |
 
 For schema documentation, macros reference, and contribution guidelines, see [docs.hexos.com](https://docs.hexos.com).
 
@@ -193,6 +200,10 @@ On a server with a card the app can use, the hook has no row of its own. The Gra
   "gpu_hook": "hardware-transcoding"
 }
 ```
+
+## Database settings
+
+On 2026-12-29 TrueNAS moved the database settings of its apps out of the app's own section, for example `immich.db_password` to `postgres.password` and `storage.postgres_data` to `postgres.data`. Redis, MariaDB and Meilisearch have sections of their own too. The scripts of the affected apps carry both names, because a server that hasn't refreshed its TrueNAS catalog still needs the old ones, and TrueNAS ignores a name its version doesn't know. Give both names the same password with `$SECRET(name, length)`. A reinstall that keeps its data then finds the password saved under either name.
 
 ## Ports
 

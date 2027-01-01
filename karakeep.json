@@ -1,0 +1,103 @@
+{
+  "version": 6,
+  "script": {
+    "version": "1.0.0",
+    "changeLog": "Initial script"
+  },
+  "requirements": {
+    "locations": [
+      "ApplicationsPerformance"
+    ],
+    "specifications": [
+      "2CORE",
+      "2GB",
+      "2GBRAM"
+    ],
+    "permissions": [
+      "READ_WRITE_LOCATIONS"
+    ],
+    "ports": [
+      30147
+    ]
+  },
+  "ensure_directories_exists": [
+    {
+      "path": "$LOCATION(ApplicationsPerformance)"
+    },
+    {
+      "path": "$LOCATION(ApplicationsPerformance)/karakeep/data",
+      "owner": {
+        "user": "apps",
+        "group": "apps"
+      },
+      "snapshot": {
+        "id": "data"
+      }
+    },
+    {
+      "path": "$LOCATION(ApplicationsPerformance)/karakeep/meili_data",
+      "owner": {
+        "user": "apps",
+        "group": "apps"
+      },
+      "snapshot": {
+        "id": "db"
+      }
+    }
+  ],
+  "app_values": {
+    "karakeep": {
+      "nextauth_secret": "$RANDOM_STRING(32)",
+      "meilisearch_master_key": "$RANDOM_STRING(32)"
+    },
+    "network": {
+      "web_port": {
+        "bind_mode": "published",
+        "port_number": "$PORT(30147)"
+      }
+    },
+    "storage": {
+      "data": "$HOST_PATH($LOCATION(ApplicationsPerformance)/karakeep/data)",
+      "meili_data": "$HOST_PATH($LOCATION(ApplicationsPerformance)/karakeep/meili_data)"
+    },
+    "resources": {
+      "limits": {
+        "cpus": 2,
+        "memory": "$MEMORY(10%, 4096)"
+      }
+    }
+  },
+  "hooks": [
+    {
+      "id": "connect-ollama",
+      "title": "Connect to Ollama",
+      "description": "Lets Karakeep tag and summarize bookmarks with the model on your graphics card. Karakeep restarts once.",
+      "kind": "connect",
+      "conditions": [
+        {
+          "role": "visibility",
+          "type": "appInstalled",
+          "app": "ollama"
+        },
+        {
+          "role": "availability",
+          "type": "appRunning",
+          "app": "ollama"
+        },
+        {
+          "role": "availability",
+          "type": "appRunning",
+          "app": "karakeep"
+        }
+      ],
+      "rerun": "converge",
+      "rerunsOn": [
+        "local-ai-model"
+      ],
+      "script": "local-ai/connect_envs.ts",
+      "entrypoint": "karakeep",
+      "timeout": 600,
+      "retries": 0
+    }
+  ]
+}

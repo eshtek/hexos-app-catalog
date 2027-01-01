@@ -94,8 +94,8 @@
     "nextcloud": {
       "admin_user": "$QUESTION(admin_user)",
       "admin_password": "$QUESTION(admin_password)",
-      "redis_password": "$RANDOM_STRING(16)",
-      "db_password": "$RANDOM_STRING(16)",
+      "redis_password": "$SECRET(redis, 16)",
+      "db_password": "$SECRET(db, 16)",
       "host": "$SERVER_LAN_IP",
       "postgres_image_selector": "postgres_17_image",
       "apt_packages": [
@@ -135,6 +135,14 @@
           "value": "1"
         }
       ]
+    },
+    "postgres": {
+      "image_selector": "postgres_17_image",
+      "password": "$SECRET(db, 16)",
+      "data": "$HOST_PATH($LOCATION(ApplicationsPerformance)/nextcloud/postgres_data)"
+    },
+    "redis": {
+      "password": "$SECRET(redis, 16)"
     },
     "storage": {
       "html": "$HOST_PATH($LOCATION(ApplicationsPerformance)/nextcloud/html)",

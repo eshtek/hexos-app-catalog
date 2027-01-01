@@ -1,8 +1,8 @@
 {
   "version": 6,
   "script": {
-    "version": "1.0.0",
-    "changeLog": "Open WebUI chats with the models on your own graphics card through Ollama."
+    "version": "1.0.1",
+    "changeLog": "Chat titles and document questions come sooner, because the model no longer thinks before the small jobs behind them. Run Connect to Ollama again to turn this on."
   },
   "sign_in": {
     "username": true,
@@ -42,7 +42,7 @@
     "open_webui": {
       "image_selector": "image",
       "ollama_base_url": "http://$SERVER_LAN_IP:30068",
-      "redis_password": "$RANDOM_STRING(32)",
+      "redis_password": "$SECRET(redis, 32)",
       "webui_secret_key": "$RANDOM_STRING(32)"
     },
     "network": {
@@ -50,6 +50,9 @@
         "bind_mode": "published",
         "port_number": "$PORT(31028)"
       }
+    },
+    "redis": {
+      "password": "$SECRET(redis, 32)"
     },
     "storage": {
       "data": "$HOST_PATH($LOCATION(ApplicationsPerformance)/open-webui/data)",
