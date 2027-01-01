@@ -36,14 +36,20 @@ const split = (value: string | undefined) =>
     .map((url) => url.trim())
     .filter(Boolean);
 
-/** Puts the names' URLs among the addresses Plex gives out, in place of the ones put there before. */
-export function withAnywhereUrls(values: Record<string, unknown>, names: readonly string[]) {
+/**
+ * Puts the names' URLs among the addresses Plex gives out, in place of the ones put there before.
+ * A Plex that gives out no other address gets `homeUrl` too: with only the Anywhere address, its
+ * app on a TV at home counts as remote and asks for a paid plan.
+ */
+export function withAnywhereUrls(values: Record<string, unknown>, names: readonly string[], homeUrl = "") {
   const app = (values.plex ??= {}) as { additional_envs?: Env[] };
   const envs = Array.isArray(app.additional_envs) ? app.additional_envs : [];
   const valueOf = (name: string) => envs.find((env) => env.name === name)?.value;
   const before = split(valueOf(OURS));
   const urls = names.filter((name) => HOSTNAME.test(name)).map((name) => `https://${name}:443`);
-  const advertised = [...split(valueOf(ADVERTISE)).filter((url) => !before.includes(url) && !urls.includes(url)), ...urls];
+  const others = split(valueOf(ADVERTISE)).filter((url) => !before.includes(url) && !urls.includes(url));
+  if (others.length === 0 && urls.length > 0 && homeUrl) others.push(homeUrl);
+  const advertised = [...others, ...urls];
   // The env keeps its place, so the app's values change only when an address does
   const next: Env[] = [];
   let placed = false;
@@ -88,7 +94,7 @@ export async function anywhere(ctx: HookContext) {
   }
   await ctx.emitCheckpoint("names");
 
-  const changed = await ctx.updateAppValues((values) => withAnywhereUrls(values, read.names));
+  const changed = await ctx.updateAppValues((values) => withAnywhereUrls(values, read.names, ctx.baseUrl));
   if (changed) await ctx.emitCheckpoint("update");
   else await ctx.skipCheckpoint("update", "Plex already gives out these addresses");
 
