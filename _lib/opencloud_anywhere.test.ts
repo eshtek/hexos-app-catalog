@@ -6,7 +6,7 @@ import type { HookContext } from "./hook_context";
 
 // Giving a file to user 568 needs root, so the ownership is checked on a real install
 mock.module("node:fs", () => ({ ...require("node:fs"), chownSync: () => {} }));
-const { follow, parseState, planFollow, planUseAnywhere, planUseHome, useAnywhere, useHome } = await import("../opencloud/anywhere");
+const { follow, parseState, planFollow, planUseAnywhere, planUseHome, SIGN_IN_SERVICE, useAnywhere, useHome, withOwnName } = await import("../opencloud/anywhere");
 const opencloud = (await import("../opencloud.json")).default as {
   requirements: Record<string, unknown>;
   hooks: Array<Record<string, unknown>>;
@@ -154,20 +154,25 @@ afterEach(() => {
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
-function box(values: Record<string, unknown>, names: Record<string, string[]>, options: { noUpdate?: boolean; state?: object } = {}) {
+function box(values: Record<string, unknown>, names: Record<string, string[]>, options: { noUpdate?: boolean; state?: object; service?: string } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "oc-anywhere-"));
   dirs.push(dir);
   if (options.state) {
     mkdirSync(join(dir, "hexos"));
     writeFileSync(join(dir, "hexos/anywhere.json"), JSON.stringify(options.state));
   }
+  const configDir = mkdtempSync(join(tmpdir(), "oc-config-"));
+  dirs.push(configDir);
+  const servicePath = join(configDir, "idp.yaml");
+  if (options.service !== undefined) writeFileSync(servicePath, options.service);
   const live = structuredClone(values);
   const updates: unknown[] = [];
   const skipped: string[] = [];
   const ctx = {
     host: "10.0.0.5",
     port: 30134,
-    mounts: [{ hostPath: "/mnt/apps/opencloud/data", containerPath: "/var/lib/opencloud", localPath: dir }],
+    mounts: [{ hostPath: "/mnt/apps/opencloud/data", containerPath: "/var/lib/opencloud", localPath: dir },
+      { hostPath: "/mnt/apps/opencloud/config", containerPath: "/etc/opencloud", localPath: configDir }],
     registerCheckpoints: async () => {},
     emitCheckpoint: async () => {},
     skipCheckpoint: async (_id: string, message?: string) => {
@@ -192,7 +197,8 @@ function box(values: Record<string, unknown>, names: Record<string, string[]>, o
         }),
   } as unknown as HookContext;
   const statePath = join(dir, "hexos/anywhere.json");
-  return { ctx, live, updates, skipped, state: () => (existsSync(statePath) ? JSON.parse(readFileSync(statePath, "utf-8")) : null) };
+  return { ctx, live, updates, skipped, state: () => (existsSync(statePath) ? JSON.parse(readFileSync(statePath, "utf-8")) : null),
+    service: () => (existsSync(servicePath) ? readFileSync(servicePath, "utf-8") : null) };
 }
 
 const realFetch = globalThis.fetch;
@@ -260,6 +266,189 @@ test("T-C7: a box without the newer hook methods fails cleanly and writes nothin
   const b = box({ opencloud: { app_url: HOME } }, { opencloud: [NAME] }, { noUpdate: true });
   await expect(useAnywhere(b.ctx)).rejects.toThrow("needs an update");
   expect(b.state()).toBeNull();
+});
+
+// ---- OpenCloud reaches its own sign-in service at its Anywhere name (TASK-5371) ----
+
+const own = (hostname: string) => ({ hostname, ip_address: "127.0.0.1" });
+const LAN_ENTRY = { hostname: "ldap.lan", ip_address: "10.0.0.9" };
+const chart = (over: object = {}) => ({ opencloud: { app_url: HOME, insecure: true, extra_hosts: [LAN_ENTRY], additional_envs: [], ...over } });
+
+test("the click points the Anywhere name at OpenCloud itself, in the same update, and home takes it back", async () => {
+  upAlways();
+  const b = box(chart(), { opencloud: [NAME] });
+  await useAnywhere(b.ctx);
+  expect(b.updates).toHaveLength(1);
+  expect(b.live.opencloud).toMatchObject({ app_url: AWAY, extra_hosts: [LAN_ENTRY, own(NAME)], additional_envs: [] });
+  expect(b.service()).toBe(SIGN_IN_SERVICE);
+  expect(SIGN_IN_SERVICE).toContain("addr: 127.0.0.1:443");
+
+  await useAnywhere(b.ctx);
+  await follow(b.ctx);
+  expect(b.updates).toHaveLength(1);
+
+  await useHome(b.ctx);
+  expect(b.live.opencloud).toMatchObject({ app_url: HOME, extra_hosts: [LAN_ENTRY] });
+  expect(b.service()).toBeNull();
+});
+
+test("OpenCloud moved before this: the follower leaves it, the click adds the name with one restart", async () => {
+  upAlways();
+  const b = box(chart({ app_url: AWAY }), { opencloud: [NAME] }, { state: { url: AWAY, previousUrl: HOME } });
+  await follow(b.ctx);
+  expect(b.updates).toHaveLength(0);
+  expect(b.service()).toBeNull();
+  await useAnywhere(b.ctx);
+  expect(b.updates).toHaveLength(1);
+  expect(b.live.opencloud).toMatchObject({ app_url: AWAY, extra_hosts: [LAN_ENTRY, own(NAME)] });
+});
+
+test("a new Anywhere name or a custom domain replaces the old name, and turning Anywhere off removes it", async () => {
+  upAlways();
+  const names: Record<string, string[]> = { opencloud: [NAME] };
+  const b = box(chart(), names);
+  await useAnywhere(b.ctx);
+  names.opencloud = ["cloud.owner.example"];
+  await follow(b.ctx);
+  expect(b.live.opencloud).toMatchObject({ app_url: "https://cloud.owner.example", extra_hosts: [LAN_ENTRY, own("cloud.owner.example")] });
+  names.opencloud = [];
+  await follow(b.ctx);
+  expect(b.live.opencloud).toMatchObject({ app_url: HOME, extra_hosts: [LAN_ENTRY] });
+  expect(b.service()).toBeNull();
+});
+
+test("a follow that only moves the office keeps the name where the click set it, and adds none where it didn't", async () => {
+  upAlways();
+  for (const clicked of [true, false]) {
+    const hosts = clicked ? [LAN_ENTRY, own(NAME)] : [LAN_ENTRY];
+    const b = box(
+      chart({ app_url: AWAY, extra_hosts: hosts, collaboration: { enabled: true, type: "onlyoffice", url: OFFICE_AWAY } }),
+      { opencloud: [NAME], "onlyoffice-document-server": [] },
+      { state: { url: AWAY, previousUrl: HOME, officeUrl: OFFICE_AWAY, previousOfficeUrl: OFFICE_HOME }, service: clicked ? SIGN_IN_SERVICE : undefined },
+    );
+    await follow(b.ctx);
+    expect(b.live.opencloud).toMatchObject({ app_url: AWAY, extra_hosts: hosts, collaboration: { url: OFFICE_HOME } });
+    expect(b.service()).toBe(clicked ? SIGN_IN_SERVICE : null);
+  }
+});
+
+test("a restore that brought the folders back without the file: the click writes it and restarts OpenCloud once", async () => {
+  upAlways();
+  const b = box(chart({ app_url: AWAY, extra_hosts: [own(NAME)] }), { opencloud: [NAME] });
+  let restarts = 0;
+  (b.ctx as { restartApp?: () => Promise<void> }).restartApp = async () => {
+    expect(b.service()).toBe(SIGN_IN_SERVICE);
+    restarts++;
+  };
+  await useAnywhere(b.ctx);
+  expect(restarts).toBe(1);
+  await useAnywhere(b.ctx);
+  expect(restarts).toBe(1);
+  expect(b.live.opencloud).toMatchObject({ app_url: AWAY, extra_hosts: [own(NAME)] });
+});
+
+const OTHER = "files.k7q2m9.relay.hexos.com";
+const moved = (hosts: object[] = [own(NAME)]) => chart({ app_url: AWAY, extra_hosts: hosts });
+
+test("the follower keeps the entry and the file when the note is missing or names an old address", async () => {
+  upAlways();
+  for (const state of [undefined, { url: `https://${OTHER}`, previousUrl: HOME }]) {
+    const b = box(moved([LAN_ENTRY, own(NAME)]), { opencloud: [NAME] }, { state, service: SIGN_IN_SERVICE });
+    await follow(b.ctx);
+    await follow(b.ctx);
+    expect(b.live.opencloud).toMatchObject({ app_url: AWAY, extra_hosts: [LAN_ENTRY, own(NAME)] });
+    expect(b.service()).toBe(SIGN_IN_SERVICE);
+  }
+});
+
+test("a follow never takes the file while another name still leads to the container", async () => {
+  upAlways();
+  const b = box(chart({ app_url: OWN, extra_hosts: [own(OTHER)] }), { opencloud: [NAME] }, { state: { url: AWAY, previousUrl: HOME }, service: SIGN_IN_SERVICE });
+  await follow(b.ctx);
+  expect(b.service()).toBe(SIGN_IN_SERVICE);
+});
+
+test("a restart that fails is tried again on the next click, and a box that can't restart says what to do", async () => {
+  upAlways();
+  const b = box(moved(), { opencloud: [NAME] });
+  let restarts = 0;
+  const ctx = b.ctx as { restartApp?: () => Promise<void> };
+  ctx.restartApp = async () => {
+    if (++restarts === 1) throw new Error("restart failed");
+  };
+  await expect(useAnywhere(b.ctx)).rejects.toThrow("restart failed");
+  await useAnywhere(b.ctx);
+  expect(restarts).toBe(2);
+  expect(b.service()).toBe(SIGN_IN_SERVICE);
+
+  const old = box(moved(), { opencloud: [NAME] });
+  await expect(useAnywhere(old.ctx)).rejects.toThrow("Stop OpenCloud and start it again");
+  expect(old.service()).toBe(SIGN_IN_SERVICE);
+});
+
+test("a step that fails takes back the note and the file it wrote", async () => {
+  upAlways();
+  const failing = box(chart(), { opencloud: [NAME] });
+  (failing.ctx as unknown as { updateAppValues: () => Promise<boolean> }).updateAppValues = async () => {
+    throw new Error("app.update failed");
+  };
+  await expect(useAnywhere(failing.ctx)).rejects.toThrow("app.update failed");
+  expect([failing.state(), failing.service()]).toEqual([null, null]);
+
+  const blocked = box(chart(), { opencloud: [NAME] });
+  // A folder where the temporary file goes makes the write fail
+  mkdirSync(join((blocked.ctx.mounts[1] as { localPath: string }).localPath, "idp.yaml.hexos-tmp"));
+  await expect(useAnywhere(blocked.ctx)).rejects.toThrow("left as it was");
+  expect(blocked.updates).toHaveLength(0);
+  expect([blocked.state(), blocked.service()]).toEqual([null, null]);
+});
+
+test("going home without a note takes the entry and the file too", async () => {
+  upAlways();
+  const b = box(moved([LAN_ENTRY, own(NAME)]), { opencloud: [NAME] }, { service: SIGN_IN_SERVICE });
+  await useHome(b.ctx);
+  expect(b.live.opencloud).toMatchObject({ app_url: HOME, extra_hosts: [LAN_ENTRY] });
+  expect(b.service()).toBeNull();
+});
+
+test("an owner's own entry for the name on another address gets no file", async () => {
+  upAlways();
+  const theirs = { hostname: NAME, ip_address: "10.0.0.7" };
+  const b = box(chart({ extra_hosts: [theirs] }), { opencloud: [NAME] });
+  await useAnywhere(b.ctx);
+  expect(b.live.opencloud).toMatchObject({ app_url: AWAY, extra_hosts: [theirs] });
+  expect(b.service()).toBeNull();
+});
+
+test("the file is there before the name, so no start finds the name with nothing behind it", async () => {
+  upAlways();
+  const b = box(chart(), { opencloud: [NAME] });
+  const update = b.ctx.updateAppValues!;
+  const seen: Array<string | null> = [];
+  (b.ctx as { updateAppValues: typeof update }).updateAppValues = (change) => {
+    seen.push(b.service());
+    return update(change);
+  };
+  await useAnywhere(b.ctx);
+  expect(seen).toEqual([SIGN_IN_SERVICE]);
+});
+
+test("a chart without host entries, a checked certificate and the owner's own idp.yaml keep today's behavior", async () => {
+  upAlways();
+  for (const [over, service] of [[{ extra_hosts: undefined }, undefined], [{ insecure: false }, undefined], [{}, "http:\n  addr: 0.0.0.0:9130\n"]] as const) {
+    const b = box(chart(over), { opencloud: [NAME] }, { service });
+    await useAnywhere(b.ctx);
+    expect(b.live.opencloud).toMatchObject({ app_url: AWAY });
+    expect(JSON.stringify(b.live)).not.toContain("127.0.0.1");
+    expect(b.service()).toBe(service ?? null);
+  }
+});
+
+test("an entry the owner made for the name stays, and only HexOS's own old name goes", () => {
+  const theirs = { hostname: NAME, ip_address: "10.0.0.7" };
+  expect(withOwnName([theirs], NAME, [])).toEqual([theirs]);
+  expect(withOwnName([theirs], undefined, [NAME])).toEqual([theirs]);
+  expect(withOwnName([own("old.example"), own("other.example")], NAME, ["old.example"])).toEqual([own("other.example"), own(NAME)]);
 });
 
 // ---- the script ----

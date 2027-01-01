@@ -5,7 +5,7 @@
     "name": "Enshrouded",
     "description": "A co-op survival action RPG in a world swallowed by the deadly Shroud. Build bases from voxels, craft, explore and fight with up to 16 players. The first start downloads the game, which takes a while.",
     "icon": "enshrouded/icon.png",
-    "version": "1.1.0",
+    "version": "1.1.1",
     "categories": [
       "games"
     ],
@@ -34,8 +34,8 @@
     ]
   },
   "script": {
-    "version": "1.0.0",
-    "changeLog": "Initial curation: an Enshrouded server that players join on the server's own address"
+    "version": "1.0.1",
+    "changeLog": "Runs indifferentbroccoli/enshrouded-server-docker v1.1.1-proton."
   },
   "requirements": {
     "locations": [
@@ -96,7 +96,7 @@
   "app_values": {
     "image": {
       "repository": "indifferentbroccoli/enshrouded-server-docker",
-      "tag": "v1.1.0-proton@sha256:ed01f346caedad23f48bced79e8a00af34024a06e86ec9bf754266a1bd3722aa",
+      "tag": "v1.1.1-proton@sha256:80200fa474fca06e0718eaa5ac3629db3f4a8fb760fcb627bd90e369843c1878",
       "pull_policy": "missing"
     },
     "restart_policy": "unless-stopped",

@@ -22,7 +22,7 @@
   ],
   "app_values": {
     "wiki_js": {
-      "db_password": "$RANDOM_STRING(16)",
+      "db_password": "$SECRET(db, 16)",
       "additional_envs": []
     },
     "network": {
@@ -34,6 +34,10 @@
         "bind_mode": "published",
         "port_number": "$PORT(30245)"
       }
+    },
+    "postgres": {
+      "password": "$SECRET(db, 16)",
+      "data": "$HOST_PATH($LOCATION(ApplicationsPerformance)/wiki_js/postgres_data)"
     },
     "storage": {
       "postgres_data": "$HOST_PATH($LOCATION(ApplicationsPerformance)/wiki_js/postgres_data)",

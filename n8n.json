@@ -50,8 +50,8 @@
   "app_values": {
     "n8n": {
       "web_host": "$SERVER_LAN_IP",
-      "db_password": "$RANDOM_STRING(32)",
-      "redis_password": "$RANDOM_STRING(32)",
+      "db_password": "$SECRET(db, 32)",
+      "redis_password": "$SECRET(redis, 32)",
       "encryption_key": "$RANDOM_STRING(32)"
     },
     "network": {
@@ -59,6 +59,13 @@
         "bind_mode": "published",
         "port_number": "$PORT(30109)"
       }
+    },
+    "postgres": {
+      "password": "$SECRET(db, 32)",
+      "data": "$HOST_PATH($LOCATION(ApplicationsPerformance)/n8n/postgres_data)"
+    },
+    "redis": {
+      "password": "$SECRET(redis, 32)"
     },
     "storage": {
       "data": "$HOST_PATH($LOCATION(ApplicationsPerformance)/n8n/data)",
