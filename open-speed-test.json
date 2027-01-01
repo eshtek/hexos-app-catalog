@@ -1,0 +1,38 @@
+{
+	"version": 6,
+	"script": {
+		"version": "1.0.0",
+		"changeLog": "Initial Open Speed Test install script"
+	},
+	"requirements": {
+		"locations": [],
+		"specifications": [
+			"2CORE",
+			"1GB"
+		],
+		"permissions": [],
+		"ports": [
+			30116,
+			30117
+		]
+	},
+	"ensure_directories_exists": [],
+	"app_values": {
+		"network": {
+			"http_port": {
+				"bind_mode": "published",
+				"port_number": "$PORT(30116)"
+			},
+			"https_port": {
+				"bind_mode": "published",
+				"port_number": "$PORT(30117)"
+			}
+		},
+		"resources": {
+			"limits": {
+				"cpus": 2,
+				"memory": 256
+			}
+		}
+	}
+}

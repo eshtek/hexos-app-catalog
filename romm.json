@@ -122,8 +122,8 @@
   ],
   "app_values": {
     "romm": {
-      "db_password": "$RANDOM_STRING(16)",
-      "redis_password": "$RANDOM_STRING(16)",
+      "db_password": "$SECRET(db, 16)",
+      "redis_password": "$SECRET(redis, 16)",
       "auth_secret_key": "$RANDOM_STRING(32)",
       "postgres_image_selector": "postgres_18_image",
       "hasheous_api_enabled": true,
@@ -144,6 +144,14 @@
       "additional_envs": [
         { "name": "ENABLE_SCHEDULED_UPDATE_LAUNCHBOX_METADATA", "value": "$QUESTION(launchbox_api_enabled)" }
       ]
+    },
+    "postgres": {
+      "image_selector": "postgres_18_image",
+      "password": "$SECRET(db, 16)",
+      "data": "$HOST_PATH($LOCATION(ApplicationsPerformance)/romm/postgres_data)"
+    },
+    "redis": {
+      "password": "$SECRET(redis, 16)"
     },
     "storage": {
       "library": "$HOST_PATH($LOCATION(ApplicationsCapacity)/romm/library)",

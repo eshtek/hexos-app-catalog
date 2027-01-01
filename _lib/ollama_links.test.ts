@@ -685,8 +685,8 @@ describe("Hermes's link to Ollama", () => {
     const before = "# my settings\nagent:\n  max_turns: 60\n\n";
     const after = "\nterminal:\n  backend: local\n";
     const { path, mounts } = hermes(`${before}model:\n  default: "anthropic/claude"\n  provider: anthropic\n  context_length: 200000\n${after}`);
-    await connectHermes(harness({ mounts, contextLength: 32768 }).ctx);
-    expect(real.readFileSync(path, "utf-8")).toBe(`${before}${block(32768)}${after}`);
+    await connectHermes(harness({ mounts, contextLength: 131072 }).ctx);
+    expect(real.readFileSync(path, "utf-8")).toBe(`${before}${block(131072)}${after}`);
   });
 
   test("a box that doesn't say Ollama's context writes the model section with no context_length", async () => {
@@ -703,12 +703,12 @@ describe("Hermes's link to Ollama", () => {
 
   test("the model the owner chose on Ollama, still downloading, gets the context too", async () => {
     const { path, mounts } = hermes();
-    await connectHermes(harness({ mounts, tags: [], wanted: "qwen3:8b", contextLength: 32768 }).ctx);
+    await connectHermes(harness({ mounts, tags: [], wanted: "qwen3:8b", contextLength: 131072 }).ctx);
     expect(real.readFileSync(path, "utf-8")).toContain('  default: "qwen3:8b"\n');
-    expect(real.readFileSync(path, "utf-8")).toContain("  context_length: 32768\n");
+    expect(real.readFileSync(path, "utf-8")).toContain("  context_length: 131072\n");
   });
 
-  test.each([undefined, 32768])("a run that changes nothing (context %p) writes nothing and doesn't restart Hermes", async (contextLength) => {
+  test.each([undefined, 131072])("a run that changes nothing (context %p) writes nothing and doesn't restart Hermes", async (contextLength) => {
     const { path, mounts } = hermes();
     await connectHermes(harness({ mounts, contextLength }).ctx);
     const text = real.readFileSync(path, "utf-8");
@@ -722,10 +722,173 @@ describe("Hermes's link to Ollama", () => {
   });
 
   test("a new context from Ollama is written and Hermes restarts", async () => {
-    const { path, mounts } = hermes(block(32768));
+    const { path, mounts } = hermes(block(131072));
     const { ctx, restarts } = harness({ mounts, contextLength: 65536 });
     await connectHermes(ctx);
     expect(real.readFileSync(path, "utf-8")).toBe(block(65536));
     expect(restarts()).toBe(1);
+  });
+
+  // Seen on Hermes 1.1.0: at 16K and 32K it starts, then answers every message with "This conversation has grown too long"
+  const MARKER = ".hexos-restart-pending";
+  const TOO_SMALL = (size: string) => `Hermes needs a context size of 64K or more, and Ollama is set to ${size}. In Ollama's Settings tab, set Context size to 64K`;
+
+  test.each([[8192, "8K"], [16384, "16K"], [32768, "32K"]] as const)("an Ollama at %d tokens is refused with what to change, and Hermes keeps the model it had", async (contextLength, size) => {
+    const before = 'model:\n  default: "anthropic/claude"\n  provider: anthropic\n';
+    const { path, mounts } = hermes(before);
+    const { ctx, restarts } = harness({ mounts, contextLength });
+    await expect(connectHermes(ctx)).rejects.toThrow(TOO_SMALL(size));
+    expect(real.readFileSync(path, "utf-8")).toBe(before);
+    expect(restarts()).toBe(0);
+  });
+
+  test("a Hermes already on this Ollama gets the smaller context, so it never overfills a chat, and the run says why", async () => {
+    const { path, mounts } = hermes(block(65536));
+    const first = harness({ mounts, contextLength: 16384 });
+    await expect(connectHermes(first.ctx)).rejects.toThrow(TOO_SMALL("16K"));
+    expect(real.readFileSync(path, "utf-8")).toBe(block(16384));
+    expect(first.restarts()).toBe(1);
+    const again = harness({ mounts, contextLength: 16384 });
+    await expect(connectHermes(again.ctx)).rejects.toThrow(TOO_SMALL("16K"));
+    expect(again.restarts()).toBe(0);
+  });
+
+  test("only the limit changes in an existing link: the owner's model, extra fields, quoting and comments stay", async () => {
+    const mine = (length: string) =>
+      `# main\nmodel:\n    # my pick\n    default: my-model:7b\n    provider: custom\n    base_url: '${OLLAMA}/v1/'\n${length}    temperature: 0.2\nagent:\n  max_turns: 60\n`;
+    const { path, mounts } = hermes(mine("    context_length: 65536  # mine\n"));
+    const { ctx, restarts } = harness({ mounts, contextLength: 16384 });
+    await expect(connectHermes(ctx)).rejects.toThrow(TOO_SMALL("16K"));
+    expect(real.readFileSync(path, "utf-8")).toBe(mine("    context_length: 16384  # mine\n"));
+    expect(restarts()).toBe(1);
+
+    const none = hermes(mine(""));
+    await expect(connectHermes(harness({ mounts: none.mounts, contextLength: 16384 }).ctx)).rejects.toThrow(TOO_SMALL("16K"));
+    expect(real.readFileSync(none.path, "utf-8")).toBe(mine("").replace("model:\n", "model:\n    context_length: 16384\n"));
+  });
+
+  const OTHER = 'model:\n  default: "anthropic/claude"\n  provider: anthropic\n';
+  test.each([
+    ["this Ollama only in a comment", `# base_url: "${OLLAMA}/v1"\n${OTHER}`],
+    ["this Ollama in a comment inside the model section", `${OTHER}  # base_url: "${OLLAMA}/v1"\n`],
+    ["this Ollama only for a side task", `${OTHER}auxiliary:\n  vision:\n    base_url: "${OLLAMA}/v1"\n`],
+    ["another provider that still has this Ollama's address", `model:\n  default: "anthropic/claude"\n  provider: anthropic\n  base_url: "${OLLAMA}/v1"\n  context_length: 200000\n`],
+    ["another Ollama", `model:\n  default: "a"\n  provider: custom\n  base_url: "http://other.test:30068/v1"\n`],
+    ["this Ollama written on one line, which can't be changed for sure", `model: { default: "a", provider: custom, base_url: "${OLLAMA}/v1" }\n`],
+    ["two model sections, where the wrong one would change", `${OTHER}model:\n  default: "a"\n  provider: custom\n  base_url: "${OLLAMA}/v1"\n`],
+    ["a file that isn't valid YAML", `model:\n  base_url: "${OLLAMA}/v1"\n bad: [\n`],
+  ])("a context that's too small leaves the file alone and doesn't restart Hermes: %s", async (_name, text) => {
+    const { path, mounts } = hermes(text);
+    const { ctx, restarts } = harness({ mounts, contextLength: 16384 });
+    await expect(connectHermes(ctx)).rejects.toThrow(TOO_SMALL("16K"));
+    expect(real.readFileSync(path, "utf-8")).toBe(text);
+    expect(restarts()).toBe(0);
+  });
+
+  // Without the marker, the next try finds nothing to change and reports success while Hermes runs on its old settings
+  test.each([[16384, "a size that's too small"], [131072, "a new size"]] as const)("after a restart that failed, the next try restarts Hermes and keeps an edit made meanwhile (Ollama at %d, %s)", async (contextLength) => {
+    const { data, path, mounts } = hermes(block(65536));
+    const edit = "agent:\n  max_turns: 60\n";
+    const broken = {
+      ...harness({ mounts, contextLength }).ctx,
+      restartApp: async () => {
+        real.appendFileSync(path, edit);
+        throw new Error("restart failed");
+      },
+    } as HookContext;
+    await expect(connectHermes(broken)).rejects.toThrow("restart failed");
+    expect(real.readFileSync(path, "utf-8")).toBe(block(contextLength) + edit);
+    expect(folderFiles(data)).toEqual([MARKER, "config.yaml"]);
+
+    const again = harness({ mounts, contextLength });
+    if (contextLength < 64000) await expect(connectHermes(again.ctx)).rejects.toThrow(TOO_SMALL("16K"));
+    else await connectHermes(again.ctx);
+    expect(again.restarts()).toBe(1);
+    expect(real.readFileSync(path, "utf-8")).toBe(block(contextLength) + edit);
+    expect(folderFiles(data)).toEqual(["config.yaml"]);
+
+    const settled = harness({ mounts, contextLength });
+    await connectHermes(settled.ctx).catch(() => {});
+    expect(settled.restarts()).toBe(0);
+  });
+
+  test("a restart that failed earlier never restarts a Hermes that has moved to another provider, while the context is too small", async () => {
+    const { data, path, mounts } = hermes(OTHER);
+    real.writeFileSync(join(data, MARKER), "");
+    const { ctx, restarts } = harness({ mounts, contextLength: 16384 });
+    await expect(connectHermes(ctx)).rejects.toThrow(TOO_SMALL("16K"));
+    expect(real.readFileSync(path, "utf-8")).toBe(OTHER);
+    expect(restarts()).toBe(0);
+  });
+
+  test("a server that starts to report Ollama's size clears the refusal of a small saved one", async () => {
+    const { path, mounts } = hermes(block(16384));
+    await expect(connectHermes(harness({ mounts }).ctx)).rejects.toThrow("Update HexOS");
+    await connectHermes(harness({ mounts, contextLength: 65536 }).ctx);
+    expect(real.readFileSync(path, "utf-8")).toBe(block(65536));
+  });
+
+  test("the refusal is a skip, so a collection goes on, and a box without skip fails with the same words", async () => {
+    const { mounts } = hermes();
+    await expect(connectHermes(harness({ mounts, contextLength: 16384 }).ctx)).rejects.toBeInstanceOf(Skipped);
+    const old = { ...harness({ mounts, contextLength: 16384 }).ctx, skip: undefined } as HookContext;
+    const run = connectHermes(old);
+    await expect(run).rejects.toThrow(TOO_SMALL("16K"));
+    await expect(run).rejects.not.toBeInstanceOf(Skipped);
+  });
+
+  test.each([16384, 131072])("a box that can't restart Hermes writes nothing (Ollama at %d)", async (contextLength) => {
+    const { path, mounts } = hermes(block(65536));
+    const ctx = { ...harness({ mounts, contextLength }).ctx, restartApp: undefined } as HookContext;
+    await expect(connectHermes(ctx)).rejects.toThrow("This server's HexOS needs an update first.");
+    expect(real.readFileSync(path, "utf-8")).toBe(block(65536));
+    expect(folderFiles(join(path, ".."))).toEqual(["config.yaml"]);
+  });
+
+  test.each([
+    ["fails", async () => Promise.reject(new Error("middleware restarting"))],
+    ["comes back without Ollama", async () => ({ cards: [] })],
+  ])("a read of Ollama's settings that %s stops the link and keeps the file", async (_name, readLocalAiHardware) => {
+    const { path, mounts } = hermes(block(65536));
+    const { ctx, restarts } = harness({ mounts });
+    await expect(connectHermes({ ...ctx, readLocalAiHardware } as HookContext)).rejects.toThrow("HexOS couldn't read Ollama's settings.");
+    expect(real.readFileSync(path, "utf-8")).toBe(block(65536));
+    expect(restarts()).toBe(0);
+  });
+
+  test("a box that doesn't say Ollama's context keeps the one Hermes has on this Ollama, and refuses one that's too small", async () => {
+    for (const older of [{}, { readLocalAiHardware: undefined }]) {
+      const kept = hermes(block(131072));
+      const { ctx, restarts } = harness({ mounts: kept.mounts });
+      await connectHermes({ ...ctx, ...older } as HookContext);
+      expect(real.readFileSync(kept.path, "utf-8")).toBe(block(131072));
+      expect(restarts()).toBe(0);
+      const small = hermes(block(16384));
+      await expect(connectHermes({ ...harness({ mounts: small.mounts }).ctx, ...older } as HookContext)).rejects.toThrow("is set to 16K, and HexOS can't see Ollama's size on this server. Update HexOS, set Context size to 64K");
+      expect(real.readFileSync(small.path, "utf-8")).toBe(block(16384));
+    }
+  });
+
+  test("a context of exactly 64,000 tokens is enough", async () => {
+    const { path, mounts } = hermes();
+    await connectHermes(harness({ mounts, contextLength: 64000 }).ctx);
+    expect(real.readFileSync(path, "utf-8")).toBe(block(64000));
+  });
+
+  // Hermes read Ollama's list without a check, so an Ollama still starting failed the link with
+  // "fetch failed" where the others said what to do
+  test("an Ollama that doesn't answer fails with what to do, and nothing is written", async () => {
+    const { data, mounts } = hermes();
+    const { ctx, restarts } = harness({ mounts, tags: "down" });
+    await expect(connectHermes(ctx)).rejects.toThrow("Ollama didn't answer. Wait a minute for it to start, then run this again.");
+    expect(folderFiles(data)).toEqual([]);
+    expect(restarts()).toBe(0);
+  });
+
+  test("an Ollama with no model yet says to choose one, and nothing is written", async () => {
+    const { data, mounts } = hermes();
+    const { ctx } = harness({ mounts, tags: [] });
+    await expect(connectHermes(ctx)).rejects.toThrow("Ollama has no model yet. Open Ollama in HexOS and run Choose a model, then run this again.");
+    expect(folderFiles(data)).toEqual([]);
   });
 });

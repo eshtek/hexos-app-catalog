@@ -23,7 +23,16 @@ import type { ContextMount, HookContext } from "../_lib/hook_context";
  * from the router, and `bind-dynamic`, so it binds that connection's addresses and its own loopback
  * one by one and starts even when the file has gone stale. Pi-hole needs the loopback address to
  * look up the names of the devices it shows. A server whose connection can't be named gets its
- * address in the file instead. Enable Anywhere for Pi-hole puts the file right again when it runs.
+ * address in the file instead. Enable Anywhere for Pi-hole puts the file right again when it runs,
+ * and so does each update of Pi-hole, before the update restarts it. While HexOS's record of the
+ * server's address is out of date, a Pi-hole keeps the file it has, and a new install waits.
+ *
+ * The file names HexOS's VM connection too (`mac-hexos-shim`). A VM on a server with no bridge
+ * can't reach the server's own address. A VM set to ask that connection's address for DNS gets its
+ * questions there. Pi-hole drops a question that arrives on a connection the file doesn't name.
+ * `bind-dynamic` lets the line stand on a server that has no VMs, and Pi-hole starts answering
+ * there once the connection appears. Only the server's VMs can send to it. A VM that asks the
+ * server's own address, as the router usually tells it to, still gets no answer.
  *
  * Enable Anywhere for Pi-hole keeps three dnsmasq lines per Anywhere name the box answers on
  * the standard web ports, the same three HexOS's own DNS service writes. `host-record` answers the
@@ -43,6 +52,8 @@ import type { ContextMount, HookContext } from "../_lib/hook_context";
 const DOCKER_SOCKET = "/var/run/docker.sock";
 const SETTING = "misc.dnsmasq_lines";
 const LISTEN_FILE = "hexos-listen.conf";
+/** The connection HexOS gives the server for its VMs (VM_SHIM_LINK in HexOS's vmShim.ts). */
+const VM_CONNECTION = "mac-hexos-shim";
 /** The apps user, which the script makes Pi-hole's own (PIHOLE_UID). */
 const APPS_ID = 568;
 /** What Linux allows in a connection's name, so one can never end its line early. */
@@ -64,29 +75,41 @@ export function interfaceOf(interfaces: Record<string, Array<{ address: string }
 }
 
 /**
- * The file that keeps Pi-hole's DNS off every address but the server's own: by the connection's
- * name when there is one, by the address otherwise. Undefined when neither can be written safely.
+ * The file that keeps Pi-hole's DNS off every address but the server's own and its VM connection's:
+ * by the connection's name when there is one, by the address otherwise. Undefined when neither can
+ * be written safely.
  */
 export function listenFile(name: string | undefined, address: string | undefined): string | undefined {
-  const head = "# Kept by HexOS. Pi-hole answers DNS on this server's own address and nowhere else.";
-  if (name && INTERFACE.test(name) && name !== "lo") return [head, `interface=${name}`, "bind-dynamic", ""].join("\n");
-  if (address && isIP(address)) return [head, `listen-address=${address}`, "listen-address=127.0.0.1", "bind-dynamic", ""].join("\n");
+  const head = "# Kept by HexOS. Pi-hole answers DNS on this server's own address and its VM connection, and nowhere else.";
+  const vms = `interface=${VM_CONNECTION}`;
+  if (name && INTERFACE.test(name) && name !== "lo" && name !== VM_CONNECTION) return [head, `interface=${name}`, vms, "bind-dynamic", ""].join("\n");
+  if (address && isIP(address)) return [head, `listen-address=${address}`, "listen-address=127.0.0.1", vms, "bind-dynamic", ""].join("\n");
   return undefined;
+}
+
+/**
+ * Whether the server's connections were read and none of them holds the address HexOS has for it.
+ * HexOS's record lags a new address from the router for a few minutes, until it heals itself.
+ */
+export function addressIsStale(interfaces: Record<string, Array<{ address: string }> | undefined> | undefined, address: string | undefined): boolean {
+  if (!interfaces || !address) return false;
+  const live = Object.values(interfaces)
+    .flatMap((entries) => entries ?? [])
+    .filter((entry) => !entry.address.startsWith("127.") && entry.address !== "::1");
+  return live.length > 0 && interfaceOf(interfaces, address) === undefined;
 }
 
 /** Writes the file when it isn't already right, and says whether it changed. */
 function keepListenFile(ctx: HookContext): boolean {
   const folder = dnsmasqMount(ctx.mounts);
   if (!folder) ctx.fail("HexOS couldn't find Pi-hole's dnsmasq folder");
-  const name = ((): string | undefined => {
+  const interfaces = ((): ReturnType<typeof networkInterfaces> | undefined => {
     try {
-      return ctx.host ? interfaceOf(networkInterfaces(), ctx.host) : undefined;
+      return networkInterfaces();
     } catch {
       return undefined;
     }
   })();
-  const wanted = listenFile(name, ctx.host);
-  if (!wanted) ctx.fail("HexOS couldn't tell which address this server has on your network");
   const path = `${folder.localPath}/${LISTEN_FILE}`;
   const current = ((): string | undefined => {
     try {
@@ -95,6 +118,14 @@ function keepListenFile(ctx: HookContext): boolean {
       return undefined;
     }
   })();
+  // A file naming an address the server no longer has would leave Pi-hole answering nowhere on the network
+  if (addressIsStale(interfaces, ctx.host)) {
+    if (current !== undefined) return false;
+    ctx.fail("HexOS's record of this server's address is out of date. Try again in a few minutes.");
+  }
+  const name = interfaces && ctx.host ? interfaceOf(interfaces, ctx.host) : undefined;
+  const wanted = listenFile(name, ctx.host);
+  if (!wanted) ctx.fail("HexOS couldn't tell which address this server has on your network");
   if (current === wanted) return false;
   writeFileSync(path, wanted, { mode: 0o640 });
   chownSync(path, APPS_ID, APPS_ID);
@@ -289,8 +320,17 @@ function readOurs(path: string): string[] {
   }
 }
 
+/**
+ * Runs before Pi-hole's first start, and before each update, which restarts it. An update is how a
+ * Pi-hole installed before a change to the file gets the new one, without a restart of its own.
+ */
 export async function seedListen(ctx: HookContext) {
   await ctx.registerCheckpoints([{ id: "listen", message: "Keeping Pi-hole's DNS on this server's own address" }]);
+  // An installed Pi-hole moved off the server's own network can't use the file
+  if (ctx.event !== "onBeforeInstall" && !(await onHostNetwork(ctx))) {
+    await ctx.skipCheckpoint("listen", "Pi-hole isn't on this server's own network");
+    return;
+  }
   keepListenFile(ctx);
   await ctx.emitCheckpoint("listen");
 }

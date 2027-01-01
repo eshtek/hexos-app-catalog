@@ -34,6 +34,7 @@ export async function afterInstall(ctx: HookContext) {
 
   await setPreferences(authToken, ctx, claimedBefore ? undefined : serverName);
   await setLanNetworks(authToken, ctx);
+  await setRemoteAccessPort(authToken, ctx);
   await ctx.emitCheckpoint("prefsSet");
 
   await createLibraries(authToken, ctx);
@@ -161,6 +162,52 @@ export async function setLanNetworks(authToken: string, ctx: HookContext) {
   } catch (error) {
     ctx.log(`LAN networks not set: ${error}`);
   }
+}
+
+/**
+ * Behind Docker's network Plex can't map a port on the owner's router, so Remote Access stayed "Not
+ * available outside your network" until the owner ticked "Manually specify public port". This ticks
+ * it with the port HexOS published, while it's off and Plex isn't on the host network.
+ */
+export async function setRemoteAccessPort(authToken: string, ctx: HookContext) {
+  const port = ctx.port;
+  if (!port) return ctx.log("Remote Access port not set: the app's port is unknown");
+  try {
+    const values = await ctx.getAppValues?.();
+    if ((values?.network as { host_network?: unknown } | undefined)?.host_network === true) {
+      return ctx.log("Remote Access port not set: Plex is on the host network and maps its own");
+    }
+    const before = await readPortMapping(authToken, ctx);
+    if (!before) return ctx.log("Remote Access port not set: Plex didn't list the setting");
+    if (before.manual) return ctx.log("Remote Access port already set, left as it is");
+    // Plex can take well over 10 seconds to answer a Remote Access change and applies it anyway, so the read-back counts
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const set = await fetch(
+        `${ctx.baseUrl}/:/prefs?X-Plex-Token=${encodeURIComponent(authToken)}&ManualPortMappingMode=1&ManualPortMappingPort=${port}`,
+        { method: "PUT", signal: AbortSignal.timeout(30000) },
+      ).catch(() => undefined);
+      if (set?.ok) return ctx.log(`Set Remote Access port: ${port}`);
+      await ctx.sleep(5000);
+      const now = await readPortMapping(authToken, ctx).catch(() => undefined);
+      if (now?.manual && now.port === port) return ctx.log(`Set Remote Access port: ${port}`);
+    }
+    ctx.log("Remote Access port not set: Plex didn't take the change");
+  } catch (error) {
+    ctx.log(`Remote Access port not set: ${error}`);
+  }
+}
+
+async function readPortMapping(authToken: string, ctx: HookContext) {
+  const resp = await fetch(`${ctx.baseUrl}/:/prefs?X-Plex-Token=${encodeURIComponent(authToken)}`, {
+    headers: { Accept: "application/json" },
+    signal: AbortSignal.timeout(10000),
+  });
+  const settings = ((await resp.json()) as { MediaContainer?: { Setting?: Array<{ id: string; value: unknown }> } })
+    .MediaContainer?.Setting;
+  const mode = settings?.find((setting) => setting.id === "ManualPortMappingMode");
+  if (!mode) return undefined;
+  const port = Number(settings?.find((setting) => setting.id === "ManualPortMappingPort")?.value);
+  return { manual: [true, 1, "1", "true"].includes(mode.value as never), port };
 }
 
 /** The /24 holding a private IPv4 address, or nothing for any other address. */

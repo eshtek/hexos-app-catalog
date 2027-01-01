@@ -46,7 +46,7 @@
   ],
   "app_values": {
     "forgejo": {
-      "db_password": "$RANDOM_STRING(32)",
+      "db_password": "$SECRET(db, 32)",
       "root_url": "http://$SERVER_LAN_IP:$PORT(30142)",
       "additional_envs": [
         {
@@ -68,6 +68,10 @@
         "bind_mode": "published",
         "port_number": "$PORT(30143)"
       }
+    },
+    "postgres": {
+      "password": "$SECRET(db, 32)",
+      "data": "$HOST_PATH($LOCATION(ApplicationsPerformance)/forgejo/postgres_data)"
     },
     "storage": {
       "data": "$HOST_PATH($LOCATION(ApplicationsPerformance)/forgejo/data)",

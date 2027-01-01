@@ -1,5 +1,9 @@
 import { expect, test } from "bun:test";
-import { interfaceOf, lineChanges, linesFor, listenFile, probeFor, tomlArray, withPassword } from "../pihole/configure";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { addressIsStale, interfaceOf, lineChanges, linesFor, listenFile, probeFor, seedListen, tomlArray, withPassword } from "../pihole/configure";
+import type { HookContext } from "./hook_context";
 
 // Pi-hole answers the box's Anywhere names with the box's own address on the owner's network, and
 // every other record type for them with nothing. HexOS only ever touches the lines it made itself.
@@ -188,12 +192,30 @@ test("the server's connection is the one that holds its address", () => {
 
 test("the file names the server's connection, so Pi-hole follows it to a new address", () => {
   expect(listenFile("enp6s18", BOX)).toBe(
-    ["# Kept by HexOS. Pi-hole answers DNS on this server's own address and nowhere else.", "interface=enp6s18", "bind-dynamic", ""].join("\n"),
+    [
+      "# Kept by HexOS. Pi-hole answers DNS on this server's own address and its VM connection, and nowhere else.",
+      "interface=enp6s18",
+      "interface=mac-hexos-shim",
+      "bind-dynamic",
+      "",
+    ].join("\n"),
   );
 });
 
 test("a server whose connection has no name gets its address and Pi-hole's own loopback instead", () => {
-  expect(listenFile(undefined, BOX)?.split("\n").slice(1)).toEqual([`listen-address=${BOX}`, "listen-address=127.0.0.1", "bind-dynamic", ""]);
+  expect(listenFile(undefined, BOX)?.split("\n").slice(1)).toEqual([`listen-address=${BOX}`, "listen-address=127.0.0.1", "interface=mac-hexos-shim", "bind-dynamic", ""]);
+});
+
+// A VM on a server with no bridge can't reach the server's own address. It asks at HexOS's VM
+// connection instead, and Pi-hole drops a question that arrives on a connection the file doesn't name.
+test("either way Pi-hole answers the server's VMs at its VM connection", () => {
+  for (const file of [listenFile("enp6s18", BOX), listenFile(undefined, BOX), listenFile("br0", BOX)]) {
+    expect(file!.split("\n")).toContain("interface=mac-hexos-shim");
+  }
+});
+
+test("the VM connection is never taken for the server's own", () => {
+  expect(listenFile("mac-hexos-shim", BOX)).toBe(listenFile(undefined, BOX));
 });
 
 test("either way Pi-hole binds address by address, never every address at once", () => {
@@ -215,4 +237,68 @@ test("a connection name that could end its line early, or the loopback, falls ba
 test("with no usable name and no address there is no file to write", () => {
   expect(listenFile(undefined, undefined)).toBeUndefined();
   expect(listenFile("a b", "192.168.1.20\nserver=1.2.3.4")).toBeUndefined();
+});
+
+// HexOS's record of the server's address lags a new one from the router until it heals itself. A
+// file naming the old address would leave Pi-hole starting cleanly and answering nowhere on the network.
+test("an address none of the server's connections holds is stale", () => {
+  expect(addressIsStale(CONNECTIONS, "192.168.1.99")).toBe(true);
+  expect(addressIsStale(CONNECTIONS, BOX)).toBe(false);
+});
+
+test("connections that couldn't be read, or hold only the loopback, never make an address stale", () => {
+  expect(addressIsStale(undefined, BOX)).toBe(false);
+  expect(addressIsStale({ lo: [{ address: "127.0.0.1" }, { address: "::1" }] }, BOX)).toBe(false);
+  expect(addressIsStale(CONNECTIONS, undefined)).toBe(false);
+});
+
+/** A hook context for seedListen, with Pi-hole's dnsmasq folder in a fresh temporary folder. */
+function seedContext(event: string, host: string, values?: Record<string, unknown>) {
+  const folder = mkdtempSync(join(tmpdir(), "pihole-"));
+  const skipped: string[] = [];
+  const ctx = {
+    event,
+    host,
+    mounts: [{ hostPath: "/mnt/apps/pihole/dnsmasq", containerPath: "/etc/dnsmasq.d", localPath: folder }],
+    registerCheckpoints: async () => {},
+    emitCheckpoint: async () => {},
+    skipCheckpoint: async (id: string) => void skipped.push(id),
+    getAppValues: async () => values ?? {},
+    fail: (message: string): never => {
+      throw new Error(message);
+    },
+  } as unknown as HookContext;
+  return { ctx, folder, skipped };
+}
+
+// No connection of the machine running the test holds an address from TEST-NET-3
+const GONE = "203.0.113.9";
+
+test("a stale address keeps the file a Pi-hole already has", async () => {
+  const { ctx, folder } = seedContext("onBeforeUpgrade", GONE);
+  const kept = "interface=enp6s18\ninterface=mac-hexos-shim\nbind-dynamic\n";
+  writeFileSync(join(folder, "hexos-listen.conf"), kept);
+  await seedListen(ctx);
+  expect(readFileSync(join(folder, "hexos-listen.conf"), "utf-8")).toBe(kept);
+});
+
+test("a stale address fails a first install instead of writing a file that answers nowhere", async () => {
+  const { ctx, folder } = seedContext("onBeforeInstall", GONE);
+  await expect(seedListen(ctx)).rejects.toThrow("out of date");
+  expect(existsSync(join(folder, "hexos-listen.conf"))).toBe(false);
+});
+
+test("an update leaves alone a Pi-hole moved off the server's own network", async () => {
+  const { ctx, folder, skipped } = seedContext("onBeforeUpgrade", GONE, { network: { host_network: false } });
+  await seedListen(ctx);
+  expect(skipped).toEqual(["listen"]);
+  expect(existsSync(join(folder, "hexos-listen.conf"))).toBe(false);
+});
+
+// An update restarts Pi-hole, which reads the file as it starts. That is how a Pi-hole installed
+// before a change to the file gets the new one without a reinstall.
+test("the listen file is kept before each update as well as before the first start", () => {
+  const script = JSON.parse(readFileSync(join(import.meta.dir, "../pihole.json"), "utf-8")) as { hooks: Array<{ id: string; events: string[]; entrypoint: string }> };
+  const seed = script.hooks.find((hook) => hook.entrypoint === "seedListen");
+  expect(seed?.events).toEqual(["onBeforeInstall", "onBeforeUpgrade"]);
 });
