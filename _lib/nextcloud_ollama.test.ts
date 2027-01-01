@@ -49,13 +49,15 @@ esac
   /** Sets one of the app's settings, or takes it away. */
   const write = (name: string, value?: string) => (value === undefined ? rmSync(`${set}/${name}`) : writeFileSync(`${set}/${name}`, value));
   const applied = () => existsSync(`${base}/hexos/ollama.applied`);
+  /** The record the link before this one kept of the address it set. */
+  const linkedBefore = (url: string) => writeFileSync(`${base}/hexos/ollama.applied`, `url=${url}\n`);
   let restarts = 0;
   const restartApp = async () => {
     restarts++;
     writeFileSync(`${base}/run.sh`, readFileSync(`${base}/hexos-start.sh`, "utf-8").replaceAll(START_FOLDER, base));
     await Bun.spawn(["sh", `${base}/run.sh`, "--work"], { env: { ...process.env, PATH: `${bin}:${process.env.PATH}` }, stdout: "ignore", stderr: "ignore" }).exited;
   };
-  return { mount, read, write, applied, restartApp, restarts: () => restarts };
+  return { mount, read, write, applied, linkedBefore, restartApp, restarts: () => restarts };
 }
 
 function context(app: ReturnType<typeof nextcloud>, { wanted, tags = [] }: { wanted?: string; tags?: string[] | "down" }) {
@@ -115,10 +117,26 @@ describe("Nextcloud's link to Ollama", () => {
     expect(services(app)).toEqual([OTHER, { ...mine, text_models: [MODEL] }]);
   });
 
+  // What the app's update from 5 to 6 makes of a setup with only an address: its own defaults for the rest
+  const MOVED = { id: "s1", name: "", url: OLLAMA, text_enabled: true, image_enabled: true, stt_enabled: true, tts_enabled: true, text_models: ["gpt-4.1-mini"], llm_extra_params: "" };
+
   test.skipIf(!PHP)("the service an update made of the old link, with no /v1 and OpenAI's model, is put right", async () => {
-    const app = nextcloud("6.1.0", { services: JSON.stringify([{ id: "s1", name: "", url: OLLAMA, text_enabled: true, image_enabled: true, stt_enabled: true, tts_enabled: true, text_models: ["gpt-4.1-mini"], llm_extra_params: "" }]) });
+    const app = nextcloud("6.1.0", { services: JSON.stringify([MOVED]) });
+    app.linkedBefore(OLLAMA);
     await ollama(context(app, { wanted: MODEL }));
     expect(services(app)).toEqual([{ ...SERVICE, id: "s1", name: "" }]);
+  });
+
+  test.skipIf(!PHP).each([
+    ["HexOS never linked it", MOVED, undefined, undefined],
+    ["HexOS linked another address", MOVED, "http://10.0.0.9:30068", undefined],
+    ["the old link ran on version 6, where it did nothing", MOVED, OLLAMA, OLLAMA],
+    ["the owner added it after the update", { ...MOVED, id: "s2" }, OLLAMA, undefined],
+  ])("a service that only looks like the old link keeps its model and switches: %s", async (_name, mine, linked, url) => {
+    const app = nextcloud("6.1.0", { services: JSON.stringify([mine]), ...(url ? { url } : {}) });
+    if (linked) app.linkedBefore(linked);
+    await ollama(context(app, { wanted: MODEL }));
+    expect(services(app)).toEqual([{ ...mine, url: `${OLLAMA}/v1`, text_models: [MODEL, "gpt-4.1-mini"], llm_extra_params: NO_THINKING }]);
   });
 
   test.skipIf(!PHP).each([
@@ -162,6 +180,10 @@ describe("Nextcloud's link to Ollama", () => {
     ["the read failed", undefined],
     ["the answer is empty", ""],
     ["the answer is no version", "Notice: something in config.php"],
+    ["6.", "6."],
+    ["5.broken", "5.broken"],
+    ["10.foo", "10.foo"],
+    ["6.1.0 and a line after it", "6.1.0\nNotice: something in config.php"],
   ])("the app's version: %s. Nothing is saved, and the next try works", async (_name, version) => {
     const app = nextcloud("5.0.0", { url: OLLAMA });
     app.write("installed_version", version);

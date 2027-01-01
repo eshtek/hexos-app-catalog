@@ -105,7 +105,7 @@ apply_paperless() {
 # From version 6 Nextcloud's OpenAI app keeps a list of services, each with the models it offers.
 # This adds Ollama to the list on stdin, or brings its entry up to date, and leaves the others alone.
 # An entry the owner made for the same Ollama keeps its switches and models, with this model first,
-# the one Nextcloud uses. What an update made of HexOS's old link still has OpenAI's model and no /v1.
+# the one Nextcloud uses. $3 is "moved" when an update moved HexOS's old link here.
 # The app can't ask Ollama for pictures or speech, so those stay with another service. It allows an
 # answer 1,000 tokens, which a model that thinks first can use up and answer nothing, so thinking is off.
 # It ends with 3 when the owner turned text off for this Ollama, which only they turn on again.
@@ -121,13 +121,13 @@ with_ollama() {
     $no_media = ["image_enabled" => false, "stt_enabled" => false, "tts_enabled" => false];
     $one = $all[$at] ?? ["id" => "hexos", "name" => "Ollama", "text_enabled" => true] + $no_media;
     if (($one["text_enabled"] ?? true) === false) exit(3);
-    $old_link = rtrim($one["url"] ?? "", "/") === $base && ($one["text_models"] ?? []) === ["gpt-4.1-mini"];
+    $old_link = $argv[4] === "moved" && ($one["id"] ?? "") === "s1" && rtrim($one["url"] ?? "", "/") === $base && ($one["text_models"] ?? []) === ["gpt-4.1-mini"];
     if ($old_link) $one = $no_media + $one;
     $one["text_models"] = $old_link || ($one["id"] ?? "") === "hexos" ? [$model] : array_values(array_unique([$model, ...($one["text_models"] ?? [])]));
     $one["url"] = "$base/v1";
     $one["llm_extra_params"] = ($one["llm_extra_params"] ?? "") ?: $argv[3];
     $all[$at] = $one;
-    echo json_encode($all);' "$1" "$2" "$NO_THINKING"
+    echo json_encode($all);' "$1" "$2" "$NO_THINKING" "$3"
 }
 
 apply_ollama() {
@@ -137,6 +137,7 @@ apply_ollama() {
   app_on integration_openai && app_on assistant || return 1
   version=$(occ_try config:app:get integration_openai installed_version) || return 1
   case "$version" in
+    *[!0-9.]* | *. | *..*) return 1 ;;
     [1-5].*)
       occ_try config:app:set integration_openai url --value="\${url%/}/v1" &&
         occ_try config:app:set integration_openai default_completion_model_id --lazy --value="$model" &&
@@ -144,7 +145,12 @@ apply_ollama() {
       ;;
     [6-9].* | [1-9][0-9].*)
       services=$(occ_try config:app:get integration_openai services --default-value='[]') || return 1
-      services=$(printf '%s' "$services" | with_ollama "$url" "$model")
+      # The link before this one only set url. The update to 6 moved that into service s1 and deleted
+      # it, so a url still there was set on 6, where it does nothing, and s1 is the owner's.
+      left=$(occ_try config:app:get integration_openai url --default-value='') || return 1
+      moved=
+      [ -z "$left" ] && [ "$(value_of "$dir/ollama.applied" url 2>/dev/null)" = "$url" ] && moved=moved
+      services=$(printf '%s' "$services" | with_ollama "$url" "$model" "$moved")
       status=$?
       [ $status -eq 3 ] && touch "\${1%.wanted}.text-off"
       [ $status -eq 0 ] || return 1
