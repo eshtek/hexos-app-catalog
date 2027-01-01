@@ -5,7 +5,7 @@
     "name": "7 Days to Die",
     "description": "An open-world survival game in a land overrun by the undead. Scavenge, craft, build a base and hold it through the blood moon horde that comes every seventh night, alone or with friends. The first start downloads the game, which takes a while.",
     "icon": "seven-days-to-die/icon.png",
-    "version": "1.0.0",
+    "version": "1.0.1",
     "categories": [
       "games"
     ],
@@ -34,8 +34,8 @@
     ]
   },
   "script": {
-    "version": "1.0.0",
-    "changeLog": "Initial curation: a 7 Days to Die server that players join on the server's own address"
+    "version": "1.0.1",
+    "changeLog": "Runs indifferentbroccoli/7d2d-server-docker v1.0.1."
   },
   "requirements": {
     "locations": [
@@ -98,7 +98,7 @@
   "app_values": {
     "image": {
       "repository": "indifferentbroccoli/7d2d-server-docker",
-      "tag": "v1.0.0@sha256:9c660fec80f43bf650c081d4f886cceb5a4284d0f02b1b3ee50d42a4d8a839c7",
+      "tag": "v1.0.1@sha256:56e4df6ca31cbf483446e16227f9f718ffe8f258e3dcf838f9ee1a88c1f765ef",
       "pull_policy": "missing"
     },
     "restart_policy": "unless-stopped",
