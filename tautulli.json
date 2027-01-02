@@ -4,6 +4,12 @@
     "version": "1.0.0",
     "changeLog": "Initial Script"
   },
+  "generated_sign_in": {
+    "log": "config/logs/tautulli.log",
+    "settings": "config/config.ini",
+    "username": "http_username",
+    "password_hash": "http_password"
+  },
   "requirements": {
     "locations": [
       "ApplicationsPerformance"

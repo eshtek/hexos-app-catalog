@@ -528,12 +528,20 @@ function validate(file: string, script: Record<string, unknown>) {
     if (!isObject(generatedSignIn)) {
       err(file, "generated_sign_in must be an object");
     } else {
-      for (const key of ["file", "username", "password"]) {
+      // A JSON file that holds the sign-in, or a log that printed it once beside the settings with its hash
+      const isLogged = generatedSignIn.log !== undefined;
+      const has = (keys: string[]) => keys.some((key) => generatedSignIn[key] !== undefined);
+      if (has(["file", "password"]) && has(["log", "settings", "password_hash"])) {
+        err(file, "generated_sign_in must use one form: file and password, or log, settings and password_hash");
+      }
+      for (const key of isLogged ? ["log", "settings", "username", "password_hash"] : ["file", "username", "password"]) {
         if (typeof generatedSignIn[key] !== "string") err(file, `generated_sign_in.${key} must be a string`);
       }
-      const path = generatedSignIn.file;
-      if (typeof path === "string" && (path.split("/").length < 2 || path.split("/").some((part) => [".", "..", ""].includes(part)))) {
-        err(file, "generated_sign_in.file must start at one of the app's folders, with no . or .. in it");
+      for (const key of isLogged ? ["log", "settings"] : ["file"]) {
+        const path = generatedSignIn[key];
+        if (typeof path === "string" && (path.split("/").length < 2 || path.split("/").some((part) => [".", "..", ""].includes(part)))) {
+          err(file, `generated_sign_in.${key} must start at one of the app's folders, with no . or .. in it`);
+        }
       }
       const changeHook = generatedSignIn.change_hook;
       const hook = ((script.hooks as unknown[]) ?? []).find((each) => isObject(each) && each.id === changeHook);
