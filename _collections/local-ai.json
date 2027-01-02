@@ -70,9 +70,17 @@
           {
             "model": "qwen3.5:4b-q4_K_M",
             "sizeGB": 3.3,
-            "minVramGB": 4,
+            "minVramGB": 5,
             "contextK": 8,
             "memory": { "baseGB": 3.2, "perKGB": 0.038, "maxContextK": 256 }
+          },
+          {
+            "model": "gemma4:e2b-it-q4_K_M",
+            "sizeGB": 4.6,
+            "minVramGB": 4,
+            "belowVramGB": 5,
+            "contextK": 16,
+            "memory": { "baseGB": 3.1, "perKGB": 0.007, "maxContextK": 128 }
           }
         ],
         "better": [
