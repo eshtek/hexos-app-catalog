@@ -83,6 +83,20 @@ test("moved links follow a rename, and go home when Anywhere is turned off", asy
   expect(b.updates).toBe(3);
 });
 
+test("a setting the owner adds after the click causes no update until the address changes", async () => {
+  const b = box([NAME]);
+  await useAnywhere(b.ctx);
+  const LATER = env("N8N_LOG_LEVEL", "debug");
+  b.values.n8n.additional_envs = [MAIL, ...moved(AWAY), LATER];
+  await follow(b.ctx);
+  await useAnywhere(b.ctx);
+  expect(b.updates).toBe(1);
+  b.names = [RENAMED];
+  await follow(b.ctx);
+  expect(b.updates).toBe(2);
+  expect(b.values.n8n.additional_envs).toEqual([MAIL, LATER, ...moved(`https://${RENAMED}`)]);
+});
+
 test("Use its home address takes the links back while the Anywhere address is still on, and they stay there", async () => {
   const b = box([NAME]);
   const before = structuredClone(b.values);

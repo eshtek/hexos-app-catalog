@@ -29,18 +29,20 @@ function read(values: Record<string, unknown>) {
   const envs = app.additional_envs ?? [];
   const mark = envs.find((env) => env.name === OURS)?.value;
   const isOurs = (env: Env) => env.name === OURS || (env.name === LINKS && env.value === mark);
-  return { app, rest: envs.filter((env) => !isOurs(env)), moved: envs.some((env) => env.name === LINKS && isOurs(env)) };
+  const moved = envs.some((env) => env.name === LINKS && isOurs(env));
+  return { app, rest: envs.filter((env) => !isOurs(env)), moved, at: moved ? mark : undefined };
 }
 
 /** The owner's click. Each of these edits `values` and returns what the owner reads. */
 export const toAnywhere: Change = (values, names) => {
-  const { app, rest } = read(values);
+  const { app, rest, at } = read(values);
   const target = addressOf(names);
   if (!target) return "Turn on HexOS Anywhere for n8n first, then run this again";
   if (rest.some((env) => OWNERS.includes(env.name))) {
     return "n8n's links use an address you set yourself in TrueNAS, so HexOS leaves it as it is";
   }
-  app.additional_envs = [...rest, { name: LINKS, value: target }, { name: OURS, value: target }];
+  // Writing the same address again could reorder the list, and any change restarts n8n
+  if (at !== target) app.additional_envs = [...rest, { name: LINKS, value: target }, { name: OURS, value: target }];
   return `n8n's links use ${target} now. Connect accounts from there, and give each provider the new redirect address.`;
 };
 
@@ -54,11 +56,12 @@ export const toHome: Change = (values) => {
 
 /** The names changed: follow a rename, and go home once there is no Anywhere address. */
 export const toNames: Change = (values, names) => {
-  const { app, rest, moved } = read(values);
+  const { app, rest, moved, at } = read(values);
   if (!moved) return "n8n's links stay as they are. Enable Anywhere for n8n changes them";
   const target = addressOf(names);
   if (!target) return toHome(values, names);
-  app.additional_envs = [...rest, { name: LINKS, value: target }, { name: OURS, value: target }];
+  // Writing the same address again could reorder the list, and any change restarts n8n
+  if (at !== target) app.additional_envs = [...rest, { name: LINKS, value: target }, { name: OURS, value: target }];
   return `n8n's links use ${target} now`;
 };
 
