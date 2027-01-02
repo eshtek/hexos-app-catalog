@@ -212,9 +212,17 @@ export interface HookContext {
    * even when they are already set, and `pciSlot` is null when the owner picked none. The container
    * gets every Intel and AMD card's render node at once, so match `pciSlot` to its node. Resolves
    * null when HexOS names no single card (an older install with several): look for one as before.
-   * Absent on a box whose image predates it.
+   * A picked card the server no longer has keeps its `pciSlot` and has no `vendor`: throw rather
+   * than use another. It rejects when a pick is waiting and can't be read, so let that fail the hook.
+   * `recheck` marks a run after a server start, which only sees that the card still has the render
+   * node the app was given: change nothing else. Absent on a box whose image predates it.
    */
-  videoCard?(): Promise<{ pciSlot: string | null; vendor?: "NVIDIA" | "INTEL" | "AMD"; picked: boolean } | null>;
+  videoCard?(): Promise<{
+    pciSlot: string | null;
+    vendor?: "NVIDIA" | "INTEL" | "AMD";
+    picked: boolean;
+    recheck?: true;
+  } | null>;
   /**
    * Another installed app's live mounts, resolved as this hook's own `mounts` are: how a link
    * between two apps reads the other one's settings file (an *arr's config.xml for its API key).

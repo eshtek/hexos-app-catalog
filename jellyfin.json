@@ -157,7 +157,7 @@
       ],
       "script": "jellyfin/hardware_transcoding.ts",
       "entrypoint": "run",
-      "timeout": 300
+      "timeout": 2700
     },
     {
       "id": "connect-seerr",
