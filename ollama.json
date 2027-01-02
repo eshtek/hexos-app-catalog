@@ -1,7 +1,7 @@
 {
   "version": 6,
   "script": {
-    "version": "1.0.4",
+    "version": "1.0.5",
     "changeLog": "A newly downloaded Gemma 4 E2B or E4B no longer runs a server with 8 GB of memory out of memory"
   },
   "requirements": {
@@ -120,6 +120,10 @@
         {
           "name": "LLAMA_ARG_CACHE_RAM",
           "value": "0"
+        },
+        {
+          "name": "CUDA_CACHE_PATH",
+          "value": "/root/.ollama/nvidia-cache"
         },
         {
           "name": "HEXOS_MODEL",
