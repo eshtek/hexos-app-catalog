@@ -594,7 +594,7 @@ describe("Nextcloud's link to Collabora", () => {
     box.once("get-wopi_url-fails");
     await start();
     expect(box.file("collabora.public")).toBe("https://office.owner.example\n");
-    expect(box.file("collabora.applied")).not.toContain(`public=https://${NAME}`);
+    expect(box.file("collabora.applied")).toBeUndefined();
     await start();
     expect(box.setting("public_wopi_url")).toBe("https://office.owner.example");
     expect(box.file("collabora.applied")).toContain(`public=https://${NAME}`);
@@ -683,6 +683,43 @@ describe("Nextcloud's link to Collabora", () => {
     expect(box.setting("public_wopi_url")).toBe(expected);
     expect(box.file("collabora.applied")).toContain(`public=https://${NAME}`);
     expect(box.file("collabora.public")).toBeUndefined();
+  });
+
+  test.each([
+    ["the owner's public address is put back", "activate-fails", "https://office.owner.example"],
+    ["the owner's public address is put back", "restore-fails", "https://office.owner.example"],
+    ["Nextcloud gets the home address", "activate-fails", undefined],
+  ] as const)("when Collabora goes home after an Anywhere address didn't finish, %s (%s, %s)", async (_case, fault, owner) => {
+    for (const interrupted of [false, true]) {
+      const box = await linked();
+      if (owner) box.type("public_wopi_url", owner);
+      await useAnywhere(box.ctx.collabora);
+      box.once(fault);
+      await expect(connect(box.ctx.nextcloud)).rejects.toThrow("didn't finish connecting");
+      expect(box.setting("public_wopi_url")).toBe(`https://${NAME}`);
+      await useHome(box.ctx.collabora);
+      if (interrupted) {
+        box.once("get-wopi_url-fails");
+        await expect(connect(box.ctx.nextcloud)).rejects.toThrow("didn't finish connecting");
+        await (box.ctx.nextcloud.restartApp as () => Promise<void>)();
+      } else await connect(box.ctx.nextcloud);
+      expect(box.setting("public_wopi_url")).toBe(owner ?? `http://${HOME}`);
+      expect(box.setting("wopi_callback_url")).toBe("");
+      expect(box.file("collabora.applied")).toBe(`url=http://${HOME}\n`);
+    }
+  });
+
+  test("an address only the last record names is still HexOS's after a try that didn't finish", async () => {
+    const box = await linked();
+    await useAnywhere(box.ctx.collabora);
+    await connect(box.ctx.nextcloud);
+    rmSync(`${box.base}/hexos/collabora.set`);
+    box.names.collabora = [RENAMED];
+    await useAnywhere(box.ctx.collabora);
+    box.once("set-wopi_url-fails");
+    await expect(connect(box.ctx.nextcloud)).rejects.toThrow("didn't finish connecting");
+    await (box.ctx.nextcloud.restartApp as () => Promise<void>)();
+    expect(box.setting("public_wopi_url")).toBe(`https://${RENAMED}`);
   });
 
   test("a saved public address dropped with the editor address stays dropped when that start stops before activate-config", async () => {

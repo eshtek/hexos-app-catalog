@@ -93,6 +93,11 @@ apply_collabora() {
   if [ -n "$typed" ] && ! was_set "$typed"; then callback=$typed; else note_set "$callback"; fi
   note_set "\${url%/}"
   note_set "\${public%/}"
+  # From here on Nextcloud's settings change, so the last record isn't true any more. Without it, going back to
+  # what it says is applied again. Its addresses are listed first, since they were set here.
+  note_set "\${applied%/}"
+  note_set "\${applied_public%/}"
+  rm -f "$dir/collabora.applied"
   # Over https Collabora serves the server's self-signed certificate
   verify=no
   case "$url" in https:*) verify=yes ;; esac
