@@ -1,0 +1,140 @@
+{
+  "version": 6,
+  "custom": true,
+  "metadata": {
+    "name": "Foundry Virtual Tabletop",
+    "description": "A virtual tabletop for role-playing games, with maps, dice, character sheets and systems for D&D, Pathfinder and hundreds more. Players join in their browser. Needs a Foundry license from foundryvtt.com.",
+    "icon": "foundry-vtt/icon.png",
+    "version": "14.371",
+    "categories": ["games"],
+    "screenshots": [
+      "foundry-vtt/screenshot-1.jpg",
+      "foundry-vtt/screenshot-2.jpg",
+      "foundry-vtt/screenshot-3.jpg",
+      "foundry-vtt/screenshot-4.jpg",
+      "foundry-vtt/screenshot-5.jpg"
+    ],
+    "keywords": ["foundry", "foundry vtt", "virtual tabletop", "tabletop", "rpg", "role-playing", "dungeons and dragons", "d&d", "pathfinder", "dnd"],
+    "homepage": "https://foundryvtt.com/",
+    "sources": ["https://github.com/felddy/foundryvtt-docker"]
+  },
+  "script": {
+    "version": "1.0.0",
+    "changeLog": "Initial curation: Foundry Virtual Tabletop, downloaded and licensed with your foundryvtt.com account"
+  },
+  "requirements": {
+    "locations": ["ApplicationsPerformance"],
+    "specifications": ["2CORE", "2GBRAM", "5GB"],
+    "permissions": ["READ_WRITE_LOCATIONS"],
+    "ports": [30000]
+  },
+  "installation_questions": [
+    {
+      "question": "foundryvtt.com username",
+      "description": "The account that bought your Foundry license. HexOS uses it to download Foundry and its license.",
+      "type": "text",
+      "key": "foundry_username",
+      "required": true,
+      "default": ""
+    },
+    {
+      "question": "foundryvtt.com password",
+      "type": "password",
+      "key": "foundry_password",
+      "required": true,
+      "default": ""
+    },
+    {
+      "question": "Admin password",
+      "description": "You type it on Foundry's setup screen to manage worlds, systems and modules.",
+      "type": "password",
+      "key": "admin_password",
+      "required": true,
+      "default": "$RANDOM_STRING(16)"
+    }
+  ],
+  "ensure_directories_exists": [
+    {
+      "path": "$LOCATION(ApplicationsPerformance)"
+    },
+    {
+      "path": "$LOCATION(ApplicationsPerformance)/foundry-vtt/data",
+      "owner": {
+        "user": "apps"
+      },
+      "snapshot": {
+        "id": "data"
+      }
+    }
+  ],
+  "app_values": {
+    "image": {
+      "repository": "felddy/foundryvtt",
+      "tag": "14.371.0@sha256:e3bc0f6e4b23ab0c1fac4926441b85afd3834268ec62dc643435241891d44cb8",
+      "pull_policy": "missing"
+    },
+    "restart_policy": "unless-stopped",
+    "run_as": {
+      "user": 0,
+      "group": 0
+    },
+    "entrypoint": ["bash", "-c"],
+    "command": [
+      "usermod -o -u 568 node && groupmod -o -g 568 node && find /home/node -xdev ! -user node -exec chown -h node:node {} + && cd /home/node && exec setpriv --reuid=node --regid=node --init-groups env HOME=/home/node ./entrypoint.sh resources/app/main.mjs --port=30000 --headless --noupdate --dataPath=/data"
+    ],
+    "envs": [
+      {
+        "name": "FOUNDRY_USERNAME",
+        "value": "$QUESTION(foundry_username)"
+      },
+      {
+        "name": "FOUNDRY_PASSWORD",
+        "value": "$QUESTION(foundry_password)"
+      },
+      {
+        "name": "FOUNDRY_ADMIN_KEY",
+        "value": "$QUESTION(admin_password)"
+      },
+      {
+        "name": "FOUNDRY_TELEMETRY",
+        "value": "false"
+      }
+    ],
+    "host_network": false,
+    "ports": [
+      {
+        "bind_mode": "published",
+        "port_number": "$PORT(30000)",
+        "container_port": 30000,
+        "protocol": "tcp",
+        "host_ips": []
+      }
+    ],
+    "portals": [
+      {
+        "name": "Web UI",
+        "scheme": "http",
+        "use_node_ip": true,
+        "host": "",
+        "port": "$PORT(30000)",
+        "path": "/"
+      }
+    ],
+    "storage": [
+      {
+        "type": "host_path",
+        "mount_path": "/data",
+        "host_path_config": {
+          "path": "$LOCATION(ApplicationsPerformance)/foundry-vtt/data"
+        }
+      }
+    ],
+    "resources": {
+      "enable_resource_limits": true,
+      "limits": {
+        "cpus": "$CPUS(50%, 2)",
+        "memory": "$MEMORY(25%, 2048)"
+      }
+    }
+  }
+}

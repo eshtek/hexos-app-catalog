@@ -1,0 +1,101 @@
+{
+  "version": 6,
+  "custom": true,
+  "metadata": {
+    "name": "Vintage Story",
+    "description": "A survival sandbox about living off the land in a world of voxels: farm, smith, build and explore the ruins of a fallen world with friends. New servers only let in players on their allowlist until you change who can join in Settings.",
+    "icon": "vintage-story/icon.png",
+    "version": "1.22.7",
+    "categories": ["games"],
+    "screenshots": [
+      "vintage-story/screenshot-1.jpg",
+      "vintage-story/screenshot-2.jpg",
+      "vintage-story/screenshot-3.jpg",
+      "vintage-story/screenshot-4.jpg",
+      "vintage-story/screenshot-5.jpg"
+    ],
+    "keywords": ["vintage story", "anego studios", "survival", "sandbox", "crafting", "building", "voxel", "game server", "dedicated server", "multiplayer"],
+    "homepage": "https://www.vintagestory.at/",
+    "sources": ["https://github.com/zsuatem/VintageStory-Docker"]
+  },
+  "script": {
+    "version": "1.0.0",
+    "changeLog": "Initial curation: a Vintage Story server that players join on the server's own address"
+  },
+  "requirements": {
+    "locations": ["ApplicationsPerformance"],
+    "specifications": ["2CORE", "4GBRAM", "5GB"],
+    "permissions": ["READ_WRITE_LOCATIONS"],
+    "ports": [42420],
+    "game_port": 42420,
+    "instances": "many"
+  },
+  "installation_questions": [],
+  "ensure_directories_exists": [
+    {
+      "path": "$LOCATION(ApplicationsPerformance)"
+    },
+    {
+      "path": "$LOCATION(ApplicationsPerformance)/$INSTANCE(vintage-story)/data",
+      "owner": {
+        "user": "apps"
+      },
+      "snapshot": {
+        "id": "data"
+      }
+    }
+  ],
+  "app_values": {
+    "image": {
+      "repository": "zsuatem/vintagestory",
+      "tag": "1.22.7@sha256:4a8236fcdc909ca445bfa4534caccd44e1bc9d011ab67b1e817f48a00dd08c68",
+      "pull_policy": "missing"
+    },
+    "restart_policy": "unless-stopped",
+    "tty": true,
+    "stdin": true,
+    "envs": [
+      {
+        "name": "PUID",
+        "value": "568"
+      },
+      {
+        "name": "PGID",
+        "value": "568"
+      }
+    ],
+    "host_network": false,
+    "ports": [
+      {
+        "bind_mode": "published",
+        "port_number": "$PORT(42420)",
+        "container_port": 42420,
+        "protocol": "tcp",
+        "host_ips": []
+      },
+      {
+        "bind_mode": "published",
+        "port_number": "$PORT(42420)",
+        "container_port": 42420,
+        "protocol": "udp",
+        "host_ips": []
+      }
+    ],
+    "storage": [
+      {
+        "type": "host_path",
+        "mount_path": "/vintagestory/data",
+        "host_path_config": {
+          "path": "$LOCATION(ApplicationsPerformance)/$INSTANCE(vintage-story)/data"
+        }
+      }
+    ],
+    "resources": {
+      "enable_resource_limits": true,
+      "limits": {
+        "cpus": "$CPUS(50%, 4)",
+        "memory": "$MEMORY(50%, 4096)"
+      }
+    }
+  }
+}
