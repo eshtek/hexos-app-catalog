@@ -87,12 +87,9 @@ apply_collabora() {
   case "\${current%/}" in "" | */richdocumentscode*) shown= ;; esac
   case "$shown" in "\${url%/}" | "\${applied%/}" | "\${public%/}" | "\${applied_public%/}") shown= ;; esac
   if was_set "$shown"; then shown=; fi
-  if [ -n "$shown" ]; then
-    printf '%s\\n' "$shown" >"$dir/collabora.public" || return 1
-  else
-    rm -f "$dir/collabora.public"
-  fi
   typed=$(office_setting wopi_callback_url) || return 1
+  # Nothing is saved or dropped before this, so after a failed read the next start reads the owner's address anew
+  [ -n "$shown" ] || rm -f "$dir/collabora.public"
   if [ -n "$typed" ] && ! was_set "$typed"; then callback=$typed; else note_set "$callback"; fi
   note_set "\${url%/}"
   note_set "\${public%/}"
@@ -101,13 +98,22 @@ apply_collabora() {
   case "$url" in https:*) verify=yes ;; esac
   occ_try config:app:set richdocuments disable_certificate_verification --value="$verify" &&
     occ_try config:app:set richdocuments wopi_url --value="$url" &&
-    { [ -n "$shown" ] || occ_try config:app:set richdocuments public_wopi_url --value="\${public:-$url}"; } &&
+    if [ -n "$shown" ]; then
+      printf '%s\\n' "$shown" >"$dir/collabora.public"
+    else
+      occ_try config:app:set richdocuments public_wopi_url --value="\${public:-$url}"
+    fi &&
     if [ -n "$callback" ]; then
       occ_try richdocuments:activate-config --callback-url="$callback"
     else
       occ_try richdocuments:activate-config
     fi || return 1
-  announced=$(office_setting public_wopi_url)
+  if ! announced=$(office_setting public_wopi_url) && [ -z "$shown" ]; then
+    # Nobody saw what activate-config wrote, so a listed address goes over it. One that isn't listed at the
+    # next start is then the owner's.
+    occ_try config:app:set richdocuments public_wopi_url --value="\${public:-$url}"
+    return 1
+  fi
   if [ -n "$shown" ] && [ "$shown" = "\${announced%/}" ]; then
     rm -f "$dir/collabora.public"
     return 0

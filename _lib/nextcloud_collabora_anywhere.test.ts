@@ -55,6 +55,7 @@ case "$1" in
     # A key that isn't there is an exit 1 too, unless a default value is given
     cat "${occ}/$3" 2>/dev/null || { [ "$4" = --default-value= ] || exit 1; } ;;
   config:app:set)
+    once "set-$3-fails" && exit 1
     if [ "$3" = public_wopi_url ]; then
       once restore-fails && exit 1
       once restore-lost && exit 0
@@ -64,6 +65,7 @@ case "$1" in
     printf '%s' "\${2#--callback-url=}" >"${occ}/wopi_callback_url"
     once activate-keeps && exit 0
     cat "${base}/announced" >"${occ}/public_wopi_url"
+    once activate-unread && : >"${base}/once-get-public_wopi_url-fails"
     once activate-fails && exit 1 ;;
   config:system:get) cat "${occ}/$2" 2>/dev/null || { [ "$2" = trusted_domains ] && echo localhost; } ;;
   config:system:set) echo "\${4#--value=}" >>"${occ}/$2" ;;
@@ -95,8 +97,8 @@ exit 0
     setting: (key: string) => (existsSync(`${occ}/${key}`) ? readFileSync(`${occ}/${key}`, "utf-8") : ""),
     type: (key: string, value: string) => writeFileSync(`${occ}/${key}`, value),
     forget: (key: string) => rmSync(`${occ}/${key}`),
-    /** One fault of occ: activate-config fails or keeps the public address, its restore fails or is lost, or a read fails. */
-    once: (fault: "activate-fails" | "activate-keeps" | "restore-fails" | "restore-lost" | `get-${string}-fails`) => writeFileSync(`${base}/once-${fault}`, ""),
+    /** One fault of occ: activate-config fails or keeps the public address, its restore fails or is lost, the read after it fails, or any read or write fails. */
+    once: (fault: "activate-fails" | "activate-keeps" | "restore-fails" | "restore-lost" | "activate-unread" | `${"get" | "set"}-${string}-fails`) => writeFileSync(`${base}/once-${fault}`, ""),
     file: (name: string) => (existsSync(`${base}/hexos/${name}`) ? readFileSync(`${base}/hexos/${name}`, "utf-8") : undefined),
   };
   globalThis.fetch = (async (input: RequestInfo | URL) => {
@@ -631,6 +633,73 @@ describe("Nextcloud's link to Collabora", () => {
     await (box.ctx.nextcloud.restartApp as () => Promise<void>)();
     expect(box.setting(key)).toBe(address);
     expect(box.file("collabora.applied")).toContain(`public=https://${NAME}`);
+  });
+
+  test.each([
+    ["the callback address can't be read", "get-wopi_callback_url-fails"],
+    ["the editor address can't be written", "set-wopi_url-fails"],
+  ] as const)("when %s, no address is saved, so the one the owner changes it to before the next start is kept", async (_case, fault) => {
+    const box = await linked();
+    box.type("public_wopi_url", "https://office.owner.example");
+    await useAnywhere(box.ctx.collabora);
+    box.once(fault);
+    await expect(connect(box.ctx.nextcloud)).rejects.toThrow("didn't finish connecting");
+    expect(box.file("collabora.public")).toBeUndefined();
+    box.type("public_wopi_url", "https://new.owner.example");
+    await (box.ctx.nextcloud.restartApp as () => Promise<void>)();
+    expect(box.setting("public_wopi_url")).toBe("https://new.owner.example");
+    expect(box.file("collabora.applied")).toContain(`public=https://${NAME}`);
+  });
+
+  test.each([
+    ["the owner clears", (box: ReturnType<typeof server>) => box.type("public_wopi_url", "")],
+    ["that is gone", (box: ReturnType<typeof server>) => box.forget("public_wopi_url")],
+  ] as const)("a public address %s after a failed callback read isn't put back", async (_case, clear) => {
+    const box = await linked();
+    box.type("public_wopi_url", "https://office.owner.example");
+    await useAnywhere(box.ctx.collabora);
+    box.once("get-wopi_callback_url-fails");
+    await expect(connect(box.ctx.nextcloud)).rejects.toThrow("didn't finish connecting");
+    clear(box);
+    await (box.ctx.nextcloud.restartApp as () => Promise<void>)();
+    expect(box.setting("public_wopi_url")).toBe(`https://${NAME}`);
+  });
+
+  test("a saved public address dropped with the editor address stays dropped when that start stops before activate-config", async () => {
+    const box = await linked();
+    box.type("public_wopi_url", "https://office.owner.example");
+    await useAnywhere(box.ctx.collabora);
+    box.once("activate-fails");
+    await expect(connect(box.ctx.nextcloud)).rejects.toThrow("didn't finish connecting");
+    box.type("wopi_url", "");
+    const start = box.ctx.nextcloud.restartApp as () => Promise<void>;
+    box.once("set-public_wopi_url-fails");
+    await start();
+    await start();
+    expect(box.setting("public_wopi_url")).toBe(`https://${NAME}`);
+  });
+
+  const OWNER = "https://office.owner.example";
+  test.each([
+    ["nothing changed, so it follows", () => {}, `https://${RENAMED}`],
+    ["the owner typed one, so it is kept", (box: ReturnType<typeof server>) => box.type("public_wopi_url", OWNER), OWNER],
+    ["the owner typed the one Collabora announced, so it is kept", (box: ReturnType<typeof server>) => box.type("public_wopi_url", "http://192.0.2.44:9980"), "http://192.0.2.44:9980"],
+    ["the owner cleared it, so it follows", (box: ReturnType<typeof server>) => box.type("public_wopi_url", ""), `https://${RENAMED}`],
+    ["it is gone, so it follows", (box: ReturnType<typeof server>) => box.forget("public_wopi_url"), `https://${RENAMED}`],
+  ] as const)("the public address can't be read after activate-config, which wrote one HexOS doesn't know; before the next start %s", async (_case, change, expected) => {
+    const box = server();
+    box.announced = () => "http://192.0.2.44:9980";
+    box.once("activate-unread");
+    await expect(connect(box.ctx.nextcloud)).rejects.toThrow("didn't finish connecting");
+    expect(box.file("collabora.applied")).toBeUndefined();
+    change(box);
+    await (box.ctx.nextcloud.restartApp as () => Promise<void>)();
+    expect(box.file("collabora.applied")).toBe(`url=http://${HOME}\n`);
+    box.announced = undefined;
+    box.names.collabora = [RENAMED];
+    await useAnywhere(box.ctx.collabora);
+    await connect(box.ctx.nextcloud);
+    expect(box.setting("public_wopi_url")).toBe(expected);
   });
 
   test("a public address activate-config leaves in place isn't listed as HexOS's, so a later rename keeps it", async () => {
