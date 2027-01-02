@@ -382,6 +382,18 @@ export interface HookContext {
    */
   readRemoteAddresses?(appId?: string): Promise<{ names: string[] }>;
 
+  /**
+   * This app's ports open on HexOS's game relay, or those of `appId` for a link to it: the relay's
+   * public address, and which box port each public port reaches. Null while none are open. An app
+   * whose script sets `requirements.relay_ports` opens them with its Anywhere switch. A hook that
+   * declares `rerunsOn: ["remote-address"]` is run again when they open, close or move. Missing on
+   * a box from before it.
+   */
+  readRelayPorts?(appId?: string): Promise<{
+    ip: string;
+    ports: Array<{ protocol: "tcp" | "udp"; boxPort: number; publicPort: number }>;
+  } | null>;
+
   /** This app's current TrueNAS values, to read a setting from. Missing on a box from before it. */
   getAppValues?(): Promise<Record<string, unknown>>;
 
