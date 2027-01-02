@@ -96,7 +96,7 @@
       "id": "use-anywhere-address",
       "title": "Enable Anywhere for n8n",
       "description": "Enabling Anywhere for n8n",
-      "summary": "Webhook links and account connections use n8n's Anywhere address. Connect accounts there, at home too. Outside services only get through with Require sign-in off for n8n.",
+      "summary": "Webhooks and account connections use its Anywhere address, so connect accounts there. Outside services only get through with Require sign-in off.",
       "kind": "maintain",
       "events": [
         "userAction"
