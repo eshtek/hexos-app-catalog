@@ -12,8 +12,8 @@
     "sources": ["https://github.com/pelican-dev/panel"]
   },
   "script": {
-    "version": "1.0.1",
-    "changeLog": "Gives the panel its data folder before setting it up, so it can save its settings and database on a new folder"
+    "version": "1.0.2",
+    "changeLog": "Launch opens the panel."
   },
   "sign_in": {
     "username": true,
@@ -23,7 +23,8 @@
     "locations": ["ApplicationsPerformance"],
     "specifications": ["2CORE", "2GBRAM", "5GB"],
     "permissions": ["READ_WRITE_LOCATIONS"],
-    "ports": [30180]
+    "ports": [30180],
+    "local_only": true
   },
   "ensure_directories_exists": [
     {
@@ -55,6 +56,9 @@
     "host_network": false,
     "ports": [
       { "bind_mode": "published", "port_number": "$PORT(30180)", "container_port": 80, "protocol": "tcp", "host_ips": [] }
+    ],
+    "portals": [
+      { "name": "Web UI", "scheme": "http", "use_node_ip": true, "host": "", "port": "$PORT(30180)", "path": "/" }
     ],
     "storage": [
       {
