@@ -44,6 +44,31 @@ async function presentModels(url: string): Promise<string[]> {
   return (body.models ?? []).map((model) => model.name);
 }
 
+/**
+ * Gemma 4's two small models, by Ollama's own names, keep about 2 GB outside the graphics card. When the server is short of
+ * free memory Ollama copies that part into memory it can't give back, and a server with 8 GB runs
+ * out. Saved in the model, `use_mmap` keeps that part read from the disk, for every app that uses it.
+ */
+const KEEPS_PART_OFF_CARD = /^(?:(?:registry\.ollama\.ai\/)?library\/)?gemma4:e[24]b(?:-|$)/i;
+
+/** Saves `use_mmap` in a model that needs it, under its own name. One the owner set stays. */
+async function saveMemorySetting(url: string, model: string): Promise<void> {
+  if (!KEEPS_PART_OFF_CARD.test(model)) return;
+  const post = (path: string, body: object) =>
+    fetch(`${url}${path}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(60_000),
+    });
+  const shown = await post("/api/show", { model });
+  if (!shown.ok) throw new Error(`${shown.status} ${shown.statusText}`);
+  const { parameters = "" } = (await shown.json()) as { parameters?: string };
+  if (/^use_mmap\s/m.test(parameters)) return;
+  const saved = await post("/api/create", { model, from: model, parameters: { use_mmap: true }, stream: false });
+  if (!saved.ok) throw new Error(`${saved.status} ${saved.statusText}`);
+}
+
 /** Pulls the model the app wants, with progress. A cancelled pull picks up where it stopped. */
 export async function download(ctx: HookContext) {
   await ctx.registerCheckpoints([{ id: "download", message: "Downloading your model" }]);
@@ -54,7 +79,14 @@ export async function download(ctx: HookContext) {
     await ctx.skipCheckpoint("download", "No model is chosen yet. Choose one from this tab.");
     return;
   }
+  const saveSetting = () =>
+    saveMemorySetting(url, model).catch((error: unknown) =>
+      ctx.fail(`Ollama has ${model}, but HexOS couldn't save its memory setting. Run Download your model again. It won't download twice.`, [
+        { label: "Reason", value: error instanceof Error ? error.message : String(error) },
+      ]),
+    );
   if ((await presentModels(url)).includes(model)) {
+    await saveSetting();
     await ctx.skipCheckpoint("download", `Ollama already has ${model}`);
     return;
   }
@@ -107,6 +139,7 @@ export async function download(ctx: HookContext) {
     }
   }
   if (!finished) ctx.fail(`The download of ${model} stopped early. Run this again and it picks up where it stopped.`);
+  await saveSetting();
   await ctx.emitCheckpoint("download", `Ollama has ${model}`, 99);
 }
 

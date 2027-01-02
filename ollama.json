@@ -1,8 +1,8 @@
 {
   "version": 6,
   "script": {
-    "version": "1.0.4",
-    "changeLog": "Answers the first question much sooner after an update, on NVIDIA cards"
+    "version": "1.0.5",
+    "changeLog": "A newly downloaded Gemma 4 E2B or E4B no longer runs a server with 8 GB of memory out of memory"
   },
   "requirements": {
     "locations": [

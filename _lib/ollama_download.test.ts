@@ -8,6 +8,11 @@ import type { HookContext } from "./hook_context";
 let pullLines: object[];
 let percents: number[];
 let wanted: string;
+let present: string[];
+let parameters: string | undefined;
+let created: object[];
+let createStatus: number;
+let pulls: number;
 
 const ctx = {
   host: "10.0.0.5",
@@ -27,8 +32,19 @@ const ctx = {
 
 beforeEach(() => {
   percents = [];
-  spyOn(globalThis, "fetch").mockImplementation((async (url: string) => {
-    if (url.endsWith("/api/tags")) return Response.json({ models: [] });
+  present = [];
+  parameters = undefined;
+  created = [];
+  createStatus = 200;
+  pulls = 0;
+  spyOn(globalThis, "fetch").mockImplementation((async (url: string, init?: RequestInit) => {
+    if (url.endsWith("/api/tags")) return Response.json({ models: present.map((name) => ({ name })) });
+    if (url.endsWith("/api/show")) return Response.json({ parameters });
+    if (url.endsWith("/api/create")) {
+      created.push(JSON.parse(String(init?.body)));
+      return Response.json({ status: "success" }, { status: createStatus });
+    }
+    pulls++;
     const body = pullLines.map((line) => `${JSON.stringify(line)}\n`).join("");
     return new Response(new Blob([body]).stream());
   }) as typeof fetch);
@@ -76,5 +92,64 @@ describe("Ollama's download percent", () => {
     ];
     await download(ctx);
     expect(percents).toEqual([24, 74, 98]);
+  });
+});
+
+describe("the memory setting of Gemma 4's small models", () => {
+  const saved = (model: string) => [{ model, from: model, parameters: { use_mmap: true }, stream: false }];
+  beforeEach(() => {
+    pullLines = [{ status: "success" }];
+  });
+
+  test.each(["gemma4:e2b-it-q4_K_M", "gemma4:e4b"])("is saved in %s after its download", async (model) => {
+    wanted = model;
+    parameters = "temperature    1\ntop_k    64";
+    await download(ctx);
+    expect(created).toEqual(saved(model));
+  });
+
+  test("is saved in one the server already has", async () => {
+    wanted = "gemma4:e2b";
+    present = [wanted];
+    await download(ctx);
+    expect(created).toEqual(saved(wanted));
+  });
+
+  test("fails the run when it can't be saved, and the next run saves it without a download", async () => {
+    wanted = "gemma4:e2b";
+    createStatus = 500;
+    const said = "Ollama has gemma4:e2b, but HexOS couldn't save its memory setting. Run Download your model again. It won't download twice.";
+    await expect(download(ctx)).rejects.toThrow(said);
+    expect(pulls).toBe(1);
+    present = [wanted];
+    await expect(download(ctx)).rejects.toThrow(said);
+    createStatus = 200;
+    await download(ctx);
+    expect(created).toHaveLength(3);
+    expect(pulls).toBe(1);
+  });
+
+  test("is for each way Ollama's own two models are named, and no one else's", async () => {
+    const own = ["Gemma4:E2B", "library/gemma4:e4b", "registry.ollama.ai/library/gemma4:e2b-it-q4_K_M"];
+    const others = ["gemma4", "gemma4:e2bx", "someone/gemma4:e2b", "hf.co/library/gemma4:e2b", "mygemma4:e4b"];
+    for (const model of [...own, ...others]) {
+      created = [];
+      wanted = model;
+      await download(ctx);
+      expect([model, created.length]).toEqual([model, own.includes(model) ? 1 : 0]);
+    }
+  });
+
+  test("stays as the owner set it", async () => {
+    wanted = "gemma4:e2b";
+    parameters = "use_mmap    false";
+    await download(ctx);
+    expect(created).toEqual([]);
+  });
+
+  test("isn't saved in models that sit on the card", async () => {
+    wanted = "gemma4:12b-it-qat";
+    await download(ctx);
+    expect(created).toEqual([]);
   });
 });
