@@ -8,6 +8,7 @@ export async function afterInstall(ctx: HookContext) {
     { id: "plexReady", message: "Starting Plex server" },
     { id: "serverClaimed", message: "Claiming server to Plex account" },
     { id: "prefsSet", message: "Configuring preferences" },
+    { id: "signIn", message: "Requiring sign-in on your home network" },
     { id: "lib_movies", message: "Creating library: Movies" },
     { id: "lib_tv", message: "Creating library: TV Shows" },
     { id: "lib_music", message: "Creating library: Music" },
@@ -36,6 +37,8 @@ export async function afterInstall(ctx: HookContext) {
   await setLanNetworks(authToken, ctx);
   await setRemoteAccessPort(authToken, ctx);
   await ctx.emitCheckpoint("prefsSet");
+  // Before the libraries, which can wait on the owner
+  await requireSignIn(authToken, ctx);
 
   await createLibraries(authToken, ctx);
 
@@ -208,6 +211,106 @@ async function readPortMapping(authToken: string, ctx: HookContext) {
   if (!mode) return undefined;
   const port = Number(settings?.find((setting) => setting.id === "ManualPortMappingPort")?.value);
   return { manual: [true, 1, "1", "true"].includes(mode.value as never), port };
+}
+
+/** What TrueNAS's Plex app puts in `allowed_networks` (chart 1.3.35) when nobody sets it. */
+const TRUENAS_ALLOWED_NETWORKS = ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"];
+
+const OWNERS_LIST = "You chose which networks skip sign-in, so HexOS left them as they are";
+
+/** How often the list in Plex is emptied before the setup gives up on it. */
+const SIGN_IN_WRITES = 5;
+
+const allowedInTrueNas = (values: Record<string, unknown>): string[] =>
+  (values.plex as { allowed_networks?: string[] } | undefined)?.allowed_networks ?? TRUENAS_ALLOWED_NETWORKS;
+
+const isTrueNasDefault = (networks: readonly string[]): boolean =>
+  networks.length === TRUENAS_ALLOWED_NETWORKS.length && TRUENAS_ALLOWED_NETWORKS.every((network) => networks.includes(network));
+
+/**
+ * TrueNAS's Plex app tells Plex to skip sign-in for every private address, so any device at home
+ * opened the server as its owner. This empties that list on a claimed server. An unclaimed one keeps
+ * it, because Plex's setup page refuses another computer without it.
+ *
+ * The list is in two places. Plex's image writes TrueNAS's value over Plex's own setting whenever a
+ * container is made, and skips an empty value. So the value goes first, which restarts Plex, and
+ * then the setting Plex kept. Each goes only while it is TrueNAS's default: any other list is the
+ * owner's.
+ */
+export async function requireSignIn(authToken: string, ctx: HookContext) {
+  const leave = async (reason: string) => {
+    ctx.log(`Sign-in at home not changed: ${reason}`);
+    await ctx.skipCheckpoint("signIn", reason);
+  };
+  try {
+    if (!ctx.getAppValues || !ctx.updateAppValues) {
+      return await leave("This server's HexOS needs an update before it can require sign-in on your home network");
+    }
+    if (!(await isClaimed(ctx))) return await leave("Plex isn't linked to a Plex account yet, so its setup page stays open to your home network");
+
+    let networks = allowedInTrueNas(await ctx.getAppValues());
+    if (networks.length > 0 && !isTrueNasDefault(networks)) return await leave(OWNERS_LIST);
+
+    if (networks.length > 0) {
+      await ctx.updateAppValues((values) => {
+        // These values are read again, and the owner can have saved a list since the first read
+        networks = allowedInTrueNas(values);
+        if (isTrueNasDefault(networks)) values.plex = { ...(values.plex as Record<string, unknown> | undefined), allowed_networks: [] };
+      });
+      if (networks.length > 0 && !isTrueNasDefault(networks)) return await leave(OWNERS_LIST);
+      // Also when the owner emptied it just now: saving that restarts Plex too
+      await ctx.waitForApp("/identity", { initialDelayMs: 3000 });
+    }
+
+    let inPlex: string[] | undefined;
+    for (let attempt = 0; attempt <= SIGN_IN_WRITES; attempt++) {
+      if (attempt > 0) await ctx.sleep(3000);
+      inPlex = await readAllowedNetworks(authToken, ctx).catch(() => undefined);
+      // A list that can't be read may be the owner's, so only one seen to be TrueNAS's is emptied
+      if (!inPlex) continue;
+      if (inPlex.length === 0) return await ctx.emitCheckpoint("signIn");
+      if (!isTrueNasDefault(inPlex)) return await leave(OWNERS_LIST);
+      // The last round only reads back what the write before it did
+      if (attempt === SIGN_IN_WRITES) break;
+      // The value Plex reads back counts: it can apply a change and answer too late
+      await fetch(`${ctx.baseUrl}/:/prefs?X-Plex-Token=${encodeURIComponent(authToken)}&allowedNetworks=`, {
+        method: "PUT",
+        signal: AbortSignal.timeout(10000),
+      }).catch(() => undefined);
+    }
+    await leave(
+      inPlex
+        ? "Plex still skips sign-in on your home network. Run Pre-configure Plex again"
+        : "HexOS couldn't check which networks skip sign-in to Plex. Run Pre-configure Plex again with the account that owns this server",
+    );
+  } catch (error) {
+    ctx.log(`Sign-in at home: ${error}`);
+    await leave("HexOS couldn't require sign-in on your home network. Run Pre-configure Plex again");
+  }
+}
+
+/** Whether Plex itself says it's linked to an account. Anything short of a yes counts as no. */
+async function isClaimed(ctx: HookContext): Promise<boolean> {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const identity = await fetch(`${ctx.baseUrl}/identity`, { headers: { Accept: "application/json" }, signal: AbortSignal.timeout(5000) })
+      .then((resp) => resp.json() as Promise<{ MediaContainer?: { claimed?: unknown } }>)
+      .catch(() => undefined);
+    if ([true, 1, "1"].includes(identity?.MediaContainer?.claimed as never)) return true;
+    await ctx.sleep(3000);
+  }
+  return false;
+}
+
+/** The networks Plex lets in without signing in, or undefined when it doesn't say. */
+async function readAllowedNetworks(authToken: string, ctx: HookContext): Promise<string[] | undefined> {
+  const resp = await fetch(`${ctx.baseUrl}/:/prefs?X-Plex-Token=${encodeURIComponent(authToken)}`, {
+    headers: { Accept: "application/json" },
+    signal: AbortSignal.timeout(10000),
+  });
+  const setting = ((await resp.json()) as { MediaContainer?: { Setting?: Array<{ id: string; value: unknown }> } }).MediaContainer?.Setting?.find(
+    ({ id }) => id === "allowedNetworks",
+  );
+  return setting && String(setting.value ?? "").split(",").map((network) => network.trim()).filter(Boolean);
 }
 
 /** The /24 holding a private IPv4 address, or nothing for any other address. */

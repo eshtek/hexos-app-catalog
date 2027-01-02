@@ -67,6 +67,9 @@ function context(appId: string, options: Options, seen: Seen): HookContext {
     signIn: { username: "owner", password: "secret" },
     mounts: options.mounts ?? mountsWith(options.folders),
     getInput: () => ({ authToken: "plex-token" }),
+    // A Plex whose sign-in setting is done, so its step has nothing to skip
+    getAppValues: async () => ({ plex: { allowed_networks: [] } }),
+    updateAppValues: async () => false,
     waitForApp: async () => {},
     registerCheckpoints: async () => {},
     emitCheckpoint: async (id: string) => {
@@ -95,6 +98,10 @@ function plex(options: Options, seen: Seen) {
     const url = new URL(input instanceof Request ? input.url : String(input));
     const method = init?.method ?? "GET";
     if (url.pathname === "/myplex/account") return Response.json({ MyPlex: { username: "owner" } });
+    if (url.pathname === "/identity") return Response.json({ MediaContainer: { claimed: true } });
+    if (url.pathname === "/:/prefs" && method === "GET") {
+      return Response.json({ MediaContainer: { Setting: [{ id: "allowedNetworks", value: "" }] } });
+    }
     if (url.pathname === "/:/prefs") return new Response(null, { status: 200 });
     if (url.pathname === "/library/sections" && method === "GET") {
       return Response.json({ MediaContainer: { Directory: libraries.map((path) => ({ Location: [{ path }] })) } });
