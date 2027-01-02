@@ -1,8 +1,8 @@
 {
-  "version": 5,
+  "version": 6,
   "script": {
-    "version": "1.0.0",
-    "changeLog": "Initial"
+    "version": "1.0.1",
+    "changeLog": "Move Vikunja to its Anywhere address when you choose to, and back"
   },
   "installation_questions": [
     {
@@ -11,13 +11,22 @@
         "key": "max_file_size",
         "required": true,
         "default": "20"
+    },
+    {
+        "question": "Web address",
+        "description": "Leave this as it is. To use Vikunja away from home, turn on its HexOS Anywhere address and click Enable Anywhere for Vikunja. Change it only if you run your own proxy: then enter the full address, including https:// and with no slash at the end.",
+        "type": "text",
+        "key": "address",
+        "required": true,
+        "default": "http://$SERVER_LAN_IP:$PORT(30107)"
     }
   ],
   "requirements": {
     "locations": ["ApplicationsPerformance", "ApplicationsCapacity"],
     "specifications": ["2CORE", "1GBRAM"],
     "permissions": ["READ_WRITE_LOCATIONS"],
-    "ports": [30107]
+    "ports": [30107],
+    "one_address": "address"
   },
   "ensure_directories_exists": [
     {
@@ -31,7 +40,7 @@
   ],
   "app_values": {
     "vikunja": {
-      "url": "http://$SERVER_LAN_IP:$PORT(30107)",
+      "url": "$QUESTION(address)",
       "max_file_size": "$QUESTION(max_file_size)",
       "db_password": "$SECRET(db, 16)",
       "redis_password": "$SECRET(redis, 16)",
@@ -60,5 +69,50 @@
         "memory": "$MEMORY(10%, 1024)"
       }
     }
-  }
+  },
+  "hooks": [
+    {
+      "id": "use-anywhere-address",
+      "title": "Enable Anywhere for Vikunja",
+      "description": "Enabling Anywhere for Vikunja",
+      "summary": "Vikunja works at one address. This moves it to its Anywhere address, which you then use at home too.",
+      "kind": "maintain",
+      "events": ["userAction"],
+      "rerun": "converge",
+      "surfaces": ["card"],
+      "script": "vikunja/anywhere.ts",
+      "entrypoint": "useAnywhere",
+      "timeout": 300,
+      "retries": 0
+    },
+    {
+      "id": "anywhere-address",
+      "title": "Keep Anywhere working for Vikunja",
+      "description": "Keeping Anywhere working for Vikunja",
+      "summary": "After you move Vikunja to its Anywhere address, HexOS follows a rename. Turning the address off moves it home.",
+      "kind": "maintain",
+      "events": ["userAction"],
+      "rerun": "converge",
+      "rerunsOn": ["remote-address"],
+      "surfaces": ["card"],
+      "script": "vikunja/anywhere.ts",
+      "entrypoint": "follow",
+      "timeout": 300,
+      "retries": 0
+    },
+    {
+      "id": "use-home-address",
+      "title": "Use its home address",
+      "description": "Moving Vikunja back to its home address",
+      "summary": "Moves Vikunja back to its home address, for use at home only. You then sign in there again.",
+      "kind": "maintain",
+      "events": ["userAction"],
+      "rerun": "converge",
+      "surfaces": ["card"],
+      "script": "vikunja/anywhere.ts",
+      "entrypoint": "useHome",
+      "timeout": 300,
+      "retries": 0
+    }
+  ]
 }
