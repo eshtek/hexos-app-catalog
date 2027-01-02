@@ -42,7 +42,9 @@ occ_try() { timeout 180 php /var/www/html/occ "$@"; }
 value_of() { sed -n "s/^$2=//p" "$1" | head -n 1; }
 app_on() { occ_try app:enable "$1"; }
 
-office_setting() { occ_try config:app:get richdocuments "$1" 2>/dev/null; }
+# occ answers a setting that isn't there the way it answers a failure, unless it gets a default value.
+# So with one, an empty answer is an empty setting, and only a read that failed returns an error.
+office_setting() { occ_try config:app:get richdocuments "$1" --default-value= 2>/dev/null; }
 was_set() { grep -qxF -e "$1" "$dir/collabora.set" 2>/dev/null; }
 note_set() { [ -z "$1" ] || was_set "$1" || printf '%s\\n' "$1" >>"$dir/collabora.set"; }
 
@@ -62,7 +64,7 @@ apply_collabora() {
   rm -f "$dir/collabora.refused" "$dir/collabora.kept"
   # First, so an occ that doesn't work yet isn't read as a Nextcloud with no address
   app_on richdocuments || return 1
-  current=$(office_setting wopi_url)
+  current=$(office_setting wopi_url) || return 1
   applied=$(value_of "$dir/collabora.applied" url 2>/dev/null)
   applied_public=$(value_of "$dir/collabora.applied" public 2>/dev/null)
   case "\${current%/}" in
@@ -79,7 +81,7 @@ apply_collabora() {
       ;;
   esac
   shown=$(cat "$dir/collabora.public" 2>/dev/null)
-  [ -n "$shown" ] || shown=$(office_setting public_wopi_url)
+  [ -n "$shown" ] || shown=$(office_setting public_wopi_url) || return 1
   shown=\${shown%/}
   # Without an editor of its own, or with the built-in one, Nextcloud's public address is only a leftover
   case "\${current%/}" in "" | */richdocumentscode*) shown= ;; esac
@@ -90,7 +92,7 @@ apply_collabora() {
   else
     rm -f "$dir/collabora.public"
   fi
-  typed=$(office_setting wopi_callback_url)
+  typed=$(office_setting wopi_callback_url) || return 1
   if [ -n "$typed" ] && ! was_set "$typed"; then callback=$typed; else note_set "$callback"; fi
   note_set "\${url%/}"
   note_set "\${public%/}"
