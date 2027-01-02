@@ -70,7 +70,33 @@ test("an address the owner added stays through a rename and after the address is
   expect(allowed(values)).toEqual([home, "https://boards.k7q2m9.example.com", "https://boards.owner.example"]);
   withAnywhereOrigins(values, []);
   expect(allowed(values)).toEqual([home, "https://boards.owner.example"]);
-  expect(values.planka.additional_envs.map((env) => env.name)).toEqual([ALLOWED]);
+  expect(values.planka.additional_envs).toContainEqual({ name: OURS, value: JSON.stringify([home]) });
+});
+
+test("an address the owner already listed stays theirs when Anywhere uses it too", () => {
+  const values = app([{ name: ALLOWED, value: JSON.stringify([home, `https://${name}`]) }]);
+  const before = structuredClone(values);
+  withAnywhereOrigins(values, [name]);
+  withAnywhereOrigins(values, []);
+  expect(values).toEqual(before);
+  withAnywhereOrigins(values, [name]);
+  withAnywhereOrigins(values, ["boards.k7q2m9.example.com"]);
+  expect(allowed(values)).toEqual([home, "https://boards.k7q2m9.example.com", `https://${name}`]);
+  withAnywhereOrigins(values, []);
+  expect(values).toEqual(before);
+});
+
+test("a home address left beside the owner's own is replaced when it moves", () => {
+  const owners = "https://boards.owner.example";
+  const values = app([{ name: ALLOWED, value: JSON.stringify([owners]) }]);
+  withAnywhereOrigins(values, [name]);
+  withAnywhereOrigins(values, []);
+  expect(allowed(values)).toEqual([home, owners]);
+  values.planka.base_url = "http://192.168.1.77:30025";
+  withAnywhereOrigins(values, []);
+  expect(allowed(values)).toEqual(["http://192.168.1.77:30025", owners]);
+  withAnywhereOrigins(values, [name]);
+  expect(allowed(values)).toEqual(["http://192.168.1.77:30025", `https://${name}`, owners]);
 });
 
 test("without an Anywhere address, a list of the owner's own is never touched", () => {

@@ -5,7 +5,8 @@ import type { HookContext } from "../_lib/hook_context";
  * Planka takes its live connection, which carries every project and board, only from the address in
  * its Base URL. Sails, which it runs on, reads that list from an env too, and the env replaces the
  * list. So it holds the home address beside the app's Anywhere addresses, read again on each run.
- * HEXOS_ANYWHERE_ORIGINS holds the ones HexOS put there, so an address the owner added stays.
+ * HEXOS_ANYWHERE_ORIGINS holds only the ones HexOS put there, so an address the owner added stays.
+ * A list that isn't a JSON array stops the hook before it changes anything.
  */
 
 const ALLOWED = "sails_sockets__onlyAllowOrigins";
@@ -27,13 +28,15 @@ export function withAnywhereOrigins(values: Record<string, unknown>, names: read
   if (before.length === 0 && anywhere.length === 0) return;
 
   const home = new URL(app.base_url).origin;
-  const ours = [...new Set([home, ...anywhere])];
-  const owners = listIn(ALLOWED).filter((origin) => !before.includes(origin) && !ours.includes(origin));
+  const wanted = [...new Set([home, ...anywhere])];
+  const owners = listIn(ALLOWED).filter((origin) => !before.includes(origin));
+  const list = [...new Set([...wanted, ...owners])];
+  const ours = anywhere.length + owners.length > 0 ? wanted.filter((origin) => !owners.includes(origin)) : [];
   const rest = envs.filter((env) => env.name !== ALLOWED && env.name !== OURS);
   app.additional_envs = [
     ...rest,
-    ...(anywhere.length + owners.length > 0 ? [{ name: ALLOWED, value: JSON.stringify([...ours, ...owners]) }] : []),
-    ...(anywhere.length > 0 ? [{ name: OURS, value: JSON.stringify(ours) }] : []),
+    ...(anywhere.length + owners.length > 0 ? [{ name: ALLOWED, value: JSON.stringify(list) }] : []),
+    ...(ours.length > 0 ? [{ name: OURS, value: JSON.stringify(ours) }] : []),
   ];
 }
 
