@@ -25,6 +25,32 @@ function capacityText(bytes: number | undefined): string | undefined {
   return `${Math.round(bytes / 1_000_000_000)} GB`;
 }
 
+/** A device name's last path segment ("sda" from "/dev/disk/by-id/..."), or "disk" when there isn't one. */
+function shortDeviceName(deviceName: string | undefined): string {
+  return (deviceName || "disk").split("/").filter(Boolean).pop() || "disk";
+}
+
+/**
+ * The chart's bar labels, each carrying its own reading ("sda 34°"). The platform only prints a
+ * number over the chart's tallest bar (see WidgetChartPoint's doc), so a bar relying on that alone
+ * shows no number at all unless it happens to be the hottest disk - this bakes every disk's own
+ * temperature into its label instead. Two disks whose shortened names collide get a position tag
+ * ("sda#1", "sda#2") so their bars don't read as the same disk.
+ */
+function tempChartPoints(disks: Array<{ name: string; temp: number }>): Array<{ label: string; value: number }> {
+  const nameCounts = new Map<string, number>();
+  for (const disk of disks) nameCounts.set(disk.name, (nameCounts.get(disk.name) ?? 0) + 1);
+  const seen = new Map<string, number>();
+  return disks.map((disk) => {
+    const duplicate = (nameCounts.get(disk.name) ?? 1) > 1;
+    const tag = duplicate ? `#${(seen.get(disk.name) ?? 0) + 1}` : "";
+    if (duplicate) seen.set(disk.name, (seen.get(disk.name) ?? 0) + 1);
+    const suffix = ` ${disk.temp}°`;
+    const budget = Math.max(1, 12 - suffix.length - tag.length);
+    return { label: `${disk.name.slice(0, budget)}${tag}${suffix}`, value: disk.temp };
+  });
+}
+
 export async function run(ctx: WidgetContext): Promise<WidgetQueryResult> {
   const base = `http://${ctx.host}:${ctx.port ?? 31054}`;
 
@@ -40,12 +66,13 @@ export async function run(ctx: WidgetContext): Promise<WidgetQueryResult> {
 
   // A bar per disk that reports a temperature, by device name. A card holds seven, so with more
   // disks the hottest seven are the ones worth seeing; a single disk is no comparison, so no chart.
-  const temps = devices
+  const hottest = devices
     .filter((entry) => (entry.smart?.temp ?? 0) > 0)
     .sort((a, b) => (b.smart?.temp ?? 0) - (a.smart?.temp ?? 0))
     .slice(0, 7)
-    .map((entry) => ({ label: (entry.device?.device_name || "disk").slice(0, 12), value: entry.smart?.temp ?? 0 }))
-    .sort((a, b) => a.label.localeCompare(b.label, undefined, { numeric: true }));
+    .map((entry) => ({ name: shortDeviceName(entry.device?.device_name), temp: entry.smart?.temp ?? 0 }))
+    .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
+  const temps = tempChartPoints(hottest);
 
   return {
     fields: {
