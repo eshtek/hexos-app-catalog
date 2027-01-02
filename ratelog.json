@@ -7,10 +7,11 @@
   "installation_questions": [
     {
       "question": "Input your TMDB api key",
-      "description": "A TMDB API key can be obtained at https://www.themoviedb.org/settings/api",
+      "description": "Get a TMDB API key at https://www.themoviedb.org/settings/api. Ratelog starts with the username admin and password admin. Sign in with them, then change that password on Ratelog's Configuration page. You can change the key there later too.",
       "type": "password",
       "key": "tmdb_api_key",
-      "required": true
+      "required": true,
+      "installonly": true
     }
   ],
   "requirements": {
@@ -29,8 +30,7 @@
   "app_values": {
     "ratelog": {
       "db_password": "$SECRET(db, 7)",
-      "tmdb_api_key": "$QUESTION(tmdb_api_key)",
-      "additional_envs": []
+      "additional_envs": [{ "name": "TMDB_API_KEY", "value": "$QUESTION(tmdb_api_key)" }]
     },
     "network": {
       "web_port": {
