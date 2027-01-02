@@ -30,6 +30,12 @@ describe("the Stardew Valley script", () => {
     expect(JSON.stringify(script.app_values)).not.toContain("STEAM_PASSWORD");
   });
 
+  test("players join at the game's own port, not the Steam query port beside it", () => {
+    // The game's client tries 24642 when a player types no port (its LidgrenClient), and the server listens there
+    expect(script.requirements.game_port).toBe(24642);
+    expect(script.app_values.services.server.ports).toContainEqual({ target: 24642, published: "$PORT(24642)", protocol: "udp" });
+  });
+
   test("the Steam container publishes no port: its token endpoint has no password", () => {
     expect(script.app_values.services["steam-auth"].ports).toBeUndefined();
   });

@@ -21,6 +21,7 @@
     "specifications": ["2CORE", "4GBRAM", "5GB"],
     "permissions": ["READ_WRITE_LOCATIONS"],
     "ports": [5800, 24642, 27015],
+    "game_port": 24642,
     "instances": "many"
   },
   "installation_questions": [

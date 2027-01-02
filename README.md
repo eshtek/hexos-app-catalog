@@ -160,6 +160,8 @@ A game server names the port players connect to in `requirements.game_port`. For
 
 Leave it out when the owner picks the ports inside the app, as with each Minecraft server in Crafty 4, and when players can't join at the LAN address. Valheim names none: on crossplay, Valheim's server manual says a player joins with the join code, the public address or the server list, never a local address, so Copy address would hand out one that fails.
 
+Name it when the owner can turn joining by address on, even if it starts off. Stardew Valley names `24642`: friends join with an invite code until its owner turns on Join by address in the game's settings, and the Anywhere address needs the port from then on.
+
 ```json
 "requirements": {
   "ports": [30443, 38212, 38211],
