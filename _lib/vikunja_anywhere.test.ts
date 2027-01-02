@@ -94,7 +94,16 @@ test("Use its home address replaces an address the owner typed, and its row says
   await useHome(b.ctx);
   expect(b.values.vikunja.url).toBe(HOME);
   const row = vikunja.hooks.find((hook) => hook.entrypoint === "useHome");
-  expect(row?.summary).toContain("replaces a Web address you entered yourself");
+  expect(row?.summary).toContain("This can replace a Web address you entered yourself.");
+});
+
+test("Use its home address leaves an http address with an IP as it is, also one the owner typed", async () => {
+  const typed = "http://192.168.1.9:8080";
+  const b = box(typed, [NAME]);
+  await useHome(b.ctx);
+  expect(b.updates).toBe(0);
+  expect(b.values.vikunja.url).toBe(typed);
+  expect(b.said).toContain("already uses its home address");
 });
 
 test("an address the owner typed is left alone by the click, and by a follow after a move", async () => {

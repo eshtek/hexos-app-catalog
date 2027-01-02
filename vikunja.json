@@ -104,7 +104,7 @@
       "id": "use-home-address",
       "title": "Use its home address",
       "description": "Moving Vikunja back to its home address",
-      "summary": "Moves Vikunja back to its home address, for use at home only. This replaces a Web address you entered yourself. You then sign in there again.",
+      "summary": "Moves Vikunja back to its home address, for use at home only. This can replace a Web address you entered yourself. You then sign in there again.",
       "kind": "maintain",
       "events": ["userAction"],
       "rerun": "converge",
