@@ -196,10 +196,34 @@
       "retries": 0
     },
     {
+      "id": "anywhere-address",
+      "title": "Enable Anywhere for Nextcloud",
+      "description": "Enabling Anywhere for Nextcloud",
+      "summary": "Nextcloud opens at its Anywhere address instead of refusing it as untrusted. HexOS runs this again when the address changes.",
+      "kind": "maintain",
+      "events": [
+        "userAction"
+      ],
+      "rerun": "converge",
+      "rerunsOn": [
+        "remote-address"
+      ],
+      "surfaces": [
+        "card"
+      ],
+      "script": "nextcloud/startup.ts",
+      "entrypoint": "anywhere",
+      "timeout": 900,
+      "retries": 0
+    },
+    {
       "id": "connect-collabora",
       "title": "Connect to Collabora",
       "description": "Opens and edits documents in Nextcloud with Collabora.",
       "kind": "connect",
+      "events": [
+        "userAction"
+      ],
       "conditions": [
         {
           "role": "visibility",
@@ -218,9 +242,12 @@
         }
       ],
       "rerun": "converge",
+      "rerunsOn": [
+        "remote-address"
+      ],
       "script": "nextcloud/startup.ts",
       "entrypoint": "collabora",
-      "timeout": 600,
+      "timeout": 900,
       "retries": 0
     },
     {
@@ -361,27 +388,6 @@
       "script": "nextcloud/startup.ts",
       "entrypoint": "ollama",
       "timeout": 600,
-      "retries": 0
-    },
-    {
-      "id": "anywhere-address",
-      "title": "Enable Anywhere for Nextcloud",
-      "description": "Enabling Anywhere for Nextcloud",
-      "summary": "Nextcloud opens at its Anywhere address instead of refusing it as untrusted. HexOS runs this again when the address changes.",
-      "kind": "maintain",
-      "events": [
-        "userAction"
-      ],
-      "rerun": "converge",
-      "rerunsOn": [
-        "remote-address"
-      ],
-      "surfaces": [
-        "card"
-      ],
-      "script": "nextcloud/startup.ts",
-      "entrypoint": "anywhere",
-      "timeout": 900,
       "retries": 0
     }
   ]

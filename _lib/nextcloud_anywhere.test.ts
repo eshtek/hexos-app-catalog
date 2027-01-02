@@ -179,6 +179,7 @@ test("a Nextcloud whose trusted domains can't be read is left alone", () => {
 test("the address step is a hook of its own, so a server from before the trigger keeps Nextcloud's other steps", () => {
   const hooks = nextcloud.hooks as Array<{ id: string; rerunsOn?: string[]; rerun?: string; entrypoint: string }>;
   const following = hooks.filter((hook) => hook.rerunsOn?.includes("remote-address"));
-  expect(following.map((hook) => hook.id)).toEqual(["anywhere-address"]);
+  // First: a server from before its links had a pass of their own stops at a link to an app that isn't there
+  expect(following.map((hook) => hook.id)).toEqual(["anywhere-address", "connect-collabora"]);
   expect(following[0]).toMatchObject({ rerun: "converge", entrypoint: "anywhere" });
 });
