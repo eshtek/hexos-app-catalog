@@ -410,6 +410,11 @@ export interface HookContext {
       wanted?: string;
       /** The context it runs models at, in tokens (its OLLAMA_CONTEXT_LENGTH). Absent on a box from before it. */
       contextLength?: number;
+      /**
+       * HexOS Compute answers for it, so its own settings can't change the context. `rebuiltContextLength`
+       * is what a virtual machine built now for this card would run at. Absent on a box from before it.
+       */
+      hexosCompute?: { rebuiltContextLength: number };
     };
   }>;
 

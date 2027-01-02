@@ -55,6 +55,8 @@ interface Options {
   wanted?: string;
   /** The context Ollama runs at, which a box from before it doesn't say. */
   contextLength?: number;
+  /** HexOS Compute answers for Ollama, and a virtual machine built now would run at this. */
+  rebuiltContextLength?: number;
   baseUrl?: string;
   /** Another app's API, by host. */
   apps?: Record<string, (path: string, init?: RequestInit) => Response>;
@@ -84,6 +86,7 @@ function harness(options: Options = {}) {
         models: [],
         ...(options.wanted ? { wanted: options.wanted } : {}),
         ...(options.contextLength !== undefined ? { contextLength: options.contextLength } : {}),
+        ...(options.rebuiltContextLength !== undefined ? { hexosCompute: { rebuiltContextLength: options.rebuiltContextLength } } : {}),
       },
     }),
     waitForApp: async () => new Response("ok"),
@@ -740,6 +743,26 @@ describe("Hermes's link to Ollama", () => {
     await expect(connectHermes(ctx)).rejects.toThrow(TOO_SMALL(size));
     expect(real.readFileSync(path, "utf-8")).toBe(before);
     expect(restarts()).toBe(0);
+  });
+
+  test.each([
+    ["a card that stays under 64K", 16384, "Hermes doesn't work with HexOS Compute on this graphics card."],
+    ["a virtual machine from before its card ran at 64K", 65536, "because its virtual machine was set up with an older version."],
+  ] as const)("with HexOS Compute on %s, the refusal never sends the owner to Ollama's settings", async (_name, rebuiltContextLength, says) => {
+    const { path, mounts } = hermes(block(65536));
+    const message = await connectHermes(harness({ mounts, contextLength: 16384, rebuiltContextLength }).ctx).then(
+      () => "linked",
+      (error: Error) => error.message,
+    );
+    expect(message).toContain(says);
+    expect(message).not.toContain("Settings tab");
+    expect(real.readFileSync(path, "utf-8")).toBe(block(16384));
+  });
+
+  test("HexOS Compute at 64K links like any Ollama at 64K", async () => {
+    const { path, mounts } = hermes();
+    await connectHermes(harness({ mounts, contextLength: 65536, rebuiltContextLength: 65536 }).ctx);
+    expect(real.readFileSync(path, "utf-8")).toBe(block(65536));
   });
 
   test("a Hermes already on this Ollama gets the smaller context, so it never overfills a chat, and the run says why", async () => {

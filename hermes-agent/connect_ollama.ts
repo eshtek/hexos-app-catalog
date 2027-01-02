@@ -14,7 +14,7 @@ import type { HookContext } from "../_lib/hook_context";
  *
  * Under 64,000 tokens Hermes 1.1.0 starts, then answers every message with "This conversation has
  * grown too long" (MINIMUM_CONTEXT_LENGTH, agent/model_metadata.py). The link stops there and says
- * what to change.
+ * what to change. While HexOS Compute answers for Ollama, Ollama's own Context size is not what runs.
  */
 
 const APPS_UID = 568;
@@ -90,17 +90,18 @@ const tokens = (value: unknown): number | undefined =>
  * context Ollama runs at. A box from before the context was read doesn't say it. A read that failed
  * stops the link, since writing without the context would drop the one Hermes has.
  */
-async function ollamaSettings(ctx: HookContext, url: string): Promise<{ model?: string; contextLength?: number }> {
+async function ollamaSettings(ctx: HookContext, url: string): Promise<{ model?: string; contextLength?: number; rebuiltContextLength?: number }> {
   const hardware = await ctx.readLocalAiHardware?.().catch(() => undefined);
   if (ctx.readLocalAiHardware && !hardware?.ollama)
     ctx.fail("HexOS couldn't read Ollama's settings. Wait a minute, then run this again.");
   const contextLength = tokens(hardware?.ollama?.contextLength);
-  if (hardware?.ollama?.wanted) return { model: hardware.ollama.wanted, contextLength };
+  const rebuiltContextLength = tokens(hardware?.ollama?.hexosCompute?.rebuiltContextLength);
+  if (hardware?.ollama?.wanted) return { model: hardware.ollama.wanted, contextLength, rebuiltContextLength };
   const tags = (await fetch(`${url}/api/tags`, { signal: AbortSignal.timeout(15_000) })
     .then((response) => (response.ok ? response.json() : undefined))
     .catch(() => undefined)) as { models?: Array<{ name: string }> } | undefined;
   if (!tags) ctx.fail("Ollama didn't answer. Wait a minute for it to start, then run this again.");
-  return { model: tags.models?.[0]?.name, contextLength };
+  return { model: tags.models?.[0]?.name, contextLength, rebuiltContextLength };
 }
 
 /** Ends the link for something only the owner can change, so a collection doesn't offer Try again. */
@@ -116,7 +117,7 @@ export async function run(ctx: HookContext) {
   ]);
   const url = await ctx.getInstalledAppUrl("ollama");
   if (!url) ctx.fail("Ollama isn't installed, or HexOS can't find its port");
-  const { model, contextLength } = await ollamaSettings(ctx, url);
+  const { model, contextLength, rebuiltContextLength } = await ollamaSettings(ctx, url);
   if (!model) ctx.fail("Ollama has no model yet. Open Ollama in HexOS and run Choose a model, then run this again.");
   const data = ctx.mounts.find((mount) => mount.containerPath === "/opt/data") ?? ctx.mounts.find((mount) => mount.hostPath.endsWith("/hermes-agent/data"));
   if (!data) ctx.fail("HexOS couldn't find Hermes's data folder");
@@ -145,6 +146,13 @@ export async function run(ctx: HookContext) {
     const next = linked && linked.context_length !== runsAt ? withContextLength(current, runsAt) : undefined;
     if (next !== undefined) await save(next);
     else if (linked && existsSync(pending)) await save(current);
+    if (rebuiltContextLength !== undefined)
+      refuse(
+        ctx,
+        rebuiltContextLength < HERMES_MIN_CONTEXT
+          ? `Hermes doesn't work with HexOS Compute on this graphics card. Hermes needs a context size of 64K, and HexOS Compute runs models at ${Math.round(runsAt / 1024)}K on this card.`
+          : "Hermes doesn't work with HexOS Compute on this server yet, because its virtual machine was set up with an older version. It has to be set up again first. The HexOS Compute guide on docs.hexos.com has the steps.",
+      );
     refuse(
       ctx,
       contextLength
