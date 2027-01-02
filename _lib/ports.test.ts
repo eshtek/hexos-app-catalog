@@ -87,6 +87,18 @@ describe("publishedPorts", () => {
     expect(range("$PORT(25565)", 25575)).toMatchObject({ start: 25565, end: 25575, movable: false });
   });
 
+  test("a chart's one range is held to the same rules, as Minecraft Bedrock writes it", () => {
+    const ports = Array.from({ length: 16 }, (_, i) => 19140 + i);
+    const bedrock = (start: unknown, end: unknown, declared = ports) => app(declared, { udp_port_range: { bind_mode: "published", start, end } });
+    const path = "app_values.network.udp_port_range";
+    const moves = bedrock("$PORT(19140)", "$PORT(19155)");
+    expect(publishedPorts(moves)).toEqual([{ path, start: 19140, end: 19155, movable: true }]);
+    expect([declaredPortsMatchPins, portsCanMove, portMacrosWellFormed].flatMap((rule) => rule(moves))).toEqual([]);
+    expect(messages(portsCanMove(bedrock(19140, 19155)))[0]).toContain(`${path} fixes 19140-19155`);
+    expect(messages(declaredPortsMatchPins(bedrock(19140, 19155, [])))[0]).toContain(`${path} publishes 19140-19155`);
+    expect(messages(portMacrosWellFormed(bedrock("$PORT(19140)", 19155)))[0]).toContain("moves as one block");
+  });
+
   test("reads a custom app's ports from app_values, as Valheim writes them", () => {
     const script = {
       custom: true,
@@ -267,6 +279,29 @@ describe("networkInsideAppValues", () => {
     expect(networkInsideAppValues({ app_values: { a: { network: { additional_ports: [] } } } })).toHaveLength(1);
     expect(networkInsideAppValues({ app_values: { a: { network: { additional_port_ranges: [] } } } })).toHaveLength(1);
     expect(networkInsideAppValues({ app_values: { a: { network: { host_network: true } } } })).toHaveLength(1);
+  });
+
+  const nested = (range: Record<string, unknown>) => networkInsideAppValues({ app_values: { bedrock: { network: { udp_port_range: range } } } });
+
+  test("a nested udp_port_range is a pin too, fixed or movable", () => {
+    for (const range of [{ start: 19140, end: 19155 }, { bind_mode: "published", start: "$PORT(19140)", end: "$PORT(19155)" }]) {
+      const findings = nested(range);
+      expect(levels(findings)).toEqual(["error"]);
+      expect(messages(findings)[0]).toContain("app_values.bedrock.network is not app_values.network");
+    }
+  });
+
+  test("a nested udp_port_range with one end alone is refused too", () => {
+    for (const range of [{ start: 19140 }, { end: "$PORT(19155)" }]) expect(levels(nested(range))).toEqual(["error"]);
+  });
+
+  test("a udp_port_range in app_values.network is where it goes", () => {
+    expect(networkInsideAppValues({ app_values: { network: { udp_port_range: { start: 19140, end: 19155 } } } })).toEqual([]);
+  });
+
+  test("a start and end that aren't a chart's port range are left alone", () => {
+    expect(networkInsideAppValues({ app_values: { vpn: { network: { dhcp: { start: "10.0.0.2", end: "10.0.0.9" } } } } })).toEqual([]);
+    expect(nested({ mode: "auto" })).toEqual([]);
   });
 
   test("a chart's own setting that happens to be called network is left alone", () => {
@@ -503,6 +538,15 @@ describe("portsCanMove", () => {
 
   test("an internal script is exempt", () => {
     expect(portsCanMove(scriptWith({ web_port: { port_number: 30100 } }, { internal: true }))).toEqual([]);
+  });
+
+  test("a udp_port_range gets the same exemptions: movable, unpublished, tied to a protocol, internal", () => {
+    const range = (start: unknown, end: unknown, more = {}) => ({ udp_port_range: { start, end, ...more } });
+    expect(portsCanMove(scriptWith(range(19140, 19155)))).toHaveLength(1);
+    expect(portsCanMove(scriptWith(range("$PORT(19140)", "$PORT(19155)")))).toEqual([]);
+    expect(portsCanMove(scriptWith(range(19140, 19155, { bind_mode: "exposed" })))).toEqual([]);
+    expect(portsCanMove(scriptWith(range(67, 68)))).toEqual([]);
+    expect(portsCanMove(scriptWith(range(19140, 19155), { internal: true }))).toEqual([]);
   });
 });
 
