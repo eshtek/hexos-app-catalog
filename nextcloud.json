@@ -358,6 +358,7 @@
         }
       ],
       "rerun": "converge",
+      "rerunsOn": ["local-ai-model"],
       "script": "nextcloud/startup.ts",
       "entrypoint": "ollama",
       "timeout": 600,

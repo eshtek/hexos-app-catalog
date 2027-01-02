@@ -1,6 +1,6 @@
 // Type imports only: each script is compiled standalone, so runtime imports of sibling files wouldn't resolve.
 import { createHash } from "node:crypto";
-import { chmodSync, chownSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { chmodSync, chownSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 
 import type { ContextMount, HookContext } from "../_lib/hook_context";
 
@@ -102,11 +102,64 @@ apply_paperless() {
   app_on integration_paperless && occ_try config:app:set integration_paperless default_url --value="$url"
 }
 
+# From version 6 Nextcloud's OpenAI app keeps a list of services, each with the models it offers.
+# This adds Ollama to the list on stdin, or brings its entry up to date, and leaves the others alone.
+# An entry the owner made for the same Ollama keeps its switches and models, with this model first,
+# the one Nextcloud uses. $3 is "moved" when an update moved HexOS's old link here.
+# The app can't ask Ollama for pictures or speech, so those stay with another service. It allows an
+# answer 1,000 tokens, which a model that thinks first can use up and answer nothing, so thinking is off.
+# It ends with 3 when the owner turned text off for this Ollama, which only they turn on again.
+NO_THINKING='{"reasoning_effort":"none"}'
+with_ollama() {
+  php -r '$text = trim(stream_get_contents(STDIN));
+    $all = $text === "" ? [] : json_decode($text, true);
+    if (!is_array($all) || !array_is_list($all)) exit(1);
+    $base = rtrim($argv[1], "/");
+    $model = $argv[2];
+    $at = count($all);
+    foreach ($all as $i => $one) if (($one["id"] ?? "") === "hexos" || in_array(rtrim($one["url"] ?? "", "/"), [$base, "$base/v1"], true)) { $at = $i; break; }
+    $no_media = ["image_enabled" => false, "stt_enabled" => false, "tts_enabled" => false];
+    $one = $all[$at] ?? ["id" => "hexos", "name" => "Ollama", "text_enabled" => true] + $no_media;
+    if (($one["text_enabled"] ?? true) === false) exit(3);
+    $old_link = $argv[4] === "moved" && ($one["id"] ?? "") === "s1" && rtrim($one["url"] ?? "", "/") === $base && ($one["text_models"] ?? []) === ["gpt-4.1-mini"];
+    if ($old_link) $one = $no_media + $one;
+    $one["text_models"] = $old_link || ($one["id"] ?? "") === "hexos" ? [$model] : array_values(array_unique([$model, ...($one["text_models"] ?? [])]));
+    $one["url"] = "$base/v1";
+    $one["llm_extra_params"] = ($one["llm_extra_params"] ?? "") ?: $argv[3];
+    $all[$at] = $one;
+    echo json_encode($all);' "$1" "$2" "$NO_THINKING" "$3"
+}
+
 apply_ollama() {
   url=$(value_of "$1" url)
-  [ -n "$url" ] || return 1
-  app_on integration_openai && app_on assistant &&
-    occ_try config:app:set integration_openai url --value="$url"
+  model=$(value_of "$1" model)
+  [ -n "$url" ] && [ -n "$model" ] || return 1
+  app_on integration_openai && app_on assistant || return 1
+  version=$(occ_try config:app:get integration_openai installed_version) || return 1
+  case "$version" in
+    *[!0-9.]* | *. | *..*) return 1 ;;
+    [1-5].*)
+      occ_try config:app:set integration_openai url --value="\${url%/}/v1" &&
+        occ_try config:app:set integration_openai default_completion_model_id --lazy --value="$model" &&
+        occ_try config:app:set integration_openai llm_extra_params --lazy --value="$NO_THINKING"
+      ;;
+    [6-9].* | [1-9][0-9].*)
+      services=$(occ_try config:app:get integration_openai services --default-value='[]') || return 1
+      # The link before this one only set url. The update to 6 moved that into service s1 and deleted
+      # it, so a url still there was set on 6, where it does nothing, and s1 is the owner's.
+      left=$(occ_try config:app:get integration_openai url --default-value='') || return 1
+      moved=
+      [ -z "$left" ] && [ "$(value_of "$dir/ollama.applied" url 2>/dev/null)" = "$url" ] && moved=moved
+      services=$(printf '%s' "$services" | with_ollama "$url" "$model" "$moved")
+      status=$?
+      [ $status -eq 3 ] && touch "\${1%.wanted}.text-off"
+      [ $status -eq 0 ] || return 1
+      # PHP prints its own warnings where the list goes
+      case "$services" in '['*']') ;; *) return 1 ;; esac
+      occ_try config:app:set integration_openai services --lazy --sensitive --value="$services" >/dev/null
+      ;;
+    *) return 1 ;;
+  esac
 }
 
 # One of Nextcloud's list settings, a value a line, and nothing when it isn't set.
@@ -316,6 +369,8 @@ interface Link {
   address?: (known: string) => Promise<string>;
   /** A secret the two apps share, for the start-up script to set. */
   secret?: () => Promise<string | undefined>;
+  /** The model Nextcloud should ask for. */
+  model?: (ctx: HookContext, url: string) => Promise<string>;
   /** Whether the office needs Nextcloud's own address, for its requests back. */
   storage?: boolean;
   /** Whether the app answers yet: Nextcloud's check runs once, at its start. */
@@ -357,6 +412,19 @@ export async function collaboraAddress(known: string): Promise<string> {
   return response?.ok ? https : known;
 }
 
+/** The model Ollama is set to, which may still be downloading, else the first it has. */
+async function ollamaModel(ctx: HookContext, url: string): Promise<string> {
+  const hardware = await ctx.readLocalAiHardware?.().catch(() => undefined);
+  if (hardware?.ollama?.wanted) return hardware.ollama.wanted;
+  const tags = (await fetch(`${url}/api/tags`, { signal: AbortSignal.timeout(15_000) })
+    .then((response) => (response.ok ? response.json() : undefined))
+    .catch(() => undefined)) as { models?: Array<{ name: string }> } | undefined;
+  if (!tags) ctx.fail("Ollama didn't answer. Wait a minute for it to start, then run this again.");
+  const model = tags.models?.[0]?.name;
+  if (!model) ctx.fail("Ollama has no model yet. Open Ollama in HexOS and run Choose a model, then run this again.");
+  return model;
+}
+
 async function connect(ctx: HookContext, link: Link) {
   await ctx.registerCheckpoints([
     { id: "locate", message: `Finding ${link.name}` },
@@ -379,13 +447,14 @@ async function connect(ctx: HookContext, link: Link) {
     }
     if (!ready) ctx.fail(`${link.name} hasn't finished starting. Try again once it's running.`);
   }
+  const model = link.model ? `model=${await link.model(ctx, url)}\n` : "";
   await ctx.emitCheckpoint("locate");
 
   const storage = link.storage ? `storage=${ctx.baseUrl.replace(/\/+$/, "")}\n` : "";
   await apply(ctx, mount, {
     file: link.file,
     // A new secret counts as a new wish, and only its hash stays on disk
-    wanted: `url=${url}\n${storage}${secret ? `secret=${createHash("sha256").update(secret).digest("hex")}\n` : ""}`,
+    wanted: `url=${url}\n${model}${storage}${secret ? `secret=${createHash("sha256").update(secret).digest("hex")}\n` : ""}`,
     secret,
     already: `Nextcloud already uses this ${link.name}`,
     unfinished: `Nextcloud didn't finish connecting to ${link.name}. It tries again each time it starts.`,
@@ -419,11 +488,18 @@ async function apply(ctx: HookContext, mount: ContextMount, { file, wanted, secr
     await ctx.skipCheckpoint("restart", already);
   } else {
     if (typeof ctx.restartApp !== "function") ctx.fail("This server's HexOS needs an update before it can change Nextcloud's settings. Try again after it updates.");
+    const textOff = `${state}/${file}.text-off`;
+    rmSync(textOff, { force: true });
     await ctx.restartApp();
     await ctx.emitCheckpoint("restart");
     let done = false;
     for (let attempt = 0; attempt < 90 && !done; attempt++) {
       await ctx.sleep(5_000);
+      if (existsSync(textOff)) {
+        const message = "Text is turned off for this Ollama in Nextcloud, so HexOS changed nothing. Turn it on in Nextcloud's AI settings, then connect to Ollama again.";
+        if (ctx.skip) ctx.skip(message);
+        ctx.fail(message);
+      }
       done = applied() && (await nextcloudUp(ctx));
     }
     if (!done) {
@@ -441,7 +517,7 @@ export const onlyoffice = (ctx: HookContext) =>
   connect(ctx, { appId: "onlyoffice-document-server", name: "ONLYOFFICE", file: "onlyoffice", address: officeAddress, storage: true, ready: officeReady, secret: () => officeSecret("onlyoffice-document-server", "onlyoffice") });
 export const drawio = (ctx: HookContext) => connect(ctx, { appId: "drawio", name: "Draw.io", file: "drawio" });
 export const paperless = (ctx: HookContext) => connect(ctx, { appId: "paperless-ngx", name: "Paperless", file: "paperless" });
-export const ollama = (ctx: HookContext) => connect(ctx, { appId: "ollama", name: "Ollama", file: "ollama" });
+export const ollama = (ctx: HookContext) => connect(ctx, { appId: "ollama", name: "Ollama", file: "ollama", model: ollamaModel });
 
 // --- its Anywhere address ------------------------------------------------------
 
