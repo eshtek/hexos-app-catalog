@@ -34,8 +34,8 @@
     ]
   },
   "script": {
-    "version": "1.1.0",
-    "changeLog": "The server is CoD4x 21, from the CoD4x project's own image, so players with the current CoD4x client can join"
+    "version": "1.1.1",
+    "changeLog": "Runs alexandercurl/cod4x-server 2027-01."
   },
   "requirements": {
     "locations": [
@@ -90,7 +90,7 @@
   "app_values": {
     "image": {
       "repository": "alexandercurl/cod4x-server",
-      "tag": "2026-12@sha256:10518ac02bf5a848b579ff4075bf8e185bdd824fe7e2839d91705c84d06324af",
+      "tag": "2027-01@sha256:b868fb9b8e8afb81d0694d09c94c7ec8ff0d10bed06e36c2b2aa204356ae7785",
       "pull_policy": "missing"
     },
     "restart_policy": "unless-stopped",
