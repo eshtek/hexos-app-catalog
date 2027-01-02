@@ -91,6 +91,63 @@
       "entrypoint": "configure",
       "timeout": 900,
       "retries": 0
+    },
+    {
+      "id": "use-anywhere-address",
+      "title": "Enable Anywhere for n8n",
+      "description": "Enabling Anywhere for n8n",
+      "summary": "Webhooks and account connections use its Anywhere address, so connect accounts there. Outside services only get through with Require sign-in off.",
+      "kind": "maintain",
+      "events": [
+        "userAction"
+      ],
+      "rerun": "converge",
+      "surfaces": [
+        "card"
+      ],
+      "script": "n8n/anywhere.ts",
+      "entrypoint": "useAnywhere",
+      "timeout": 300,
+      "retries": 0
+    },
+    {
+      "id": "anywhere-address",
+      "title": "Keep Anywhere working for n8n",
+      "description": "Keeping Anywhere working for n8n",
+      "summary": "After you enable Anywhere for n8n, its links follow a rename. Turning the address off gives them the home address again.",
+      "kind": "maintain",
+      "events": [
+        "userAction"
+      ],
+      "rerun": "converge",
+      "rerunsOn": [
+        "remote-address"
+      ],
+      "surfaces": [
+        "card"
+      ],
+      "script": "n8n/anywhere.ts",
+      "entrypoint": "follow",
+      "timeout": 300,
+      "retries": 0
+    },
+    {
+      "id": "use-home-address",
+      "title": "Use its home address",
+      "description": "Giving n8n's links its home address",
+      "summary": "Webhook links and account connections use n8n's home address again, for use at home only.",
+      "kind": "maintain",
+      "events": [
+        "userAction"
+      ],
+      "rerun": "converge",
+      "surfaces": [
+        "card"
+      ],
+      "script": "n8n/anywhere.ts",
+      "entrypoint": "useHome",
+      "timeout": 300,
+      "retries": 0
     }
   ]
 }
