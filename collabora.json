@@ -1,8 +1,8 @@
 {
   "version": 6,
   "script": {
-    "version": "1.1.0",
-    "changeLog": "Collabora can edit documents inside OpenCloud too. Beside Nextcloud alone nothing changes"
+    "version": "1.2.0",
+    "changeLog": "Documents in Nextcloud can open at its Anywhere address. Nothing changes until you run Enable Anywhere for Collabora."
   },
   "requirements": {
     "locations": [],
@@ -30,7 +30,8 @@
         "--o:net.proto=IPv4",
         "--o:logging.level=warning",
         "--o:logging.level_startup=warning"
-      ]
+      ],
+      "additional_envs": []
     },
     "network": {
       "web_port": {
@@ -92,6 +93,63 @@
       "script": "collabora/configure.ts",
       "entrypoint": "run",
       "timeout": 300,
+      "retries": 0
+    },
+    {
+      "id": "use-anywhere-address",
+      "title": "Enable Anywhere for Collabora",
+      "description": "Enabling Anywhere for Collabora",
+      "summary": "Nextcloud and OpenCloud documents stop opening at their home addresses until you move it back. Turn Require sign-in off for Collabora.",
+      "kind": "maintain",
+      "events": [
+        "userAction"
+      ],
+      "rerun": "converge",
+      "surfaces": [
+        "card"
+      ],
+      "script": "collabora/anywhere.ts",
+      "entrypoint": "useAnywhere",
+      "timeout": 600,
+      "retries": 0
+    },
+    {
+      "id": "anywhere-address",
+      "title": "Keep Anywhere working for Collabora",
+      "description": "Keeping Anywhere working for Collabora",
+      "summary": "After you enable Anywhere for Collabora, HexOS follows a rename. Turning the address off moves it home.",
+      "kind": "maintain",
+      "events": [
+        "userAction"
+      ],
+      "rerun": "converge",
+      "rerunsOn": [
+        "remote-address"
+      ],
+      "surfaces": [
+        "card"
+      ],
+      "script": "collabora/anywhere.ts",
+      "entrypoint": "follow",
+      "timeout": 600,
+      "retries": 0
+    },
+    {
+      "id": "use-home-address",
+      "title": "Use its home address",
+      "description": "Moving Collabora back to its home address",
+      "summary": "Moves Collabora back to its home address. Documents then open at home only.",
+      "kind": "maintain",
+      "events": [
+        "userAction"
+      ],
+      "rerun": "converge",
+      "surfaces": [
+        "card"
+      ],
+      "script": "collabora/anywhere.ts",
+      "entrypoint": "useHome",
+      "timeout": 600,
       "retries": 0
     }
   ]
