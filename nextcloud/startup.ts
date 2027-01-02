@@ -1,7 +1,6 @@
 // Type imports only: each script is compiled standalone, so runtime imports of sibling files wouldn't resolve.
 import { createHash } from "node:crypto";
 import { chmodSync, chownSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { isIP } from "node:net";
 
 import type { ContextMount, HookContext } from "../_lib/hook_context";
 
@@ -51,12 +50,14 @@ note_set() { [ -z "$1" ] || was_set "$1" || printf '%s\\n' "$1" >>"$dir/collabor
 # address, and callback= is then Nextcloud's home address: Collabora would otherwise call Nextcloud at
 # the visitor's Anywhere address, where Require sign-in refuses it. collabora.set lists every address
 # set here, so one the owner typed is told apart and kept.
+# richdocuments writes public_wopi_url itself, from what Collabora announces, each time activate-config
+# runs or its settings are saved. So that value is listed too, and one the owner typed is put back after.
 apply_collabora() {
   url=$(value_of "$1" url)
   [ -n "$url" ] || return 1
   public=$(value_of "$1" public)
   callback=$(value_of "$1" callback)
-  rm -f "$dir/collabora.refused"
+  rm -f "$dir/collabora.refused" "$dir/collabora.kept"
   # First, so an occ that doesn't work yet isn't read as a Nextcloud with no address
   app_on richdocuments || return 1
   current=$(office_setting wopi_url)
@@ -74,20 +75,32 @@ apply_collabora() {
       fi
       ;;
   esac
+  shown=$(office_setting public_wopi_url)
+  shown=\${shown%/}
+  # Without an editor of its own, or with the built-in one, Nextcloud's public address is only a leftover
+  case "\${current%/}" in "" | */richdocumentscode*) shown= ;; esac
+  case "$shown" in "\${url%/}" | "\${applied%/}" | "\${public%/}") shown= ;; esac
+  if was_set "$shown"; then shown=; fi
   typed=$(office_setting wopi_callback_url)
   if [ -n "$typed" ] && ! was_set "$typed"; then callback=$typed; else note_set "$callback"; fi
   note_set "\${url%/}"
+  note_set "\${public%/}"
   # Over https Collabora serves the server's self-signed certificate
   verify=no
   case "$url" in https:*) verify=yes ;; esac
   occ_try config:app:set richdocuments disable_certificate_verification --value="$verify" &&
     occ_try config:app:set richdocuments wopi_url --value="$url" &&
-    occ_try config:app:set richdocuments public_wopi_url --value="\${public:-$url}" &&
+    { [ -n "$shown" ] || occ_try config:app:set richdocuments public_wopi_url --value="\${public:-$url}"; } &&
     if [ -n "$callback" ]; then
       occ_try richdocuments:activate-config --callback-url="$callback"
     else
       occ_try richdocuments:activate-config
-    fi
+    fi || return 1
+  announced=$(office_setting public_wopi_url)
+  note_set "\${announced%/}"
+  if [ -z "$shown" ] || [ "$shown" = "\${announced%/}" ]; then return 0; fi
+  echo "kept the public editor address set in Nextcloud"
+  occ_try config:app:set richdocuments public_wopi_url --value="$shown" && printf '%s\\n' "$shown" >"$dir/collabora.kept"
 }
 
 # Euro-Office's and ONLYOFFICE's apps are the same with another name. The office's secret waits
@@ -358,8 +371,8 @@ interface Link {
   storage?: boolean;
   /** Whether the app answers yet: Nextcloud's check runs once, at its start. */
   ready?: (url: string) => Promise<boolean>;
-  /** More lines for the wanted file, from the address HexOS knows and the file applied last. */
-  more?: (known: string, applied: string) => Promise<string>;
+  /** The address the app answered at, and more lines for the wanted file. Instead of `address`. */
+  answers?: (known: string) => Promise<{ url: string; lines: string }>;
   /** Said when the start script kept an address the owner typed in Nextcloud. */
   refused?: string;
 }
@@ -415,29 +428,31 @@ async function collaboraAnnounces(url: string): Promise<URL | undefined> {
  * it, adds nothing. HexOS runs this link and Collabora's own step at the same time when Collabora's
  * address changes or its setup was updated. So while Collabora is marked as moved (HEXOS_ANYWHERE) and
  * announces an old Anywhere address, or the home address an update wrote back, its step isn't done yet.
+ * A Collabora that doesn't answer, or whose mark can't be read, says nothing about where it is: it is
+ * asked again, and Nextcloud keeps its settings when that doesn't help.
  */
-async function collaboraAnywhere(ctx: HookContext, known: string, applied: string): Promise<string> {
-  const before = /^public=/m.test(applied);
+async function collaboraAnywhere(ctx: HookContext, known: string): Promise<{ url: string; lines: string }> {
+  let answered = false;
   for (let attempt = 0; attempt < 36; attempt++) {
     if (attempt > 0) await ctx.sleep(5_000);
     // Asked each time: while Collabora restarts, one that serves https looks like one that doesn't
-    const announced = await collaboraAnnounces(await collaboraAddress(known));
-    if (!announced) {
-      if (before) continue;
-      return "";
-    }
+    const url = await collaboraAddress(known);
+    const announced = await collaboraAnnounces(url);
+    if (!announced) continue;
     const names = (await ctx.readRemoteAddresses?.("collabora"))?.names ?? [];
     if (names.some((name) => name.toLowerCase() === announced.hostname)) {
       const home = await nextcloudHome(ctx);
-      if (home) return `public=${announced.origin}\ncallback=${home}\n`;
+      if (home) return { url, lines: `public=${announced.origin}\ncallback=${home}\n` };
       continue;
     }
-    const moved = await containerEnv("collabora", "collabora", "HEXOS_ANYWHERE").catch(() => undefined);
-    if (moved === null && before) continue;
-    const unsettled = typeof moved === "string" && (announced.hostname === moved || isIP(announced.hostname.replace(/^\[|\]$/g, "")) !== 0);
-    if (!unsettled) return "";
+    const moved = await containerEnv("collabora", "collabora", "HEXOS_ANYWHERE").catch(() => null);
+    if (moved === null) continue;
+    answered = true;
+    const unsettled = moved !== undefined && (announced.hostname === moved || announced.host === new URL(known).host);
+    if (!unsettled) return { url, lines: "" };
   }
-  return ctx.fail("Collabora still uses an old Anywhere address, or doesn't answer. Run Enable Anywhere for Collabora or Use its home address from Collabora's page, then try again.");
+  if (!answered) ctx.fail("HexOS couldn't read which address Collabora uses, so Nextcloud keeps its settings. Try again once Collabora is running.");
+  return ctx.fail("Collabora still uses an old Anywhere address, so Nextcloud keeps its settings. Run Enable Anywhere for Collabora or Use its home address from Collabora's page, then try again.");
 }
 
 async function connect(ctx: HookContext, link: Link) {
@@ -452,8 +467,8 @@ async function connect(ctx: HookContext, link: Link) {
   const known = await ctx.getInstalledAppUrl(link.appId);
   if (!known) ctx.fail(`${link.name} isn't installed, or HexOS can't find its port`);
   // First, since it waits for an app that is restarting
-  const more = link.more ? await link.more(known!, readText(`${mount.localPath}/${STATE_DIR}/${link.file}.applied`) ?? "") : "";
-  const url = link.address ? await link.address(known!) : known;
+  const answer = link.answers ? await link.answers(known!) : undefined;
+  const url = answer?.url ?? (link.address ? await link.address(known!) : known);
   const secret = link.secret ? await link.secret().catch(() => undefined) : undefined;
   if (link.secret && !secret) ctx.fail(`HexOS couldn't read ${link.name}'s secret from its container`);
   if (link.ready) {
@@ -470,7 +485,7 @@ async function connect(ctx: HookContext, link: Link) {
   await apply(ctx, mount, {
     file: link.file,
     // A new secret counts as a new wish, and only its hash stays on disk
-    wanted: `url=${url}\n${more}${storage}${secret ? `secret=${createHash("sha256").update(secret).digest("hex")}\n` : ""}`,
+    wanted: `url=${url}\n${answer?.lines ?? ""}${storage}${secret ? `secret=${createHash("sha256").update(secret).digest("hex")}\n` : ""}`,
     secret,
     refused: link.refused,
     already: `Nextcloud already uses this ${link.name}`,
@@ -506,6 +521,7 @@ async function apply(ctx: HookContext, mount: ContextMount, { file, wanted, secr
   writeFileSync(`${state}/${file}.wanted`, wanted, { mode: 0o640 });
   own(`${state}/${file}.wanted`);
 
+  let said = note;
   if (applied()) {
     await ctx.skipCheckpoint("restart", already);
   } else {
@@ -522,8 +538,10 @@ async function apply(ctx: HookContext, mount: ContextMount, { file, wanted, secr
       const log = (readText(`${state}/start.log`) ?? "").trim().split("\n").slice(-4).join(" ").slice(0, 400);
       ctx.fail(unfinished, log ? [{ label: "Reason", value: log }] : []);
     }
+    const kept = readText(`${state}/${file}.kept`)?.trim();
+    if (kept) said = `Documents still load from ${kept}, the public address you set in Nextcloud. HexOS left it as it is.`;
   }
-  await ctx.emitCheckpoint("confirm", note);
+  await ctx.emitCheckpoint("confirm", said);
 }
 
 export const collabora = (ctx: HookContext) =>
@@ -531,8 +549,7 @@ export const collabora = (ctx: HookContext) =>
     appId: "collabora",
     name: "Collabora",
     file: "collabora",
-    address: collaboraAddress,
-    more: (known, applied) => collaboraAnywhere(ctx, known, applied),
+    answers: (known) => collaboraAnywhere(ctx, known),
     refused: "Nextcloud uses an editor address you set yourself, so HexOS left it as it is. Clear it in Nextcloud's Office settings to connect Collabora.",
   });
 export const eurooffice = (ctx: HookContext) =>

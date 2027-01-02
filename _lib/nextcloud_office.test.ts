@@ -188,11 +188,16 @@ describe("Nextcloud's links to Euro-Office and ONLYOFFICE", () => {
 
 describe("Nextcloud's link to Collabora", () => {
   test.each([
-    ["on https, as beside OpenCloud, Nextcloud skips the check of the server's own certificate", "https://10.0.0.5:9980", () => new Response(""), "yes"],
-    ["on http, as beside Nextcloud alone, the check stays on", "http://10.0.0.5:9980", () => new Response("", { status: 503 }), "no"],
+    ["on https, as beside OpenCloud, Nextcloud skips the check of the server's own certificate", "https://10.0.0.5:9980", () => new Response('<action urlsrc="https://10.0.0.5:9980/browser/1/cool.html?"/>'), "yes"],
+    ["on http, as beside Nextcloud alone, the check stays on", "http://10.0.0.5:9980", () => new Response('<action urlsrc="http://10.0.0.5:9980/browser/1/cool.html?"/>'), "no"],
   ])("%s", async (_name, address, discovery, verify) => {
     const { base, mount } = nextcloud();
-    respond({ "/hosting/discovery": discovery, "status.php": () => Response.json({ installed: true, maintenance: false }) });
+    respond({
+      [`${address}/hosting/discovery`]: discovery,
+      "containers/json": () => Response.json([{ Id: "collabora" }]),
+      "containers/collabora/json": () => Response.json({ Config: { Env: [] } }),
+      "status.php": () => Response.json({ installed: true, maintenance: false }),
+    });
     await collabora(context(mount, base, "http://10.0.0.5:9980"));
     const log = occ(base);
     expect(log).toContain(`config:app:set richdocuments disable_certificate_verification --value=${verify}`);

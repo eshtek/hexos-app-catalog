@@ -16,10 +16,14 @@ import type { HookContext } from "../_lib/hook_context";
  * - "Use its home address" (useHome) moves it back.
  *
  * Collabora has no folder of its own, so what HexOS set is kept in an env, `HEXOS_ANYWHERE`, which a
- * script update keeps because the script's own list doesn't have it. An address the owner typed is never changed.
+ * script update keeps because the script's own list doesn't have it. An address the owner typed is never
+ * changed, another IP included. The server's former address looks the same once its IP changed, so it is
+ * kept too, and the step says what to set.
  *
  * Collabora lets only its own address and the files app's home address embed it. The other apps'
- * Anywhere names are beside its own, so it is also told to let those in. Read at Collabora 26.04.
+ * Anywhere names are beside its own, so it is also told to let those in. Collabora adds up every
+ * `frame-ancestors` it is given, so one of the owner's is never added to: it has to let those names in
+ * already, or the step changes nothing. Read at Collabora 26.04.
  */
 
 const MARKER = "HEXOS_ANYWHERE";
@@ -38,8 +42,11 @@ export const nameOf = (names: readonly string[]) => names.find((name) => HOSTNAM
 
 export const movedTo = (values: Values) => values.collabora?.additional_envs?.find((env) => env.name === MARKER)?.value;
 
-/** A home address is an IP, as the script writes it, or nothing at all. */
-const isHome = (serverName: string) => /^(\d+(\.\d+){3}|\[[0-9a-f:]+\])?(:\d+)?$/i.test(serverName);
+/** An address by its name alone when it is an https one. */
+const plain = (address: string) => address.toLowerCase().replace(/:443$/, "");
+
+/** The server's own address, as the script writes it, or nothing at all. */
+const isHome = (now: string, home: string) => now === "" || now === plain(home);
 
 // Each setting is changed where it stands, so a run with nothing new changes nothing
 function withEnv(envs: Env[], name: string, value?: string): Env[] {
@@ -48,11 +55,27 @@ function withEnv(envs: Env[], name: string, value?: string): Env[] {
   return [...envs, { name, value }];
 }
 
-/** Lets every address beside this one embed Collabora. */
-const embed = (name: string) => `frame-ancestors https://*.${name.slice(name.indexOf(".") + 1)}`;
+/** Every address beside this one. */
+const beside = (name: string) => `https://*.${name.slice(name.indexOf(".") + 1)}`;
+/** Lets them embed Collabora. */
+const embed = (name: string) => `frame-ancestors ${beside(name)}`;
+
+/** The policy without the part written here. */
+function ownersPolicy(values: Values): string[] {
+  const before = movedTo(values);
+  const policy = values.collabora?.additional_envs?.find((env) => env.name === POLICY)?.value ?? "";
+  return policy.split(";").map((part) => part.trim()).filter((part) => part && !(before && part === embed(before)));
+}
+
+/** Who the owner lets embed Collabora, or undefined when they set no such list. */
+function ownersAncestors(values: Values): string[] | undefined {
+  const lists = ownersPolicy(values).map((part) => part.split(/\s+/)).filter(([directive]) => directive.toLowerCase() === "frame-ancestors");
+  return lists.length > 0 ? lists.flatMap(([, ...sources]) => sources) : undefined;
+}
 
 function set(values: Values, serverName: string, https: boolean, name?: string) {
-  const before = movedTo(values);
+  const kept = ownersPolicy(values);
+  const added = name && !ownersAncestors(values) ? [embed(name)] : [];
   const collabora = (values.collabora ??= {});
   collabora.server_name = serverName;
   const params = collabora.extra_params ?? [];
@@ -61,16 +84,12 @@ function set(values: Values, serverName: string, https: boolean, name?: string) 
     ? params.map((param) => (param.startsWith(TERMINATION) ? termination : param))
     : [...params, termination];
   const envs = collabora.additional_envs ?? [];
-  // The owner may have a policy too, which is kept beside the part written here
-  const policy = (envs.find((env) => env.name === POLICY)?.value ?? "").split(";").map((part) => part.trim());
-  const kept = policy.filter((part) => part && !(before && part === embed(before)));
-  collabora.additional_envs = withEnv(withEnv(envs, MARKER, name), POLICY, [...kept, ...(name ? [embed(name)] : [])].join("; "));
+  collabora.additional_envs = withEnv(withEnv(envs, MARKER, name), POLICY, [...kept, ...added].join("; "));
 }
 
 /** With its port, since TrueNAS's chart adds Collabora's own port to a name that has none. */
 const publicAddress = (name: string) => `${name}:443`;
-/** An address as it was set, by its name alone when it is an https one. */
-const addressOf = (values: Values) => (values.collabora?.server_name ?? "").toLowerCase().replace(/:443$/, "");
+const addressOf = (values: Values) => plain(values.collabora?.server_name ?? "");
 
 export const moveTo = (values: Values, name: string) => set(values, publicAddress(name), true, name);
 
@@ -79,14 +98,25 @@ export const moveHome = (values: Values, home: string) => set(values, home, !!va
 
 type Plan = { skip: string } | { change: (values: Values) => void; announces: string; message: string };
 
-const own = "Collabora uses an address of your own, so HexOS leaves it as it is";
+const own = (now: string, home: string) =>
+  `Collabora uses ${now}, which HexOS didn't set, so HexOS leaves it as it is. If that is this server's old address, set Collabora's Server Name to ${home}, then run this again.`;
+
+/** What the owner is told when their own list keeps the new address out, or undefined when it doesn't. */
+function shutOut(values: Values, name: string): string | undefined {
+  const allowed = ownersAncestors(values);
+  if (!allowed || [beside(name), "https:", "*"].some((source) => allowed.includes(source))) return undefined;
+  return `Your own ${POLICY} for Collabora doesn't let your Anywhere addresses open it, so nothing was changed. Add ${beside(name)} to its frame-ancestors, then run this again.`;
+}
+
 const again = "If Nextcloud uses Collabora, it needs connecting again. Run Connect to Collabora from Nextcloud's Connections tab.";
 
-export function planUseAnywhere(values: Values, names: readonly string[]): Plan {
+export function planUseAnywhere(values: Values, names: readonly string[], home: string): Plan {
   const name = nameOf(names);
   if (!name) return { skip: "Turn on HexOS Anywhere for Collabora first, then run this again" };
   const now = addressOf(values);
-  if (!isHome(now) && now !== movedTo(values) && !names.some((each) => each.toLowerCase() === now)) return { skip: own };
+  if (!isHome(now, home) && now !== movedTo(values) && !names.some((each) => each.toLowerCase() === now)) return { skip: own(now, home) };
+  const refusal = shutOut(values, name);
+  if (refusal) return { skip: refusal };
   return { change: (next) => moveTo(next, name), announces: publicAddress(name), message: `Documents now load from https://${name}. At home, open your files app at its Anywhere address to edit. ${again} If OpenCloud uses it, run Enable Anywhere for OpenCloud from OpenCloud's page.` };
 }
 
@@ -95,17 +125,19 @@ export function planFollow(values: Values, names: readonly string[], home: strin
   if (!moved) return { skip: "Collabora keeps the address it has. Enable Anywhere for Collabora moves it" };
   const now = addressOf(values);
   // A script update writes the home address back, so that isn't the owner's choice
-  if (!isHome(now) && now !== moved) return { skip: own };
+  if (!isHome(now, home) && now !== moved) return { skip: own(now, home) };
   const name = nameOf(names);
   if (!name) return { change: (next) => moveHome(next, home), announces: home, message: "Collabora has no Anywhere address now, so documents load from its home address again." };
+  const refusal = shutOut(values, name);
+  if (refusal) return { skip: refusal };
   return { change: (next) => moveTo(next, name), announces: publicAddress(name), message: `Documents load from https://${name}.` };
 }
 
 export function planUseHome(values: Values, names: readonly string[], home: string): Plan {
   const now = addressOf(values);
   const moved = movedTo(values);
-  if (!moved && isHome(now)) return { skip: "Collabora already uses its home address" };
-  if (!isHome(now) && now !== moved && !names.some((each) => each.toLowerCase() === now)) return { skip: own };
+  if (!moved && isHome(now, home)) return { skip: "Collabora already uses its home address" };
+  if (!isHome(now, home) && now !== moved && !names.some((each) => each.toLowerCase() === now)) return { skip: own(now, home) };
   return { change: (next) => moveHome(next, home), announces: home, message: `Documents load from Collabora's home address again, for use at home only. ${again} If you moved OpenCloud to its Anywhere address, move it back from OpenCloud's page too.` };
 }
 
