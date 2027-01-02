@@ -99,7 +99,7 @@
       "id": "use-anywhere-address",
       "title": "Enable Anywhere for Collabora",
       "description": "Enabling Anywhere for Collabora",
-      "summary": "Documents in Nextcloud and OpenCloud then open at their Anywhere address only, also at home. Turn Require sign-in off for Collabora. Use its home address moves it back.",
+      "summary": "Nextcloud and OpenCloud documents stop opening at their home addresses until you move it back. Turn Require sign-in off for Collabora.",
       "kind": "maintain",
       "events": [
         "userAction"

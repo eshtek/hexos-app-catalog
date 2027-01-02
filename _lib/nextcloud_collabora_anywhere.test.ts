@@ -227,7 +227,7 @@ describe("Collabora's address", () => {
 
   test("the step says what it costs at home, and that Require sign-in has to be off, before the click", () => {
     const summary = collaboraScript.hooks.find(({ id }) => id === "use-anywhere-address")?.summary;
-    expect(summary).toContain("Documents in Nextcloud and OpenCloud then open at their Anywhere address only, also at home");
+    expect(summary).toContain("Nextcloud and OpenCloud documents stop opening at their home addresses until you move it back");
     expect(summary).toContain("Turn Require sign-in off for Collabora");
   });
 
