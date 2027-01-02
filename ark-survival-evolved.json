@@ -5,15 +5,15 @@
     "name": "ARK: Survival Evolved",
     "description": "Tame dinosaurs, build a base and survive together on your own ARK: Survival Evolved server. The first start downloads the game, about 23 GB, so players can join only once that finishes. Players find it in the game's server list, or add the address HexOS copies to Steam's favorite servers.",
     "icon": "ark-survival-evolved/icon.png",
-    "version": "latest-1796639677",
+    "version": "latest-1797265516",
     "categories": ["games"],
     "keywords": ["ark", "survival evolved", "ase", "dinosaurs", "game server", "dedicated server", "multiplayer", "steam"],
     "homepage": "https://playark.com/",
     "sources": ["https://github.com/Hermsi1337/docker-ark-server"]
   },
   "script": {
-    "version": "1.0.5",
-    "changeLog": "Runs ghcr.io/hermsi1337/ark-server latest-1796639677."
+    "version": "1.0.6",
+    "changeLog": "Runs ghcr.io/hermsi1337/ark-server latest-1797265516."
   },
   "requirements": {
     "locations": ["ApplicationsPerformance"],
@@ -83,7 +83,7 @@
   "app_values": {
     "image": {
       "repository": "ghcr.io/hermsi1337/ark-server",
-      "tag": "latest-1796639677@sha256:f4f846ebf0f7630138c62ae7a50dcfab41a0937d4f3222da2429864b4970c4bc",
+      "tag": "latest-1797265516@sha256:e24e736441beea439fc6858d3f927b9da061c1c8a82d084f626b7bc98c7ba076",
       "pull_policy": "missing"
     },
     "restart_policy": "unless-stopped",

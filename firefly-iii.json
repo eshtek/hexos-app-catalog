@@ -31,12 +31,19 @@
     ],
     "app_values": {
         "firefly_iii" : {
-          "db_password": "$RANDOM_STRING(16)",
-          "redis_password": "$RANDOM_STRING(16)",
+          "db_password": "$SECRET(db, 16)",
+          "redis_password": "$SECRET(redis, 16)",
           "app_key": "$RANDOM_STRING(32)",
           "app_url": "http://$SERVER_LAN_IP:$PORT(30105)"
         },
           
+        "postgres": {
+            "password": "$SECRET(db, 16)",
+            "data": "$HOST_PATH($LOCATION(ApplicationsPerformance)/firefly3/postgres_data)"
+        },
+        "redis": {
+            "password": "$SECRET(redis, 16)"
+        },
         "storage": {
             "uploads": "$HOST_PATH($LOCATION(ApplicationsPerformance)/firefly3/uploads)",
             "postgres_data": "$HOST_PATH($LOCATION(ApplicationsPerformance)/firefly3/postgres_data)"

@@ -31,11 +31,18 @@
     ],
     "app_values": {
         "sure" : {
-          "db_password": "$RANDOM_STRING(16)",
-          "redis_password": "$RANDOM_STRING(16)",
+          "db_password": "$SECRET(db, 16)",
+          "redis_password": "$SECRET(redis, 16)",
           "secret_key_base": "$RANDOM_STRING(32)"
         },
           
+        "postgres": {
+            "password": "$SECRET(db, 16)",
+            "data": "$HOST_PATH($LOCATION(ApplicationsPerformance)/sure/postgres_data)"
+        },
+        "redis": {
+            "password": "$SECRET(redis, 16)"
+        },
         "storage": {
             "data": "$HOST_PATH($LOCATION(ApplicationsPerformance)/sure/data)",
             "postgres_data": "$HOST_PATH($LOCATION(ApplicationsPerformance)/sure/postgres_data)"

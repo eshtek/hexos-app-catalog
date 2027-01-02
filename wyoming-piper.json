@@ -1,0 +1,58 @@
+{
+  "version": 6,
+  "script": {
+    "version": "1.0.0",
+    "changeLog": "A voice for Home Assistant, on the server's own processor"
+  },
+  "requirements": {
+    "locations": [
+      "ApplicationsPerformance"
+    ],
+    "specifications": [
+      "2CORE",
+      "1GB",
+      "1GBRAM"
+    ],
+    "permissions": [
+      "READ_WRITE_LOCATIONS"
+    ],
+    "ports": [
+      10200
+    ],
+    "local_only": true
+  },
+  "ensure_directories_exists": [
+    {
+      "path": "$LOCATION(ApplicationsPerformance)"
+    },
+    {
+      "path": "$LOCATION(ApplicationsPerformance)/wyoming-piper/data",
+      "owner": {
+        "user": "apps"
+      }
+    }
+  ],
+  "app_values": {
+    "piper": {
+      "voice": "en_US-ljspeech-medium"
+    },
+    "network": {
+      "wyoming_port": {
+        "bind_mode": "published",
+        "port_number": "$PORT(10200)"
+      },
+      "web_port": {
+        "bind_mode": ""
+      }
+    },
+    "storage": {
+      "data": "$HOST_PATH($LOCATION(ApplicationsPerformance)/wyoming-piper/data)"
+    },
+    "resources": {
+      "limits": {
+        "cpus": "$CPUS(50%, 2)",
+        "memory": 1024
+      }
+    }
+  }
+}

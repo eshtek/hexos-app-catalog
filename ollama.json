@@ -1,8 +1,8 @@
 {
   "version": 6,
   "script": {
-    "version": "1.0.2",
-    "changeLog": "Runs models on the graphics built into a Ryzen AI Max, which HexOS turns on through Integrated graphics"
+    "version": "1.0.4",
+    "changeLog": "Answers the first question much sooner after an update, on NVIDIA cards"
   },
   "requirements": {
     "locations": [
@@ -116,6 +116,14 @@
         {
           "name": "OLLAMA_NOPRUNE",
           "value": "1"
+        },
+        {
+          "name": "LLAMA_ARG_CACHE_RAM",
+          "value": "0"
+        },
+        {
+          "name": "CUDA_CACHE_PATH",
+          "value": "/root/.ollama/nvidia-cache"
         },
         {
           "name": "HEXOS_MODEL",

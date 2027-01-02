@@ -1,0 +1,185 @@
+{
+  "version": 6,
+  "custom": true,
+  "metadata": {
+    "name": "Speech to Text",
+    "description": "Lets Home Assistant understand what you say. Your server's processor turns speech into text, and no recording leaves your home. Needs a processor with AVX2, which some low-cost Celeron, Pentium and Atom models don't have. In Home Assistant, add the Wyoming Protocol integration with your server's address and the app's port, then pick crispasr under Speech-to-text in your voice assistant. The port is 10300, or another one shown on the app's page in TrueNAS if 10300 was taken. The first start downloads about 500 MB before the app answers. After you change the language, reload the integration in Home Assistant.",
+    "icon": "speech-to-text/icon.svg",
+    "version": "0.8.61",
+    "categories": [
+      "home-automation"
+    ],
+    "keywords": [
+      "speech to text",
+      "speech",
+      "voice",
+      "home assistant",
+      "wyoming",
+      "assist",
+      "transcription",
+      "crispasr"
+    ],
+    "homepage": "https://github.com/CrispStrobe/CrispASR",
+    "sources": [
+      "https://github.com/CrispStrobe/CrispASR",
+      "https://huggingface.co/cstr/cohere-transcribe-2.0-nano-GGUF"
+    ],
+    "screenshots": []
+  },
+  "script": {
+    "version": "1.0.0",
+    "changeLog": "Speech to text for Home Assistant's voice assistant, on the server's processor"
+  },
+  "requirements": {
+    "locations": [
+      "ApplicationsPerformance"
+    ],
+    "specifications": [
+      "2CORE",
+      "3GB",
+      "2GBRAM"
+    ],
+    "permissions": [
+      "READ_WRITE_LOCATIONS"
+    ],
+    "ports": [
+      10300
+    ],
+    "local_only": true
+  },
+  "installation_questions": [
+    {
+      "question": "Language you speak",
+      "description": "Home Assistant offers this app only for the language you pick here. You can change it later.",
+      "type": "select",
+      "key": "language",
+      "required": true,
+      "default": "en",
+      "options": [
+        {
+          "text": "English",
+          "value": "en"
+        },
+        {
+          "text": "Arabic",
+          "value": "ar"
+        },
+        {
+          "text": "Chinese",
+          "value": "zh"
+        },
+        {
+          "text": "Dutch",
+          "value": "nl"
+        },
+        {
+          "text": "French",
+          "value": "fr"
+        },
+        {
+          "text": "German",
+          "value": "de"
+        },
+        {
+          "text": "Greek",
+          "value": "el"
+        },
+        {
+          "text": "Italian",
+          "value": "it"
+        },
+        {
+          "text": "Japanese",
+          "value": "ja"
+        },
+        {
+          "text": "Korean",
+          "value": "ko"
+        },
+        {
+          "text": "Polish",
+          "value": "pl"
+        },
+        {
+          "text": "Portuguese",
+          "value": "pt"
+        },
+        {
+          "text": "Spanish",
+          "value": "es"
+        },
+        {
+          "text": "Vietnamese",
+          "value": "vi"
+        }
+      ]
+    }
+  ],
+  "ensure_directories_exists": [
+    {
+      "path": "$LOCATION(ApplicationsPerformance)"
+    },
+    {
+      "path": "$LOCATION(ApplicationsPerformance)/speech-to-text/model",
+      "owner": {
+        "user": "apps"
+      }
+    }
+  ],
+  "app_values": {
+    "image": {
+      "repository": "ghcr.io/crispstrobe/crispasr",
+      "tag": "main-1c8cfaab997d4bec962faa0079798219f3af62b8@sha256:c08ae61cf232b2696c8604ce505085c223c5726e85b6a86af81d8ce51edc0ff6",
+      "pull_policy": "missing"
+    },
+    "restart_policy": "unless-stopped",
+    "run_as_custom_user": true,
+    "run_as": {
+      "user": 568,
+      "group": 568
+    },
+    "entrypoint": [
+      "bash",
+      "-c"
+    ],
+    "command": [
+      "grep -qw avx2 /proc/cpuinfo || { echo 'Speech to Text needs a processor with AVX2, and this server has none.'; sleep 60; exit 1; }\ncd /model\nif ! echo '190d17c4cc5eb57cea55d4b8dae41ec1c033c6f7e8a7bd1efcd526d0cc4e9037  model.gguf' | sha256sum -c --status 2>/dev/null; then\n  echo 'Downloading the speech model, about 500 MB.'\n  curl -fL --no-progress-meter --retry 5 -C - -o model.part https://huggingface.co/cstr/cohere-transcribe-2.0-nano-GGUF/resolve/e6ea048e799a67d0d41085ccb48d72f34a6aaecb/cohere-transcribe-2-nano-q8_0.gguf || exit 1\n  echo '190d17c4cc5eb57cea55d4b8dae41ec1c033c6f7e8a7bd1efcd526d0cc4e9037  model.part' | sha256sum -c --status || { rm -f model.part; echo 'The download was damaged and starts again.'; exit 1; }\n  mv -f model.part model.gguf\nfi\nexec crispasr --server -m model.gguf --host 127.0.0.1 --port 8080 --wyoming-port 10300 -t 2 -l \"$language\""
+    ],
+    "envs": [
+      {
+        "name": "language",
+        "value": "$QUESTION(language)"
+      },
+      {
+        "name": "MALLOC_ARENA_MAX",
+        "value": "2"
+      }
+    ],
+    "host_network": false,
+    "ports": [
+      {
+        "bind_mode": "published",
+        "port_number": "$PORT(10300)",
+        "container_port": 10300,
+        "protocol": "tcp",
+        "host_ips": []
+      }
+    ],
+    "storage": [
+      {
+        "type": "host_path",
+        "mount_path": "/model",
+        "host_path_config": {
+          "path": "$LOCATION(ApplicationsPerformance)/speech-to-text/model"
+        }
+      }
+    ],
+    "resources": {
+      "enable_resource_limits": true,
+      "limits": {
+        "cpus": "$CPUS(50%, 2)",
+        "memory": "$MEMORY(25%, 2048)"
+      }
+    }
+  }
+}

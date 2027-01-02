@@ -50,9 +50,9 @@
   ],
   "app_values": {
     "pterodactyl": {
-      "db_password": "$RANDOM_STRING(32)",
-      "db_root_password": "$RANDOM_STRING(32)",
-      "redis_password": "$RANDOM_STRING(32)",
+      "db_password": "$SECRET(db, 32)",
+      "db_root_password": "$SECRET(db_root, 32)",
+      "redis_password": "$SECRET(redis, 32)",
       "app_key": "$RANDOM_STRING(32)",
       "app_url": "http://$SERVER_LAN_IP:$PORT(30162)"
     },
@@ -61,6 +61,14 @@
         "bind_mode": "published",
         "port_number": "$PORT(30162)"
       }
+    },
+    "mariadb": {
+      "password": "$SECRET(db, 32)",
+      "root_password": "$SECRET(db_root, 32)",
+      "data": "$HOST_PATH($LOCATION(ApplicationsPerformance)/pterodactyl-panel/mariadb)"
+    },
+    "redis": {
+      "password": "$SECRET(redis, 32)"
     },
     "storage": {
       "config": "$HOST_PATH($LOCATION(ApplicationsPerformance)/pterodactyl-panel/config)",
