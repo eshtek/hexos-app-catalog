@@ -9,8 +9,8 @@ import { composeScriptProblems } from "./compose";
 const script = JSON.parse(readFileSync(new URL("../pelican.json", import.meta.url), "utf-8"));
 
 describe("Pelican as one app", () => {
-  test("runs the panel and Wings, and passes the compose checks", () => {
-    expect(Object.keys(script.app_values.services)).toEqual(["panel", "wings"]);
+  test("runs the front door, the panel and Wings, and passes the compose checks", () => {
+    expect(Object.keys(script.app_values.services)).toEqual(["web", "panel", "wings"]);
     expect(composeScriptProblems(script, { processed: false })).toEqual([]);
   });
 
@@ -33,8 +33,8 @@ describe("Pelican as one app", () => {
 const pterodactyl = JSON.parse(readFileSync(new URL("../pterodactyl.json", import.meta.url), "utf-8"));
 
 describe("Pterodactyl as one app", () => {
-  test("runs the panel, MariaDB, Valkey and Wings, and passes the compose checks", () => {
-    expect(Object.keys(pterodactyl.app_values.services)).toEqual(["panel", "mariadb", "redis", "wings"]);
+  test("runs the front door, the panel, MariaDB, Valkey and Wings, and passes the compose checks", () => {
+    expect(Object.keys(pterodactyl.app_values.services)).toEqual(["web", "panel", "mariadb", "redis", "wings"]);
     expect(composeScriptProblems(pterodactyl, { processed: false })).toEqual([]);
     expect(pterodactyl.requirements.docker_socket).toBe(true);
   });
