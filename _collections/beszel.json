@@ -1,0 +1,17 @@
+{
+  "type": "collection",
+  "version": 1,
+  "name": "Beszel monitoring",
+  "description": "Sets up Beszel's monitoring Hub and this server's own Agent together. Once both are installed, the Agent enrolls itself with the Hub automatically - no key or token copying needed.",
+  "groups": [
+    {
+      "id": "beszel",
+      "type": "fixed",
+      "title": "Beszel monitoring",
+      "options": [
+        { "app": "beszel-hub", "summary": "The dashboard that collects stats from every agent" },
+        { "app": "beszel-agent", "summary": "Reports this server's own stats to the Hub" }
+      ]
+    }
+  ]
+}
