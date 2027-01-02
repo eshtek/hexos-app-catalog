@@ -1,8 +1,9 @@
 {
   "version": 5,
   "script": {
-    "version": "1.0.0",
-    "changeLog": "Initial script"
+    "version": "1.1.0",
+    "updateCompatibility": ">=1.0.0",
+    "changeLog": "Write the license before the app's first start instead of after, so it boots already licensed and never needs a post-install restart. Also fixes the license landing in a spot tinyMediaManager never actually reads - confirmed live, it was silently ignored there."
   },
   "installation_questions": [
     {
@@ -67,7 +68,7 @@
   "hooks": [
     {
       "id": "set-license",
-      "event": "onAfterInstall",
+      "event": "onBeforeInstall",
       "script": "tiny-media-manager/set_license.ts",
       "entrypoint": "run",
       "timeout": 120,
