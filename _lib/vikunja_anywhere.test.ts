@@ -89,6 +89,14 @@ test("Use its home address moves it back while the Anywhere address is still on,
   expect(b.updates).toBe(2);
 });
 
+test("Use its home address replaces an address the owner typed, and its row says so before the click", async () => {
+  const b = box(OWN, [NAME]);
+  await useHome(b.ctx);
+  expect(b.values.vikunja.url).toBe(HOME);
+  const row = vikunja.hooks.find((hook) => hook.entrypoint === "useHome");
+  expect(row?.summary).toContain("replaces a Web address you entered yourself");
+});
+
 test("an address the owner typed is left alone by the click, and by a follow after a move", async () => {
   const typed = box(OWN, [NAME]);
   await useAnywhere(typed.ctx);
