@@ -107,7 +107,12 @@ apply_collabora() {
       occ_try richdocuments:activate-config --callback-url="$callback"
     else
       occ_try richdocuments:activate-config
-    fi || return 1
+    fi || {
+      # It writes the public address last, so a failed check leaves the owner's in place and the copy isn't needed
+      held=$(office_setting public_wopi_url)
+      [ -z "$shown" ] || [ "\${held%/}" != "$shown" ] || rm -f "$dir/collabora.public"
+      return 1
+    }
   if ! announced=$(office_setting public_wopi_url) && [ -z "$shown" ]; then
     # Nobody saw what activate-config wrote, so a listed address goes over it. One that isn't listed at the
     # next start is then the owner's.
