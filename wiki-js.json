@@ -1,9 +1,31 @@
 {
   "version": 5,
   "script": {
-    "version": "1.0.0",
-    "changeLog": "Initial"
+    "version": "1.0.1",
+    "changeLog": "Asks for the administrator's email and password at install. Wiki.js 3 otherwise starts with the same published login on every server"
   },
+  "installation_questions": [
+    {
+      "question": "Choose the Admin Email",
+      "description": "You sign in to Wiki.js with this email. Only used on installation",
+      "placeholder": "",
+      "type": "text",
+      "key": "ADMIN_EMAIL",
+      "required": true,
+      "default": "admin@example.com",
+      "installonly": true
+    },
+    {
+      "question": "Choose the Admin Password",
+      "description": "Only used on installation",
+      "placeholder": "",
+      "type": "password",
+      "key": "ADMIN_PASS",
+      "required": true,
+      "default": "$RANDOM_STRING(16)",
+      "installonly": true
+    }
+  ],
   "requirements": {
     "locations": ["ApplicationsPerformance", "ApplicationsCapacity"],
     "specifications": ["2CORE", "256MB"],
@@ -23,7 +45,16 @@
   "app_values": {
     "wiki_js": {
       "db_password": "$SECRET(db, 16)",
-      "additional_envs": []
+      "additional_envs": [
+        {
+          "name": "ADMIN_EMAIL",
+          "value": "$QUESTION(ADMIN_EMAIL)"
+        },
+        {
+          "name": "ADMIN_PASS",
+          "value": "$QUESTION(ADMIN_PASS)"
+        }
+      ]
     },
     "network": {
       "http_port": {
