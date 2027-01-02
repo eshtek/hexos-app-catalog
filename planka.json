@@ -1,5 +1,5 @@
 {
-  "version": 5,
+  "version": 6,
   "script": {
     "version": "1.0.0",
     "changeLog": "Initial"
@@ -87,5 +87,22 @@
         "memory": "$MEMORY(10%, 2048)"
       }
     }
-  }
+  },
+  "hooks": [
+    {
+      "id": "anywhere-address",
+      "title": "Enable Anywhere for Planka",
+      "description": "Enabling Anywhere for Planka",
+      "summary": "Planka shows its boards at its Anywhere address too. Attachments and pictures still open only at home.",
+      "kind": "maintain",
+      "events": ["userAction"],
+      "rerun": "converge",
+      "rerunsOn": ["remote-address"],
+      "surfaces": ["card"],
+      "script": "planka/anywhere.ts",
+      "entrypoint": "anywhere",
+      "timeout": 600,
+      "retries": 0
+    }
+  ]
 }
