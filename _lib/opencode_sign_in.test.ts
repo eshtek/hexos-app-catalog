@@ -9,7 +9,11 @@ import { join } from "node:path";
 
 type Script = {
   installation_questions: Array<{ key: string; type: string; default?: unknown; installonly?: boolean }>;
-  app_values: { envs: Array<{ name: string; value: string }> };
+  app_values: {
+    envs: Array<{ name: string; value: string }>;
+    portals: Array<{ path: string }>;
+    storage: Array<{ mount_path: string }>;
+  };
 };
 
 const script = JSON.parse(readFileSync(join(import.meta.dir, "..", "opencode.json"), "utf-8")) as Script;
@@ -31,4 +35,13 @@ describe("OpenCode's sign-in", () => {
   test("the password is still the password question", () => {
     expect(env("OPENCODE_SERVER_PASSWORD")).toBe("$QUESTION(password)");
   });
+});
+
+// OpenCode's home page offers no folder but its own hidden settings folders, so an owner had to know to
+// type /workspace. Its address for a new chat in a folder starts with that folder in base64.
+test("the app opens on a new chat in the workspace folder", () => {
+  const [, folder, page] = script.app_values.portals[0]!.path.split("/");
+  expect(Buffer.from(folder!, "base64").toString()).toBe("/workspace");
+  expect(page).toBe("session");
+  expect(script.app_values.storage.map((each) => each.mount_path)).toContain("/workspace");
 });

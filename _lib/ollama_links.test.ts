@@ -14,15 +14,15 @@ import type { ContextMount, HookContext } from "./hook_context";
 const real = { ...fs };
 /** Owner changes need root, so the test only records them. */
 const owned: string[] = [];
-/** When set, a save writes half the file and then fails, as a full disk would. */
-let failingWrites = false;
+/** When set, a save (or only one to a path with this in it) writes half the file and then fails, as a full disk would. */
+let failingWrites: boolean | string = false;
 mock.module("node:fs", () => ({
   ...real,
   chownSync: (path: string) => {
     owned.push(path);
   },
   writeFileSync: (path: string, data: string, options?: fs.WriteFileOptions) => {
-    if (!failingWrites) return real.writeFileSync(path, data, options);
+    if (typeof failingWrites === "string" ? !path.includes(failingWrites) : !failingWrites) return real.writeFileSync(path, data, options);
     real.writeFileSync(path, String(data).slice(0, String(data).length / 2), options);
     throw new Error("ENOSPC: no space left on device");
   },
@@ -47,6 +47,9 @@ const MODEL = "llama3.2:3b";
 
 class Skipped extends Error {}
 
+/** The ids of running containers, or "unreadable" when Docker can't be read. */
+type Containers = string[] | "unreadable";
+
 interface Options {
   mounts?: ContextMount[];
   /** What Ollama lists, or "down" when it doesn't answer. */
@@ -56,6 +59,10 @@ interface Options {
   /** The context Ollama runs at, which a box from before it doesn't say. */
   contextLength?: number;
   baseUrl?: string;
+  /** The app's running containers, ["a"] unless given, or what each read answers in turn, the last from then on. "missing" is a server from before they could be read. */
+  containers?: Containers | "missing" | { reads: Containers[] };
+  /** Refuses the app's restart. */
+  refuseRestart?: boolean;
   /** Another app's API, by host. */
   apps?: Record<string, (path: string, init?: RequestInit) => Response>;
 }
@@ -63,6 +70,8 @@ interface Options {
 function harness(options: Options = {}) {
   const checkpoints: string[] = [];
   let restarts = 0;
+  const { containers = ["a"] } = options;
+  const reads = typeof containers === "object" && "reads" in containers ? [...containers.reads] : [containers as Containers];
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(input instanceof Request ? input.url : String(input));
     if (url.host === "ollama.test:30068") {
@@ -95,8 +104,18 @@ function harness(options: Options = {}) {
       checkpoints.push(`skipped:${id}`);
     },
     restartApp: async () => {
+      if (options.refuseRestart) throw new Error("This app can't restart right now");
       restarts++;
     },
+    ...(containers === "missing"
+      ? {}
+      : {
+          appContainers: async () => {
+            const read = reads.length > 1 ? reads.shift() : reads[0];
+            if (!Array.isArray(read)) throw new Error("Docker answered 500");
+            return read.map((id) => ({ id }));
+          },
+        }),
     sleep: async () => {},
     log: () => {},
     fail: (message: string) => {
@@ -489,7 +508,7 @@ describe("OpenCode's link to Ollama", () => {
     const mine = { name: "Mine", limit: { context: 8192, output: 1024 } };
     const { folder, mounts } = openCode({ "opencode.json": JSON.stringify({ provider: { ollama: { models: { [MODEL]: mine } } } }, null, 2) });
     await connectOpenCode(harness({ mounts }).ctx);
-    expect(JSON.parse(real.readFileSync(join(folder, "opencode.json"), "utf-8")).provider.ollama.models[MODEL]).toEqual(mine);
+    expect(JSON.parse(real.readFileSync(join(folder, "opencode.json"), "utf-8")).provider.ollama.models[MODEL].limit).toEqual(mine.limit);
   });
 
   test.each([0, -1, 65536.5])("a context that isn't a whole number of tokens (%d) is left out", async (contextLength) => {
@@ -504,6 +523,49 @@ describe("OpenCode's link to Ollama", () => {
     expect(JSON.parse(real.readFileSync(join(folder, "opencode.json"), "utf-8")).provider.ollama.models).toEqual({
       "qwen3:8b": { name: "qwen3:8b", limit: { context: 32768, output: 8192 } },
     });
+  });
+
+  /** What the link of script 1.0.1 wrote at 16K, with this model's own options when given. */
+  const linkedAt16K = (options?: Record<string, unknown>) =>
+    `${JSON.stringify(
+      {
+        $schema: "https://opencode.ai/config.json",
+        provider: {
+          ollama: {
+            npm: "@ai-sdk/openai-compatible",
+            name: "Ollama",
+            options: { baseURL: `${OLLAMA}/v1` },
+            models: { [MODEL]: { name: MODEL, ...(options ? { options } : {}), limit: { context: 16384, output: 4096 } } },
+          },
+        },
+        model: `ollama/${MODEL}`,
+      },
+      null,
+      2,
+    )}\n`;
+
+  // HexOS runs the link by itself too, when HexOS Compute takes the card or gives it back
+  test("an OpenCode linked before this update isn't rewritten or restarted by a run with nothing new", async () => {
+    const { folder, mounts } = openCode({ "opencode.jsonc": linkedAt16K() });
+    const { ctx, checkpoints, restarts } = harness({ mounts, contextLength: 16384 });
+    await connectOpenCode(ctx);
+    expect(real.readFileSync(join(folder, "opencode.jsonc"), "utf-8")).toBe(linkedAt16K());
+    expect(folderFiles(folder)).toEqual(["opencode.jsonc"]);
+    expect(restarts()).toBe(0);
+    expect(checkpoints).toEqual(["locate", "skipped:configure"]);
+  });
+
+  test("how much the owner has the model think stays when the context changes, beside its other options", async () => {
+    const options = { reasoningEffort: "high", temperature: 0.2 };
+    const { folder, mounts } = openCode({ "opencode.jsonc": linkedAt16K(options) });
+    const { ctx, restarts } = harness({ mounts, contextLength: 65536 });
+    await connectOpenCode(ctx);
+    expect(JSON.parse(real.readFileSync(join(folder, "opencode.jsonc"), "utf-8")).provider.ollama.models[MODEL]).toEqual({
+      name: MODEL,
+      options,
+      limit: { context: 65536, output: 16384 },
+    });
+    expect(restarts()).toBe(1);
   });
 
   test("a run with the same context writes nothing and doesn't restart OpenCode", async () => {
@@ -541,6 +603,189 @@ describe("OpenCode's link to Ollama", () => {
     expect(real.readFileSync(join(folder, "opencode.jsonc"), "utf-8")).toBe(SEEDED);
     expect(folderFiles(folder)).not.toContain("opencode.jsonc.hexos-tmp");
     expect(restarts()).toBe(0);
+  });
+
+  const NOTE = ".hexos-restart.json";
+  const RESTART_IT = "OpenCode's settings are saved, but it hasn't restarted to use them. Stop and start OpenCode in HexOS, then run this again.";
+  const UNREADABLE = "HexOS couldn't check whether OpenCode is running, so it changed nothing. Run this again.";
+
+  describe("a restart that was refused after the save", () => {
+
+    /** OpenCode with new settings saved while container "a" ran, and its restart refused. */
+    async function refused(containers: Options["containers"] = ["a"]) {
+      const made = openCode({ "opencode.jsonc": SEEDED });
+      await expect(connectOpenCode(harness({ mounts: made.mounts, containers, refuseRestart: true }).ctx)).rejects.toThrow("This app can't restart right now");
+      expect(folderFiles(made.folder)).toContain(NOTE);
+      return { ...made, path: join(made.folder, "opencode.jsonc") };
+    }
+
+    test("a later run, the owner's or HexOS's own, restarts nothing and says to restart OpenCode until it has", async () => {
+      const { folder, path, mounts } = await refused();
+      const text = real.readFileSync(path, "utf-8");
+      for (let run = 0; run < 2; run++) {
+        const again = harness({ mounts, containers: ["a"] });
+        await expect(connectOpenCode(again.ctx)).rejects.toThrow(RESTART_IT);
+        expect(again.restarts()).toBe(0);
+      }
+      expect(real.readFileSync(path, "utf-8")).toBe(text);
+      expect(folderFiles(folder)).toContain(NOTE);
+    });
+
+    test.each([
+      ["restarted since", ["b"]],
+      ["stopped", []],
+    ])("once OpenCode has %s, the next run restarts nothing and drops the note", async (_, containers) => {
+      const { folder, mounts } = await refused();
+      const { ctx, checkpoints, restarts } = harness({ mounts, containers });
+      await connectOpenCode(ctx);
+      expect(restarts()).toBe(0);
+      expect(checkpoints).toEqual(["locate", "skipped:configure"]);
+      expect(folderFiles(folder)).not.toContain(NOTE);
+    });
+
+    test("containers that can't be read restart nothing and keep the note", async () => {
+      const { folder, mounts } = await refused();
+      const { ctx, restarts } = harness({ mounts, containers: "unreadable" });
+      await expect(connectOpenCode(ctx)).rejects.toThrow(RESTART_IT);
+      expect(restarts()).toBe(0);
+      expect(folderFiles(folder)).toContain(NOTE);
+    });
+
+    test("a container that started on the old settings just before the save isn't taken for a restart", async () => {
+      const { folder, mounts } = await refused({ reads: [["a"], ["b"]] });
+      const again = harness({ mounts, containers: ["b"] });
+      await expect(connectOpenCode(again.ctx)).rejects.toThrow(RESTART_IT);
+      expect(again.restarts()).toBe(0);
+      const restarted = harness({ mounts, containers: ["c"] });
+      await connectOpenCode(restarted.ctx);
+      expect(restarted.restarts()).toBe(0);
+      expect(folderFiles(folder)).not.toContain(NOTE);
+    });
+
+    test("new settings while the containers can't be read change nothing, restart nothing and keep the note", async () => {
+      const { folder, path, mounts } = await refused();
+      const [text, note] = [real.readFileSync(path, "utf-8"), real.readFileSync(join(folder, NOTE), "utf-8")];
+      const { ctx, restarts } = harness({ mounts, wanted: "gemma4:12b", containers: "unreadable" });
+      await expect(connectOpenCode(ctx)).rejects.toThrow(UNREADABLE);
+      expect(restarts()).toBe(0);
+      expect(real.readFileSync(path, "utf-8")).toBe(text);
+      expect(real.readFileSync(join(folder, NOTE), "utf-8")).toBe(note);
+    });
+
+    test("what the owner changed in the settings since stays", async () => {
+      const { path, mounts } = await refused();
+      const text = JSON.stringify({ ...JSON.parse(real.readFileSync(path, "utf-8")), theme: "tokyonight" }, null, 2);
+      real.writeFileSync(path, text);
+      await expect(connectOpenCode(harness({ mounts, containers: ["a"] }).ctx)).rejects.toThrow(RESTART_IT);
+      expect(real.readFileSync(path, "utf-8")).toBe(text);
+    });
+
+    test("a save that fails keeps the note from before", async () => {
+      const { folder, path, mounts } = await refused();
+      const [text, note] = [real.readFileSync(path, "utf-8"), real.readFileSync(join(folder, NOTE), "utf-8")];
+      failingWrites = "opencode.jsonc";
+      await expect(connectOpenCode(harness({ mounts, containers: ["a", "b"], contextLength: 32768 }).ctx)).rejects.toThrow("so they're as they were");
+      expect(real.readFileSync(path, "utf-8")).toBe(text);
+      expect(real.readFileSync(join(folder, NOTE), "utf-8")).toBe(note);
+    });
+  });
+
+  test("a restart that worked leaves no note, and a run that changes nothing after it is a no-op", async () => {
+    const { folder, mounts } = openCode({ "opencode.jsonc": SEEDED });
+    const first = harness({ mounts, containers: ["a"] });
+    await connectOpenCode(first.ctx);
+    expect(first.restarts()).toBe(1);
+    expect(folderFiles(folder)).toEqual(["opencode.jsonc", "opencode.jsonc.hexos-bak"]);
+    const second = harness({ mounts, containers: ["b"] });
+    await connectOpenCode(second.ctx);
+    expect(second.restarts()).toBe(0);
+    expect(second.checkpoints).toEqual(["locate", "skipped:configure"]);
+  });
+
+  test("an OpenCode the owner stopped gets the settings and isn't started", async () => {
+    const { folder, mounts } = openCode({ "opencode.jsonc": SEEDED });
+    const { ctx, checkpoints, restarts } = harness({ mounts, containers: [] });
+    await connectOpenCode(ctx);
+    expect(JSON.parse(real.readFileSync(join(folder, "opencode.jsonc"), "utf-8")).model).toBe(`ollama/${MODEL}`);
+    expect(restarts()).toBe(0);
+    expect(checkpoints).toEqual(["locate", "configure"]);
+    expect(folderFiles(folder)).toEqual(["opencode.jsonc", "opencode.jsonc.hexos-bak"]);
+  });
+
+  test.each([
+    ["the note can't be written", ".hexos-restart.json"],
+    ["the save fails", "opencode.jsonc"],
+  ])("when %s, the settings stay as they were, no note is left and nothing restarts", async (_, failing) => {
+    const { folder, mounts } = openCode({ "opencode.jsonc": SEEDED });
+    const { ctx, restarts } = harness({ mounts, containers: ["a"] });
+    failingWrites = failing;
+    await expect(connectOpenCode(ctx)).rejects.toThrow("HexOS couldn't save OpenCode's settings, so they're as they were");
+    expect(real.readFileSync(join(folder, "opencode.jsonc"), "utf-8")).toBe(SEEDED);
+    expect(folderFiles(folder).filter((name) => name.startsWith(".hexos") || name.endsWith("-tmp"))).toEqual([]);
+    expect(restarts()).toBe(0);
+  });
+
+  test("the first settings aren't written while the containers can't be read, and nothing restarts", async () => {
+    const { folder, mounts } = openCode({ "opencode.jsonc": SEEDED });
+    const { ctx, restarts } = harness({ mounts, containers: "unreadable" });
+    await expect(connectOpenCode(ctx)).rejects.toThrow(UNREADABLE);
+    expect(real.readFileSync(join(folder, "opencode.jsonc"), "utf-8")).toBe(SEEDED);
+    expect(folderFiles(folder)).toEqual(["opencode.jsonc"]);
+    expect(restarts()).toBe(0);
+  });
+
+  test("containers that can't be read after the save restart nothing, and the owner's restart settles it", async () => {
+    const { folder, mounts } = openCode({ "opencode.jsonc": SEEDED });
+    const { ctx, restarts } = harness({ mounts, containers: { reads: [["a"], "unreadable"] } });
+    await expect(connectOpenCode(ctx)).rejects.toThrow(RESTART_IT);
+    expect(restarts()).toBe(0);
+    await expect(connectOpenCode(harness({ mounts, containers: ["a"] }).ctx)).rejects.toThrow(RESTART_IT);
+    const after = harness({ mounts, containers: ["b"] });
+    await connectOpenCode(after.ctx);
+    expect(after.restarts()).toBe(0);
+    expect(folderFiles(folder)).not.toContain(NOTE);
+  });
+
+  test("an OpenCode that stops just before the save isn't started", async () => {
+    const { folder, mounts } = openCode({ "opencode.jsonc": SEEDED });
+    const { ctx, restarts } = harness({ mounts, containers: { reads: [["a"], []] } });
+    await connectOpenCode(ctx);
+    expect(restarts()).toBe(0);
+    expect(folderFiles(folder)).not.toContain(NOTE);
+  });
+
+  describe("a server that can't list containers", () => {
+    const UPDATE = "This server's HexOS needs an update first. Try again after it updates.";
+
+    test("succeeds when there's nothing to change and no restart is owed", async () => {
+      const { folder, mounts } = openCode({ "opencode.jsonc": SEEDED });
+      await connectOpenCode(harness({ mounts }).ctx);
+      const text = real.readFileSync(join(folder, "opencode.jsonc"), "utf-8");
+      const { ctx, checkpoints, restarts } = harness({ mounts, containers: "missing" });
+      await connectOpenCode(ctx);
+      expect(checkpoints).toEqual(["locate", "skipped:configure"]);
+      expect(restarts()).toBe(0);
+      expect(real.readFileSync(join(folder, "opencode.jsonc"), "utf-8")).toBe(text);
+    });
+
+    test("is told to update when there are new settings, and nothing is written", async () => {
+      const { folder, mounts } = openCode({ "opencode.jsonc": SEEDED });
+      const { ctx, restarts } = harness({ mounts, containers: "missing" });
+      await expect(connectOpenCode(ctx)).rejects.toThrow(UPDATE);
+      expect(restarts()).toBe(0);
+      expect(folderFiles(folder)).toEqual(["opencode.jsonc"]);
+      expect(real.readFileSync(join(folder, "opencode.jsonc"), "utf-8")).toBe(SEEDED);
+    });
+
+    test("is told to update while a restart is owed, and the note stays", async () => {
+      const { folder, mounts } = openCode({ "opencode.jsonc": SEEDED });
+      await expect(connectOpenCode(harness({ mounts, refuseRestart: true }).ctx)).rejects.toThrow("This app can't restart right now");
+      const note = real.readFileSync(join(folder, NOTE), "utf-8");
+      const { ctx, restarts } = harness({ mounts, containers: "missing" });
+      await expect(connectOpenCode(ctx)).rejects.toThrow(UPDATE);
+      expect(restarts()).toBe(0);
+      expect(real.readFileSync(join(folder, NOTE), "utf-8")).toBe(note);
+    });
   });
 
   test("an Ollama that doesn't answer fails with what to do, and nothing is written", async () => {
