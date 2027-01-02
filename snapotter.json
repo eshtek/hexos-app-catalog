@@ -1,8 +1,8 @@
 {
   "version": 5,
   "script": {
-    "version": "1.0.0",
-    "changeLog": "Initial Script"
+    "version": "1.0.1",
+    "changeLog": "SnapOtter gets the server's graphics card, up to 4 cores or a quarter of them, and a fifth of its memory"
   },
   "installation_questions": [
     {
@@ -90,14 +90,14 @@
           "name": "SKIP_MUST_CHANGE_PASSWORD",
           "value": "true"
         }
-      ],
+      ]
+    },
     "resources": {
       "gpus": "$GPU_CONFIG()",
       "limits": {
-        "cpus": 4,
+        "cpus": "$CPUS(25%, 4)",
         "memory": "$MEMORY(20%, 4096)"
       }
     }
   }
-}
 }
