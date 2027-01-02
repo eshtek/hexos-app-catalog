@@ -28,6 +28,27 @@ describe("Pelican as one app", () => {
   });
 });
 
+// Pelican Panel as the older separate app. Launch opens what the script lists under portals, so the
+// portal has to be there and follow the port the panel is published on. The panel sends every visitor
+// to the home address in APP_URL, so HexOS must not offer it an Anywhere address.
+describe("Pelican Panel as a separate app", () => {
+  const panel = JSON.parse(readFileSync(new URL("../pelican-panel.json", import.meta.url), "utf-8"));
+
+  test("Launch opens the port the panel is published on", () => {
+    const [published] = panel.app_values.ports;
+    expect(published.port_number).toMatch(/^\$PORT\(\d+\)$/);
+    expect(panel.app_values.portals).toEqual([
+      { name: "Web UI", scheme: "http", use_node_ip: true, host: "", port: published.port_number, path: "/" },
+    ]);
+  });
+
+  test("is kept to the home network while its links use the home address", () => {
+    const appUrl = panel.app_values.envs.find((env: { name: string }) => env.name === "APP_URL").value;
+    expect(appUrl).toContain("$SERVER_LAN_IP");
+    expect(panel.requirements.local_only).toBe(true);
+  });
+});
+
 // Pterodactyl as one app: the panel, its database and cache, and Wings, with one database password
 // the panel and MariaDB share through $SECRET.
 const pterodactyl = JSON.parse(readFileSync(new URL("../pterodactyl.json", import.meta.url), "utf-8"));
