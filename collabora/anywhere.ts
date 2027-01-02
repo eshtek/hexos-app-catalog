@@ -23,10 +23,12 @@ import type { HookContext } from "../_lib/hook_context";
  * Collabora lets only its own address and the files app's home address embed it. The other apps'
  * Anywhere names are beside its own, so it is also told to let those in. Collabora adds up every
  * `frame-ancestors` it is given, so one of the owner's is never added to: it has to let those names in
- * already, or the step changes nothing. Read at Collabora 26.04.
+ * already, or the step changes nothing. The owner's can be the very text HexOS would add, so what HexOS
+ * added is kept in `HEXOS_ANYWHERE_POLICY`, and only that is taken out again. Read at Collabora 26.04.
  */
 
 const MARKER = "HEXOS_ANYWHERE";
+const ADDED = "HEXOS_ANYWHERE_POLICY";
 const TERMINATION = "--o:ssl.termination=";
 const POLICY = "content_security_policy";
 const HOSTNAME = /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?){2,}$/i;
@@ -40,7 +42,8 @@ export type Values = Record<string, unknown> & {
 /** The first name that is a plain hostname. */
 export const nameOf = (names: readonly string[]) => names.find((name) => HOSTNAME.test(name))?.toLowerCase();
 
-export const movedTo = (values: Values) => values.collabora?.additional_envs?.find((env) => env.name === MARKER)?.value;
+const envOf = (values: Values, name: string) => values.collabora?.additional_envs?.find((env) => env.name === name)?.value;
+export const movedTo = (values: Values) => envOf(values, MARKER);
 
 /** An address by its name alone when it is an https one. */
 const plain = (address: string) => address.toLowerCase().replace(/:443$/, "");
@@ -60,11 +63,10 @@ const beside = (name: string) => `https://*.${name.slice(name.indexOf(".") + 1)}
 /** Lets them embed Collabora. */
 const embed = (name: string) => `frame-ancestors ${beside(name)}`;
 
-/** The policy without the part written here. */
+/** The policy without the part HexOS added. */
 function ownersPolicy(values: Values): string[] {
-  const before = movedTo(values);
-  const policy = values.collabora?.additional_envs?.find((env) => env.name === POLICY)?.value ?? "";
-  return policy.split(";").map((part) => part.trim()).filter((part) => part && !(before && part === embed(before)));
+  const added = envOf(values, ADDED);
+  return (envOf(values, POLICY) ?? "").split(";").map((part) => part.trim()).filter((part) => part && part !== added);
 }
 
 /** Who the owner lets embed Collabora, or undefined when they set no such list. */
@@ -75,7 +77,7 @@ function ownersAncestors(values: Values): string[] | undefined {
 
 function set(values: Values, serverName: string, https: boolean, name?: string) {
   const kept = ownersPolicy(values);
-  const added = name && !ownersAncestors(values) ? [embed(name)] : [];
+  const added = name && !ownersAncestors(values) ? embed(name) : undefined;
   const collabora = (values.collabora ??= {});
   collabora.server_name = serverName;
   const params = collabora.extra_params ?? [];
@@ -84,7 +86,8 @@ function set(values: Values, serverName: string, https: boolean, name?: string) 
     ? params.map((param) => (param.startsWith(TERMINATION) ? termination : param))
     : [...params, termination];
   const envs = collabora.additional_envs ?? [];
-  collabora.additional_envs = withEnv(withEnv(envs, MARKER, name), POLICY, [...kept, ...added].join("; "));
+  const policy = (added ? [...kept, added] : kept).join("; ");
+  collabora.additional_envs = withEnv(withEnv(withEnv(envs, MARKER, name), ADDED, added), POLICY, policy);
 }
 
 /** With its port, since TrueNAS's chart adds Collabora's own port to a name that has none. */

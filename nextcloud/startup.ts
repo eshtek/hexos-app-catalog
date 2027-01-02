@@ -51,7 +51,9 @@ note_set() { [ -z "$1" ] || was_set "$1" || printf '%s\\n' "$1" >>"$dir/collabor
 # the visitor's Anywhere address, where Require sign-in refuses it. collabora.set lists every address
 # set here, so one the owner typed is told apart and kept.
 # richdocuments writes public_wopi_url itself, from what Collabora announces, each time activate-config
-# runs or its settings are saved. So that value is listed too, and one the owner typed is put back after.
+# runs or its settings are saved. So that value is listed too. One that isn't listed may be the owner's:
+# it waits in collabora.public from before activate-config until it is read back, so a run that stops in
+# between still puts it back at the next start.
 apply_collabora() {
   url=$(value_of "$1" url)
   [ -n "$url" ] || return 1
@@ -62,6 +64,7 @@ apply_collabora() {
   app_on richdocuments || return 1
   current=$(office_setting wopi_url)
   applied=$(value_of "$dir/collabora.applied" url 2>/dev/null)
+  applied_public=$(value_of "$dir/collabora.applied" public 2>/dev/null)
   case "\${current%/}" in
     "" | "\${url%/}" | "\${applied%/}") ;;
     # Nextcloud's own built-in editor, which the link has always replaced
@@ -75,12 +78,18 @@ apply_collabora() {
       fi
       ;;
   esac
-  shown=$(office_setting public_wopi_url)
+  shown=$(cat "$dir/collabora.public" 2>/dev/null)
+  [ -n "$shown" ] || shown=$(office_setting public_wopi_url)
   shown=\${shown%/}
   # Without an editor of its own, or with the built-in one, Nextcloud's public address is only a leftover
   case "\${current%/}" in "" | */richdocumentscode*) shown= ;; esac
-  case "$shown" in "\${url%/}" | "\${applied%/}" | "\${public%/}") shown= ;; esac
+  case "$shown" in "\${url%/}" | "\${applied%/}" | "\${public%/}" | "\${applied_public%/}") shown= ;; esac
   if was_set "$shown"; then shown=; fi
+  if [ -n "$shown" ]; then
+    printf '%s\\n' "$shown" >"$dir/collabora.public" || return 1
+  else
+    rm -f "$dir/collabora.public"
+  fi
   typed=$(office_setting wopi_callback_url)
   if [ -n "$typed" ] && ! was_set "$typed"; then callback=$typed; else note_set "$callback"; fi
   note_set "\${url%/}"
@@ -97,10 +106,16 @@ apply_collabora() {
       occ_try richdocuments:activate-config
     fi || return 1
   announced=$(office_setting public_wopi_url)
+  if [ -n "$shown" ] && [ "$shown" = "\${announced%/}" ]; then
+    rm -f "$dir/collabora.public"
+    return 0
+  fi
   note_set "\${announced%/}"
-  if [ -z "$shown" ] || [ "$shown" = "\${announced%/}" ]; then return 0; fi
-  echo "kept the public editor address set in Nextcloud"
-  occ_try config:app:set richdocuments public_wopi_url --value="$shown" && printf '%s\\n' "$shown" >"$dir/collabora.kept"
+  [ -n "$shown" ] || return 0
+  occ_try config:app:set richdocuments public_wopi_url --value="$shown"
+  [ "$(office_setting public_wopi_url)" = "$shown" ] || return 1
+  echo "kept the public editor address found in Nextcloud"
+  mv "$dir/collabora.public" "$dir/collabora.kept"
 }
 
 # Euro-Office's and ONLYOFFICE's apps are the same with another name. The office's secret waits
@@ -539,7 +554,7 @@ async function apply(ctx: HookContext, mount: ContextMount, { file, wanted, secr
       ctx.fail(unfinished, log ? [{ label: "Reason", value: log }] : []);
     }
     const kept = readText(`${state}/${file}.kept`)?.trim();
-    if (kept) said = `Documents still load from ${kept}, the public address you set in Nextcloud. HexOS left it as it is.`;
+    if (kept) said = `Documents still load from ${kept}, a public address in Nextcloud that HexOS has no record of setting, so HexOS left it as it is.`;
   }
   await ctx.emitCheckpoint("confirm", said);
 }

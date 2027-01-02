@@ -21,6 +21,8 @@ const NAME = "collabora.k7q2m9.example.com";
 const RENAMED = "office.k7q2m9.example.com";
 const NEXTCLOUD = "http://10.0.0.5:30027";
 const EMBED = { name: "content_security_policy", value: "frame-ancestors https://*.k7q2m9.example.com" };
+/** What a Collabora HexOS moved has: where it went, and the policy HexOS added. */
+const MOVED = (name: string) => [{ name: "HEXOS_ANYWHERE", value: name }, { name: "HEXOS_ANYWHERE_POLICY", value: EMBED.value }, EMBED];
 
 const realFetch = globalThis.fetch;
 const dirs: string[] = [];
@@ -41,15 +43,25 @@ function server() {
   const bin = `${base}/bin`;
   for (const dir of [occ, bin]) mkdirSync(dir, { recursive: true });
   // Keeps each setting as a file, as occ would. activate-config clears the callback address and writes
-  // what Collabora announces over the public one, as richdocuments' does
+  // what Collabora announces over the public one, as richdocuments' does. `once` is a fault the next call meets
   const php = `#!/bin/sh
+once() { rm "${base}/once-$1" 2>/dev/null; }
 [ "$1" = "-r" ] && exit 0
 shift
 echo "$*" >>"${base}/occ.log"
 case "$1" in
   config:app:get) cat "${occ}/$3" 2>/dev/null || exit 1 ;;
-  config:app:set) printf '%s' "\${4#--value=}" >"${occ}/$3" ;;
-  richdocuments:activate-config) printf '%s' "\${2#--callback-url=}" >"${occ}/wopi_callback_url"; cat "${base}/announced" >"${occ}/public_wopi_url" ;;
+  config:app:set)
+    if [ "$3" = public_wopi_url ]; then
+      once restore-fails && exit 1
+      once restore-lost && exit 0
+    fi
+    printf '%s' "\${4#--value=}" >"${occ}/$3" ;;
+  richdocuments:activate-config)
+    printf '%s' "\${2#--callback-url=}" >"${occ}/wopi_callback_url"
+    once activate-keeps && exit 0
+    cat "${base}/announced" >"${occ}/public_wopi_url"
+    once activate-fails && exit 1 ;;
   config:system:get) cat "${occ}/$2" 2>/dev/null || { [ "$2" = trusted_domains ] && echo localhost; } ;;
   config:system:set) echo "\${4#--value=}" >>"${occ}/$2" ;;
 esac
@@ -79,6 +91,9 @@ exit 0
     messages: [] as string[],
     setting: (key: string) => (existsSync(`${occ}/${key}`) ? readFileSync(`${occ}/${key}`, "utf-8") : ""),
     type: (key: string, value: string) => writeFileSync(`${occ}/${key}`, value),
+    /** One fault of occ: activate-config fails or keeps the public address, or its restore fails or is lost. */
+    once: (fault: "activate-fails" | "activate-keeps" | "restore-fails" | "restore-lost") => writeFileSync(`${base}/once-${fault}`, ""),
+    file: (name: string) => (existsSync(`${base}/hexos/${name}`) ? readFileSync(`${base}/hexos/${name}`, "utf-8") : undefined),
   };
   globalThis.fetch = (async (input: RequestInfo | URL) => {
     const url = new URL(String(input));
@@ -159,7 +174,7 @@ describe("Collabora's address", () => {
     expect(box.values.collabora).toEqual({
       server_name: `${NAME}:443`,
       extra_params: ["--o:welcome.enable=false", "--o:ssl.termination=true"],
-      additional_envs: [{ name: "HEXOS_ANYWHERE", value: NAME }, EMBED],
+      additional_envs: MOVED(NAME),
     });
     expect(box.messages.at(-1)).toContain("Run Connect to Collabora from Nextcloud's Connections tab");
   });
@@ -195,7 +210,7 @@ describe("Collabora's address", () => {
       for (const hook of marked ? [useAnywhere, follow, useHome] : [useAnywhere, useHome]) {
         const box = await linked();
         box.values.collabora.server_name = address;
-        if (marked) box.values.collabora.additional_envs = [{ name: "HEXOS_ANYWHERE", value: NAME }, EMBED];
+        if (marked) box.values.collabora.additional_envs = MOVED(NAME);
         await hook(box.ctx.collabora);
         expect(box.updates).toBe(0);
         expect(box.values.collabora.server_name).toBe(address);
@@ -240,7 +255,7 @@ describe("Collabora's address", () => {
     box.names.collabora = [RENAMED];
     await follow(box.ctx.collabora);
     expect(box.values.collabora.server_name).toBe(`${RENAMED}:443`);
-    expect(box.values.collabora.additional_envs).toEqual([{ name: "HEXOS_ANYWHERE", value: RENAMED }, EMBED]);
+    expect(box.values.collabora.additional_envs).toEqual(MOVED(RENAMED));
     box.names.collabora = [];
     await follow(box.ctx.collabora);
     expect(box.values.collabora).toEqual({ server_name: HOME, extra_params: ["--o:welcome.enable=false", "--o:ssl.termination=false"], additional_envs: [] });
@@ -291,6 +306,24 @@ describe("Collabora's address", () => {
     expect(box.messages.at(-1)).toContain("nothing was changed");
     await useHome(box.ctx.collabora);
     expect(box.values.collabora.additional_envs).toEqual([owners]);
+  });
+
+  test.each([
+    ["the button", (box: Awaited<ReturnType<typeof linked>>) => useHome(box.ctx.collabora)],
+    ["turning the address off", (box: Awaited<ReturnType<typeof linked>>) => {
+      box.names.collabora = [];
+      return follow(box.ctx.collabora);
+    }],
+  ])("a frame-ancestors of the owner's that is exactly what HexOS would add stays after a rename and the way home by %s", async (_way, goHome) => {
+    const box = await linked();
+    box.values.collabora.additional_envs = [EMBED];
+    await useAnywhere(box.ctx.collabora);
+    expect(box.values.collabora.additional_envs).toEqual([EMBED, { name: "HEXOS_ANYWHERE", value: NAME }]);
+    box.names.collabora = [RENAMED];
+    await follow(box.ctx.collabora);
+    await goHome(box);
+    expect(box.values.collabora.server_name).toBe(HOME);
+    expect(box.values.collabora.additional_envs).toEqual([EMBED]);
   });
 
   test("the way back keeps the https OpenCloud needs", async () => {
@@ -507,7 +540,7 @@ describe("Nextcloud's link to Collabora", () => {
     await connect(box.ctx.nextcloud);
     expect(box.setting("public_wopi_url")).toBe("https://office.owner.example");
     expect(box.setting("wopi_callback_url")).toBe(NEXTCLOUD);
-    expect(box.messages.at(-1)).toBe("Documents still load from https://office.owner.example, the public address you set in Nextcloud. HexOS left it as it is.");
+    expect(box.messages.at(-1)).toBe("Documents still load from https://office.owner.example, a public address in Nextcloud that HexOS has no record of setting, so HexOS left it as it is.");
     await useHome(box.ctx.collabora);
     await connect(box.ctx.nextcloud);
     expect(box.setting("public_wopi_url")).toBe("https://office.owner.example");
@@ -524,6 +557,49 @@ describe("Nextcloud's link to Collabora", () => {
     await useAnywhere(box.ctx.collabora);
     await connect(box.ctx.nextcloud);
     expect(box.setting("public_wopi_url")).toBe(`https://${NAME}`);
+  });
+
+  test.each([
+    ["activate-config writes the announced address and then fails", "activate-fails"],
+    ["the restore fails", "restore-fails"],
+    ["the restore reports success and saves nothing", "restore-lost"],
+  ] as const)("when %s, the owner's public address is put back at the next start", async (_case, fault) => {
+    const box = await linked();
+    box.type("public_wopi_url", "https://office.owner.example");
+    await useAnywhere(box.ctx.collabora);
+    box.once(fault);
+    await expect(connect(box.ctx.nextcloud)).rejects.toThrow("didn't finish connecting");
+    expect(box.setting("public_wopi_url")).toBe(`https://${NAME}`);
+    expect(box.file("collabora.public")).toBe("https://office.owner.example\n");
+    await (box.ctx.nextcloud.restartApp as () => Promise<void>)();
+    expect(box.setting("public_wopi_url")).toBe("https://office.owner.example");
+    expect(box.file("collabora.applied")).toContain(`public=https://${NAME}`);
+    expect(box.file("collabora.public")).toBeUndefined();
+  });
+
+  test("a public address activate-config leaves in place isn't listed as HexOS's, so a later rename keeps it", async () => {
+    const box = await linked();
+    box.type("public_wopi_url", "https://office.owner.example");
+    await useAnywhere(box.ctx.collabora);
+    box.once("activate-keeps");
+    await connect(box.ctx.nextcloud);
+    expect(box.file("collabora.set")).not.toContain("office.owner.example");
+    expect(box.file("collabora.public")).toBeUndefined();
+    box.names.collabora = [RENAMED];
+    await follow(box.ctx.collabora);
+    await connect(box.ctx.nextcloud);
+    expect(box.setting("public_wopi_url")).toBe("https://office.owner.example");
+  });
+
+  test("a public address only the last collabora.applied records is HexOS's, so it still follows a rename", async () => {
+    const box = await linked();
+    await useAnywhere(box.ctx.collabora);
+    await connect(box.ctx.nextcloud);
+    rmSync(`${box.base}/hexos/collabora.set`);
+    box.names.collabora = [RENAMED];
+    await follow(box.ctx.collabora);
+    await connect(box.ctx.nextcloud);
+    expect(box.setting("public_wopi_url")).toBe(`https://${RENAMED}`);
   });
 
   test("once the owner clears the editor address, the public one left beside it is replaced", async () => {
